@@ -124,6 +124,11 @@ import {
 } from '../services/firebase';
 import { buildIdempotentTxId } from '../services/financialLedgerService';
 import {
+  calculateGiftProgression,
+  getEffectiveCoinsSpent,
+  getLevelProgressStats,
+} from '../data/levelData';
+import {
   normalizeOfficialAgencyDoc,
   normalizeHostAgencyRequestDoc,
   resolveUserHostAgencyMembership,
@@ -1012,9 +1017,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   }, []);
 
   const saveUserSession = (user: User, authenticated = true) => {
+    const safeCoins = typeof user.coins === 'number' ? user.coins : CURRENT_USER.coins;
+    const safeDiamonds = typeof user.diamonds === 'number' ? user.diamonds : CURRENT_USER.diamonds;
+    coinsRef.current = safeCoins;
+    diamondsRef.current = safeDiamonds;
+    currentUserRef.current = user;
     setCurrentUser(user);
-    setCoins(typeof user.coins === 'number' ? user.coins : CURRENT_USER.coins);
-    setDiamonds(typeof user.diamonds === 'number' ? user.diamonds : CURRENT_USER.diamonds);
+    setCoins(safeCoins);
+    setDiamonds(safeDiamonds);
     setHeldDiamonds(typeof user.heldDiamonds === 'number' ? user.heldDiamonds : 0);
     setIsAuthenticated(authenticated);
     try {
@@ -1098,6 +1108,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const completed = remoteProfile ? isProfileRegistrationCompleted(remoteProfile) : false;
           const resolvedGreenTick = verified || resolveUserGreenTickVerified(remoteProfile, false);
 
+          const remoteSpent = remoteProfile
+            ? getEffectiveCoinsSpent({
+                totalCoinsSpent: remoteProfile.totalCoinsSpent,
+                xp: remoteProfile.xp,
+                level: remoteProfile.level,
+              })
+            : 0;
+          const remoteProgStats = remoteProfile
+            ? getLevelProgressStats({
+                totalCoinsSpent: remoteSpent,
+                xp: remoteSpent,
+                level: remoteProfile.level,
+              })
+            : null;
           const mergedUser: User = remoteProfile
             ? {
                 ...buildNewUserFromFirebase(fbUser),
@@ -1106,6 +1130,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 email: (fbUser.email || remoteProfile.email || '').toLowerCase(),
                 displayName: remoteProfile.displayName || fbUser.displayName || 'Alpha Mate',
                 avatar: remoteProfile.avatar || fbUser.photoURL || CURRENT_USER.avatar,
+                level: remoteProgStats ? remoteProgStats.level : Number(remoteProfile.level ?? 0) || 0,
+                xp: remoteSpent,
+                totalCoinsSpent: remoteSpent,
+                nextLevelXp: remoteProgStats ? remoteProgStats.nextLevelTargetCoins : 50000,
+                vipTier: Math.max(
+                  Number(remoteProfile.vipTier ?? 0) || 0,
+                  remoteProgStats ? remoteProgStats.vipTierFromLevel : 0
+                ),
                 isVerified: resolveUserBlueTickVerified(remoteProfile, false),
                 isAccountVerified: resolvedGreenTick,
                 greenTick: resolvedGreenTick,
@@ -1900,6 +1932,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [heldDiamonds, setHeldDiamonds] = useState<number>(CURRENT_USER.heldDiamonds || 0);
   const [transactions, setTransactions] = useState<WalletTransaction[]>(MOCK_TRANSACTIONS);
 
+  // Live synchronous refs & FIFO gift transaction queue to prevent stale reads,
+  // Firestore write contention on rapid gift taps, and mid-flight snapshot snap-backs.
+  const coinsRef = useRef<number>(CURRENT_USER.coins);
+  const diamondsRef = useRef<number>(CURRENT_USER.diamonds);
+  const pendingGiftTxCountRef = useRef<number>(0);
+  const giftTxQueueRef = useRef<Promise<void>>(Promise.resolve());
+
+  useEffect(() => {
+    coinsRef.current = coins;
+  }, [coins]);
+
+  useEffect(() => {
+    diamondsRef.current = diamonds;
+  }, [diamonds]);
+
   // Daily Check-In & Rewards System
   const DAILY_CHECKIN_REWARDS = [
     { day: 1, coins: 50, bonus: null },
@@ -2551,11 +2598,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const unsubProfile = subscribeToUserProfile(uid, (remoteProfile) => {
       if (!remoteProfile) return;
-      if (typeof remoteProfile.coins === 'number') {
-        setCoins(remoteProfile.coins);
-      }
-      if (typeof remoteProfile.diamonds === 'number') {
-        setDiamonds(remoteProfile.diamonds);
+      const hasInFlightGifts = pendingGiftTxCountRef.current > 0;
+      if (!hasInFlightGifts) {
+        if (typeof remoteProfile.coins === 'number') {
+          coinsRef.current = remoteProfile.coins;
+          setCoins(remoteProfile.coins);
+        }
+        if (typeof remoteProfile.diamonds === 'number') {
+          diamondsRef.current = remoteProfile.diamonds;
+          setDiamonds(remoteProfile.diamonds);
+        }
       }
       if (typeof remoteProfile.heldDiamonds === 'number') {
         setHeldDiamonds(remoteProfile.heldDiamonds);
@@ -2578,10 +2630,54 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           remoteProfile,
           Boolean(prev.isAccountVerified || prev.greenTick || isEmailVerified)
         );
+        const nextCoins =
+          !hasInFlightGifts && typeof remoteProfile.coins === 'number'
+            ? remoteProfile.coins
+            : prev.coins;
+        const nextDiamonds =
+          !hasInFlightGifts && typeof remoteProfile.diamonds === 'number'
+            ? remoteProfile.diamonds
+            : prev.diamonds;
+
+        let nextLevel = prev.level;
+        let nextXp = prev.xp;
+        let nextTotalCoinsSpent = prev.totalCoinsSpent;
+        let nextLevelXp = prev.nextLevelXp;
+        let nextVipTier = prev.vipTier;
+
+        if (!hasInFlightGifts) {
+          const remoteSpent = getEffectiveCoinsSpent({
+            totalCoinsSpent:
+              typeof remoteProfile.totalCoinsSpent === 'number'
+                ? remoteProfile.totalCoinsSpent
+                : prev.totalCoinsSpent,
+            xp: typeof remoteProfile.xp === 'number' ? remoteProfile.xp : prev.xp,
+            level: typeof remoteProfile.level === 'number' ? remoteProfile.level : prev.level,
+          });
+          const remoteStats = getLevelProgressStats({
+            totalCoinsSpent: remoteSpent,
+            xp: remoteSpent,
+            level: typeof remoteProfile.level === 'number' ? remoteProfile.level : prev.level,
+          });
+          nextLevel = remoteStats.level;
+          nextXp = remoteSpent;
+          nextTotalCoinsSpent = remoteSpent;
+          nextLevelXp = remoteStats.nextLevelTargetCoins;
+          nextVipTier = Math.max(
+            typeof remoteProfile.vipTier === 'number' ? remoteProfile.vipTier : prev.vipTier,
+            remoteStats.vipTierFromLevel
+          );
+        }
+
         const updatedUser: User = {
           ...prev,
-          coins: typeof remoteProfile.coins === 'number' ? remoteProfile.coins : prev.coins,
-          diamonds: typeof remoteProfile.diamonds === 'number' ? remoteProfile.diamonds : prev.diamonds,
+          coins: nextCoins,
+          diamonds: nextDiamonds,
+          level: nextLevel,
+          xp: nextXp,
+          totalCoinsSpent: nextTotalCoinsSpent,
+          nextLevelXp,
+          vipTier: nextVipTier,
           heldDiamonds: typeof remoteProfile.heldDiamonds === 'number' ? remoteProfile.heldDiamonds : prev.heldDiamonds,
           notificationPreferences: remoteProfile.notificationPreferences || prev.notificationPreferences,
           equippedBadgeIds: Array.isArray(remoteProfile.equippedBadgeIds)
@@ -5797,12 +5893,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       publishedCatalogGifts.find((g) => g.id === gift.id) ||
       VIRTUAL_GIFTS.find((g) => g.id === gift.id) ||
       gift;
-    const unitCoins = Math.max(1, Math.floor(authoritativeGift.coins || gift.coins || 1));
+    const unitCoins = Math.max(
+      1,
+      Math.floor(
+        authoritativeGift.costInCoins ??
+          authoritativeGift.coins ??
+          gift.costInCoins ??
+          gift.coins ??
+          1
+      )
+    );
     const totalCoins = unitCoins * qty;
     const hostDiamonds = Math.round(totalCoins * 0.6);
     const appShareCoins = totalCoins - hostDiamonds;
 
-    if (coins < totalCoins) {
+    // Read real-time balance from ref so rapid consecutive gift taps cannot overspend
+    const liveCoins = coinsRef.current;
+    const liveDiamonds = diamondsRef.current;
+    const liveUser = currentUserRef.current;
+
+    if (liveCoins < totalCoins) {
       return { success: false, hostDiamonds, appShareCoins, totalCoins };
     }
 
@@ -5813,34 +5923,93 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         quantity: qty,
         roomType: meta?.context === 'party' ? 'party' : 'live',
         roomId: meta?.roomId || meta?.streamId || 'room',
-        recipientId: recipientHostId || activeStream?.host.id || activePartyRoom?.host.id || currentUser.id,
+        recipientId: recipientHostId || activeStream?.host.id || activePartyRoom?.host.id || liveUser.id,
       });
     }
 
     const context = meta?.context || 'live';
-    const effectiveRecipientId = recipientHostId || activeStream?.host.id || activePartyRoom?.host.id || currentUser.id;
+    const effectiveRecipientId = recipientHostId || activeStream?.host.id || activePartyRoom?.host.id || liveUser.id;
     const resolvedRecipientName =
       recipientDisplayName ||
       activeStream?.host.displayName ||
       activePartyRoom?.host.displayName ||
       'Host';
     const isSelfHost =
-      effectiveRecipientId === currentUser.id ||
+      effectiveRecipientId === liveUser.id ||
       (Boolean(firebaseUser?.uid) && effectiveRecipientId === firebaseUser?.uid);
 
-    const nextCoins = Math.max(0, coins - totalCoins);
-    const nextDiamonds = isSelfHost ? diamonds + hostDiamonds : diamonds;
+    const nextCoins = Math.max(0, liveCoins - totalCoins);
+    const nextDiamonds = isSelfHost ? liveDiamonds + hostDiamonds : liveDiamonds;
+
+    // Immediately advance Level (0..100) & VIP (0..12) from cumulative gift coins spent
+    const progression = calculateGiftProgression({
+      currentTotalCoinsSpent: liveUser.totalCoinsSpent,
+      currentXp: liveUser.xp,
+      currentLevel: liveUser.level,
+      currentVipTier: liveUser.vipTier,
+      coinsAdded: totalCoins,
+    });
+
+    coinsRef.current = nextCoins;
+    diamondsRef.current = nextDiamonds;
     setCoins(nextCoins);
     if (isSelfHost) {
       setDiamonds(nextDiamonds);
     }
 
     const updatedUser: User = {
-      ...currentUser,
+      ...liveUser,
       coins: nextCoins,
       diamonds: nextDiamonds,
+      xp: progression.nextXp,
+      totalCoinsSpent: progression.nextTotalCoinsSpent,
+      level: progression.nextLevel,
+      nextLevelXp: progression.nextLevelXp,
+      vipTier: progression.nextVipTier,
     };
+    currentUserRef.current = updatedUser;
     saveUserSession(updatedUser, isAuthenticated);
+
+    // Reflect new Level / VIP badge immediately in active Party Room if seated or hosting
+    if (progression.leveledUp || progression.vipUnlocked) {
+      setActivePartyRoom((prevRoom) => {
+        if (!prevRoom) return prevRoom;
+        const myId = firebaseUser?.uid || liveUser.id;
+        const nextHost =
+          prevRoom.host.id === myId || prevRoom.host.id === liveUser.id
+            ? { ...prevRoom.host, level: progression.nextLevel, vipTier: progression.nextVipTier }
+            : prevRoom.host;
+        const nextSeats = Array.isArray(prevRoom.seats)
+          ? prevRoom.seats.map((seat) =>
+              seat.user && (seat.user.id === myId || seat.user.id === liveUser.id)
+                ? {
+                    ...seat,
+                    user: {
+                      ...seat.user,
+                      level: progression.nextLevel,
+                      vipTier: progression.nextVipTier,
+                    },
+                  }
+                : seat
+            )
+          : prevRoom.seats;
+        return { ...prevRoom, host: nextHost, seats: nextSeats };
+      });
+
+      const celebId = `level_up_${Date.now()}_${progression.nextLevel}`;
+      const celebTitle = progression.vipUnlocked
+        ? `👑 VIP ${progression.nextVipTier} & Level ${progression.nextLevel} Unlocked!`
+        : `🎉 Level ${progression.nextLevel} Reached!`;
+      const celebBody = progression.vipUnlocked
+        ? `Congratulations! Your gifting reached ${progression.nextTotalCoinsSpent.toLocaleString()} total coins spent, unlocking Level ${progression.nextLevel} and VIP ${progression.nextVipTier}!`
+        : `Awesome gifting! You reached Level ${progression.nextLevel} (${progression.nextTotalCoinsSpent.toLocaleString()} total coins spent).`;
+      pushService.notifyForeground({
+        id: celebId,
+        title: celebTitle,
+        body: celebBody,
+        data: { type: 'system', screen: 'levels' },
+      });
+    }
 
     if (!isSelfHost) {
       setRegisteredUsers((users) => {
@@ -5857,7 +6026,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const sentTx: WalletTransaction = {
-      id: `tx_gift_${Date.now()}`,
+      id: `tx_gift_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       type: 'gift_sent',
       amount: totalCoins,
       currency: 'coins',
@@ -5868,7 +6037,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newTxs: WalletTransaction[] = [sentTx];
     if (isSelfHost) {
       newTxs.unshift({
-        id: `tx_earn_${Date.now() + 1}`,
+        id: `tx_earn_${Date.now() + 1}_${Math.random().toString(36).slice(2, 6)}`,
         type: 'gift_received',
         amount: hostDiamonds,
         currency: 'diamonds',
@@ -5879,14 +6048,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setTransactions((prev) => [...newTxs, ...prev]);
 
-    const prevCoinsSnapshot = coins;
-    const prevDiamondsSnapshot = diamonds;
     const txId = buildIdempotentTxId('gift');
     const localLedgerId = firebaseUser?.uid ? txId : `local_gift_${Date.now()}`;
     const ledgerItem: GiftTransactionRecord = {
       id: localLedgerId,
-      senderId: firebaseUser?.uid || currentUser.id,
-      senderName: currentUser.displayName,
+      senderId: firebaseUser?.uid || liveUser.id,
+      senderName: liveUser.displayName,
       recipientId: effectiveRecipientId,
       recipientName: resolvedRecipientName,
       giftId: authoritativeGift.id,
@@ -5913,43 +6080,139 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     if (firebaseUser?.uid) {
-      executeSixtyFortyGiftTransaction({
-        txId,
-        senderId: firebaseUser.uid,
-        senderName: currentUser.displayName,
-        senderAvatar: currentUser.avatar,
-        recipientId: effectiveRecipientId,
-        recipientName: resolvedRecipientName,
-        giftId: authoritativeGift.id,
-        giftName: authoritativeGift.name,
-        giftIcon: authoritativeGift.icon,
-        unitCoins,
-        quantity: qty,
-        context,
-        roomId: meta?.roomId,
-        streamId: meta?.streamId,
-        reelId: meta?.reelId,
-      })
-        .then((res) => {
-          if (typeof res.senderNextCoins === 'number') {
-            setCoins(res.senderNextCoins);
+      const senderUid = firebaseUser.uid;
+      pendingGiftTxCountRef.current += 1;
+      // Serialize Firestore transactions in a FIFO queue so rapid consecutive gifts never contend or fail
+      giftTxQueueRef.current = giftTxQueueRef.current
+        .catch(() => {})
+        .then(async () => {
+          try {
+            const res = await executeSixtyFortyGiftTransaction({
+              txId,
+              senderId: senderUid,
+              senderName: liveUser.displayName,
+              senderAvatar: liveUser.avatar,
+              recipientId: effectiveRecipientId,
+              recipientName: resolvedRecipientName,
+              giftId: authoritativeGift.id,
+              giftName: authoritativeGift.name,
+              giftIcon: authoritativeGift.icon,
+              unitCoins,
+              quantity: qty,
+              context,
+              roomId: meta?.roomId,
+              streamId: meta?.streamId,
+              reelId: meta?.reelId,
+            });
+
+            setGiftTransactions((prev) =>
+              prev.map((g) => (g.id === localLedgerId ? { ...g, id: res.txId } : g))
+            );
+
+            // Reconcile exact authoritative Firestore balances & Level/VIP when this is the final queued gift
+            if (pendingGiftTxCountRef.current <= 1 && !res.idempotentReplay) {
+              if (typeof res.senderNextCoins === 'number') {
+                coinsRef.current = res.senderNextCoins;
+                setCoins(res.senderNextCoins);
+              }
+              if (typeof res.senderNextDiamonds === 'number') {
+                diamondsRef.current = res.senderNextDiamonds;
+                setDiamonds(res.senderNextDiamonds);
+              }
+              setCurrentUser((prev) => {
+                const synced: User = {
+                  ...prev,
+                  coins: typeof res.senderNextCoins === 'number' ? res.senderNextCoins : prev.coins,
+                  diamonds:
+                    typeof res.senderNextDiamonds === 'number' ? res.senderNextDiamonds : prev.diamonds,
+                  xp: typeof res.senderNextXp === 'number' ? res.senderNextXp : prev.xp,
+                  totalCoinsSpent:
+                    typeof res.senderNextTotalCoinsSpent === 'number'
+                      ? res.senderNextTotalCoinsSpent
+                      : prev.totalCoinsSpent,
+                  level: typeof res.senderNextLevel === 'number' ? res.senderNextLevel : prev.level,
+                  vipTier: typeof res.senderNextVipTier === 'number' ? res.senderNextVipTier : prev.vipTier,
+                  nextLevelXp:
+                    typeof res.senderNextNextLevelXp === 'number'
+                      ? res.senderNextNextLevelXp
+                      : prev.nextLevelXp,
+                };
+                currentUserRef.current = synced;
+                try {
+                  localStorage.setItem('alphamate_current_user', JSON.stringify(synced));
+                  void cacheCurrentUserSnippet(synced);
+                } catch {}
+                return synced;
+              });
+            }
+          } catch (err: any) {
+            console.error(
+              '60/40 Firestore gift transaction failed — reconciling from authoritative Firestore wallet:',
+              err
+            );
+            setGiftTransactions((prev) => prev.filter((g) => g.id !== localLedgerId));
+            setTransactions((prev) => prev.filter((t) => t.id !== sentTx.id));
+
+            // Fetch authoritative Firestore profile instead of blind stale rollback so earlier gifts stay intact
+            try {
+              const serverProfile = await getUserProfileFromFirestore(senderUid, { forceRefresh: true });
+              if (serverProfile && pendingGiftTxCountRef.current <= 1) {
+                const serverCoins = Math.max(0, Math.floor(Number(serverProfile.coins ?? 0) || 0));
+                const serverDiamonds = Math.max(0, Number(serverProfile.diamonds ?? 0) || 0);
+                const serverSpent = getEffectiveCoinsSpent({
+                  totalCoinsSpent: serverProfile.totalCoinsSpent,
+                  xp: serverProfile.xp,
+                  level: serverProfile.level,
+                });
+                const serverStats = getLevelProgressStats({
+                  totalCoinsSpent: serverSpent,
+                  xp: serverSpent,
+                  level: serverProfile.level,
+                });
+                const serverVip = Math.max(
+                  Number(serverProfile.vipTier ?? 0) || 0,
+                  serverStats.vipTierFromLevel
+                );
+                coinsRef.current = serverCoins;
+                diamondsRef.current = serverDiamonds;
+                setCoins(serverCoins);
+                setDiamonds(serverDiamonds);
+                setCurrentUser((prev) => {
+                  const reconciled: User = {
+                    ...prev,
+                    coins: serverCoins,
+                    diamonds: serverDiamonds,
+                    xp: serverSpent,
+                    totalCoinsSpent: serverSpent,
+                    level: serverStats.level,
+                    vipTier: serverVip,
+                    nextLevelXp: serverStats.nextLevelTargetCoins,
+                  };
+                  currentUserRef.current = reconciled;
+                  try {
+                    localStorage.setItem('alphamate_current_user', JSON.stringify(reconciled));
+                    void cacheCurrentUserSnippet(reconciled);
+                  } catch {}
+                  return reconciled;
+                });
+              }
+            } catch {
+              // Ignore secondary reconciliation read failure
+            }
+
+            const errMsg =
+              err instanceof Error && err.message
+                ? err.message
+                : 'Gift could not be processed. Please try again.';
+            pushService.notifyForeground({
+              id: `gift_err_${Date.now()}`,
+              title: 'Gift Transaction Failed',
+              body: errMsg,
+              data: { type: 'wallet', screen: 'wallet' },
+            });
+          } finally {
+            pendingGiftTxCountRef.current = Math.max(0, pendingGiftTxCountRef.current - 1);
           }
-          if (typeof res.senderNextDiamonds === 'number') {
-            setDiamonds(res.senderNextDiamonds);
-          }
-          setGiftTransactions((prev) =>
-            prev.map((g) => (g.id === localLedgerId ? { ...g, id: res.txId } : g))
-          );
-        })
-        .catch((err) => {
-          console.error('60/40 Firestore gift transaction failed — rolling back optimistic balance:', err);
-          // Roll back local optimistic balances if the atomic Firestore commit was rejected
-          setCoins(prevCoinsSnapshot);
-          if (isSelfHost) {
-            setDiamonds(prevDiamondsSnapshot);
-          }
-          setGiftTransactions((prev) => prev.filter((g) => g.id !== localLedgerId));
-          setTransactions((prev) => prev.filter((t) => t.id !== sentTx.id));
         });
     } else if (isSelfHost) {
       const localNotifId = `local_notif_${Date.now()}`;
@@ -5958,7 +6221,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         type: 'gift',
         category: 'gifts',
         title: `${gift.icon} Gift Received (+${hostDiamonds.toLocaleString()} 💎)`,
-        message: `${currentUser.displayName} sent ${qty > 1 ? `${qty}x ` : ''}${gift.name} (${totalCoins.toLocaleString()} Coins). Your 60% host share (+${hostDiamonds.toLocaleString()} Diamonds) is in your wallet!`,
+        message: `${liveUser.displayName} sent ${qty > 1 ? `${qty}x ` : ''}${gift.name} (${totalCoins.toLocaleString()} Coins). Your 60% host share (+${hostDiamonds.toLocaleString()} Diamonds) is in your wallet!`,
         timestamp: 'Just now',
         createdAtMs: Date.now(),
         isRead: false,
@@ -6000,7 +6263,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const supportPKHost = (side: 'left' | 'right', amount: number) => {
-    if (coins < amount) return;
+    if (coinsRef.current < amount) return;
     const pkGift: Gift = {
       id: `pk_${amount}`,
       name: 'PK Battle Support',
@@ -6011,10 +6274,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
     const hostRecipientId = side === 'left' ? (activePKBattle?.host.id || 'pk_left_host') : 'pk_right_host';
     const hostRecipientName = side === 'left' ? (activePKBattle?.host.displayName || 'Host Left') : 'Host Right';
-    executeGiftEconomy(pkGift, hostRecipientId, 1, hostRecipientName, {
+    const giftRes = executeGiftEconomy(pkGift, hostRecipientId, 1, hostRecipientName, {
       context: 'pk',
       streamId: activePKBattle?.id,
     });
+    if (!giftRes.success) return;
     setPkScores((prev) => ({
       ...prev,
       [side]: prev[side] + amount,
@@ -7124,16 +7388,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const uid = auth.currentUser?.uid || firebaseUser?.uid;
       if (!uid) return;
       try {
-        const remote = await getUserProfileFromFirestore(uid);
+        const remote = await getUserProfileFromFirestore(uid, { forceRefresh: true });
         if (!remote) return;
-        if (typeof remote.coins === 'number') setCoins(remote.coins);
-        if (typeof remote.diamonds === 'number') setDiamonds(remote.diamonds);
+        if (typeof remote.coins === 'number') {
+          coinsRef.current = remote.coins;
+          setCoins(remote.coins);
+        }
+        if (typeof remote.diamonds === 'number') {
+          diamondsRef.current = remote.diamonds;
+          setDiamonds(remote.diamonds);
+        }
         if (typeof remote.heldDiamonds === 'number') setHeldDiamonds(remote.heldDiamonds);
-        setCurrentUser((prev) => ({
-          ...prev,
-          ...remote,
-          id: uid,
-        }));
+        const remoteSpent = getEffectiveCoinsSpent({
+          totalCoinsSpent: remote.totalCoinsSpent,
+          xp: remote.xp,
+          level: remote.level,
+        });
+        const remoteStats = getLevelProgressStats({
+          totalCoinsSpent: remoteSpent,
+          xp: remoteSpent,
+          level: remote.level,
+        });
+        const remoteVip = Math.max(Number(remote.vipTier ?? 0) || 0, remoteStats.vipTierFromLevel);
+        setCurrentUser((prev) => {
+          const nextUser: User = {
+            ...prev,
+            ...remote,
+            id: uid,
+            level: remoteStats.level,
+            xp: remoteSpent,
+            totalCoinsSpent: remoteSpent,
+            nextLevelXp: remoteStats.nextLevelTargetCoins,
+            vipTier: remoteVip,
+          };
+          currentUserRef.current = nextUser;
+          return nextUser;
+        });
       } catch {
         // ignore transient errors; listener epoch still rebinds
       }

@@ -47,6 +47,7 @@ export interface User {
   likesCount: number;
   level: number;
   xp: number;
+  totalCoinsSpent?: number;
   nextLevelXp: number;
   vipTier: number; // 0 = None, 1 to 12 = VIP 1 to VIP 12
   vipFrame?: string;

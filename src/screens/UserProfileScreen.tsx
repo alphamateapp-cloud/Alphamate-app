@@ -11,6 +11,7 @@ import { copyToClipboard } from '../utils/clipboard';
 import { compressImage } from '../utils/imageCompressor';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
 import { LevelBadgeTag } from '../components/brand/LevelBadgeTag';
+import { getLevelProgressStats } from '../data/levelData';
 import { UserBadgeStrip } from '../components/badges/UserBadgeIcon';
 import { ProfileBadgeShowcase } from '../components/badges/UserBadgesModal';
 import { VerificationTicksInfoModal } from '../components/badges/VerificationTicks';
@@ -816,45 +817,59 @@ export const UserProfileScreen: React.FC = () => {
             ) : null}
 
             {/* Interactive Level & VIP Status Bar (Direct link to 1-100 Levels & 12 VIPs) */}
-            <div
-              onClick={() => setCurrentScreen('levels')}
-              className="mt-3 p-3 rounded-2xl bg-gradient-to-r from-[#1C0F35] via-[#2A144E] to-[#150B28] border border-[#A855F7]/30 hover:border-[#EC4899]/50 shadow-md cursor-pointer transition-all active:scale-[0.99] group"
-              title="Open Levels & VIP Roadmap"
-            >
-              <div className="flex items-center justify-between mb-1.5">
-                <div className="flex items-center gap-2">
-                  <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center shadow-xs">
-                    <Zap className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
-                  </div>
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-black text-white">Level {currentUser.level}</span>
-                      <span className="text-[10px] text-zinc-400">/ 100</span>
-                      <span className="px-1.5 py-0.2 rounded bg-amber-400/20 text-amber-300 text-[9px] font-black border border-amber-400/30">
-                        VIP {currentUser.vipTier}
-                      </span>
-                    </div>
-                    <p className="text-[10px] text-[#C084FC] font-semibold">
-                      {currentUser.level < 100
-                        ? `Level ${currentUser.level + 1} Roadmap • Tap to view all 100 levels`
-                        : 'Alpha Emperor Prestige Master'}
-                    </p>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1 text-[11px] font-bold text-[#EC4899] group-hover:translate-x-0.5 transition-transform">
-                  <span>View Roadmap</span>
-                  <ChevronRight className="w-3.5 h-3.5" />
-                </div>
-              </div>
-
-              {/* Progress bar */}
-              <div className="w-full h-1.5 rounded-full bg-black/60 overflow-hidden border border-white/5">
+            {(() => {
+              const profileLevelStats = getLevelProgressStats({
+                totalCoinsSpent: currentUser.totalCoinsSpent,
+                xp: currentUser.xp,
+                level: currentUser.level,
+              });
+              const profileBarWidth = profileLevelStats.isMaxLevel
+                ? 100
+                : profileLevelStats.coinsIntoCurrentLevel > 0
+                ? Math.max(4, profileLevelStats.progressPercent)
+                : 0;
+              return (
                 <div
-                  className="h-full bg-gradient-to-r from-[#7928CA] via-[#A855F7] to-[#EC4899] rounded-full"
-                  style={{ width: `${Math.min(100, Math.max(15, (currentUser.level % 8) * 12.5))}%` }}
-                />
-              </div>
-            </div>
+                  onClick={() => setCurrentScreen('levels')}
+                  className="mt-3 p-3 rounded-2xl bg-gradient-to-r from-[#1C0F35] via-[#2A144E] to-[#150B28] border border-[#A855F7]/30 hover:border-[#EC4899]/50 shadow-md cursor-pointer transition-all active:scale-[0.99] group"
+                  title="Open Levels & VIP Roadmap"
+                >
+                  <div className="flex items-center justify-between mb-1.5">
+                    <div className="flex items-center gap-2">
+                      <div className="w-7 h-7 rounded-lg bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center shadow-xs">
+                        <Zap className="w-3.5 h-3.5 text-amber-300 fill-amber-300" />
+                      </div>
+                      <div>
+                        <div className="flex items-center gap-1.5">
+                          <span className="text-xs font-black text-white">Level {profileLevelStats.level}</span>
+                          <span className="text-[10px] text-zinc-400">/ 100</span>
+                          <span className="px-1.5 py-0.2 rounded bg-amber-400/20 text-amber-300 text-[9px] font-black border border-amber-400/30">
+                            VIP {currentUser.vipTier}
+                          </span>
+                        </div>
+                        <p className="text-[10px] text-[#C084FC] font-semibold">
+                          {profileLevelStats.level < 100
+                            ? `${profileLevelStats.coinsRemainingForNextLevel.toLocaleString()} coins to Level ${profileLevelStats.level + 1} (${profileLevelStats.progressPercent}%)`
+                            : 'Alpha Emperor Prestige Master'}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center gap-1 text-[11px] font-bold text-[#EC4899] group-hover:translate-x-0.5 transition-transform">
+                      <span>View Roadmap</span>
+                      <ChevronRight className="w-3.5 h-3.5" />
+                    </div>
+                  </div>
+
+                  {/* Progress bar */}
+                  <div className="w-full h-1.5 rounded-full bg-black/60 overflow-hidden border border-white/5">
+                    <div
+                      className="h-full bg-gradient-to-r from-[#7928CA] via-[#A855F7] to-[#EC4899] rounded-full transition-all duration-300"
+                      style={{ width: `${profileBarWidth}%` }}
+                    />
+                  </div>
+                </div>
+              );
+            })()}
 
             {/* Family / Crew Badge if present */}
             {currentUser.familyCrew && (

@@ -17,6 +17,7 @@
         "likesCount": { "type": "number" },
         "level": { "type": "number" },
         "xp": { "type": "number" },
+        "totalCoinsSpent": { "type": "number" },
         "nextLevelXp": { "type": "number" },
         "vipTier": { "type": "number" },
         "coins": { "type": "number" },

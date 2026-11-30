@@ -7,6 +7,7 @@ import {
   LEVEL_TIER_GROUPS,
   formatCoinsCompact,
   getLevelConfig,
+  getLevelProgressStats,
   getNextLevelConfig,
   getNextVipUnlockInfo,
   LevelConfig,
@@ -64,20 +65,23 @@ export const LevelSystemScreen: React.FC = () => {
     setTimeout(() => setToastMessage(null), 2500);
   };
 
-  // Current level details & next level calculation from CSV
-  const currentLvlConfig = getLevelConfig(currentUser.level);
-  const nextLvlConfig = getNextLevelConfig(currentUser.level);
-  const nextVipInfo = getNextVipUnlockInfo(currentUser.level, currentUser.coins);
+  // Authoritative cumulative gifted-coin progression (Levels 0-100 & VIP 0-12)
+  const levelStats = getLevelProgressStats({
+    totalCoinsSpent: currentUser.totalCoinsSpent,
+    xp: currentUser.xp,
+    level: currentUser.level,
+  });
+  const currentLvlConfig = getLevelConfig(levelStats.level);
+  const nextLvlConfig = getNextLevelConfig(levelStats.level);
+  const nextVipInfo = getNextVipUnlockInfo(levelStats.level, levelStats.effectiveCoinsSpent);
 
-  // Coins needed for next level
-  const totalCoinsNeededForNextLevel = nextLvlConfig ? nextLvlConfig.totalCumulativeCoins : currentLvlConfig.totalCumulativeCoins;
-  const additionalCoinsForNext = nextLvlConfig ? nextLvlConfig.additionalCoins : 0;
-  
-  // Progress percentage to next level
-  const currentLvlBaseCoins = currentLvlConfig.totalCumulativeCoins;
-  const progressRatio = nextLvlConfig && additionalCoinsForNext > 0
-    ? Math.min(100, Math.max(10, Math.round(((currentUser.xp % additionalCoinsForNext) / additionalCoinsForNext) * 100)))
-    : 100;
+  // Exact coins remaining & true progress percentage towards next level
+  const coinsRemainingForNext = levelStats.coinsRemainingForNextLevel;
+  const progressRatio = levelStats.isMaxLevel
+    ? 100
+    : levelStats.coinsIntoCurrentLevel > 0
+    ? Math.max(2, levelStats.progressPercent)
+    : 0;
 
   // Filtered levels for tab 1
   const filteredLevels = ALL_LEVELS_1_TO_100.filter((item) => {
@@ -97,7 +101,7 @@ export const LevelSystemScreen: React.FC = () => {
     { rank: 1, name: 'Luna Star 🌙', level: 98, vipTier: 12, coins: '1,906,000,000', tier: 'Master' },
     { rank: 2, name: 'DJ Kairo 🔥', level: 82, vipTier: 10, coins: '1,297,000,000', tier: 'Diamond' },
     { rank: 3, name: 'QueenBee 👑', level: 65, vipTier: 8, coins: '861,000,000', tier: 'Platinum' },
-    { rank: 4, name: `${currentUser.displayName} (You)`, level: currentUser.level, vipTier: currentUser.vipTier, coins: formatCoinsCompact(currentLvlConfig.totalCumulativeCoins), tier: currentLvlConfig.tier },
+    { rank: 4, name: `${currentUser.displayName} (You)`, level: levelStats.level, vipTier: currentUser.vipTier, coins: formatCoinsCompact(levelStats.effectiveCoinsSpent), tier: currentLvlConfig.tier },
     { rank: 5, name: 'Electro Dance 💃', level: 24, vipTier: 3, coins: '6,000,000', tier: 'Silver' },
   ];
 
@@ -191,10 +195,10 @@ export const LevelSystemScreen: React.FC = () => {
             <div className="flex items-center justify-between text-xs">
               <span className="text-zinc-400 flex items-center gap-1">
                 <Coins className="w-3.5 h-3.5 text-amber-400" />
-                <span>Current Total Target:</span>
+                <span>Total Coins Gifted:</span>
               </span>
               <span className="font-mono font-bold text-amber-300">
-                {currentLvlConfig.totalCumulativeCoins.toLocaleString()} Coins
+                {levelStats.effectiveCoinsSpent.toLocaleString()} Coins
               </span>
             </div>
 
@@ -211,10 +215,10 @@ export const LevelSystemScreen: React.FC = () => {
                 </div>
                 <div className="flex items-center justify-between text-[11px] pt-1 border-t border-white/5">
                   <span className="text-[#C084FC] font-bold">
-                    Additional Coins Required:
+                    Coins Needed for Level {nextLvlConfig.level}:
                   </span>
                   <span className="px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold border border-emerald-500/30">
-                    +{additionalCoinsForNext.toLocaleString()} Coins
+                    {coinsRemainingForNext.toLocaleString()} Coins ({levelStats.progressPercent}%)
                   </span>
                 </div>
               </>
@@ -472,10 +476,10 @@ export const LevelSystemScreen: React.FC = () => {
 
           <div className="space-y-3">
             {VIP_TIER_CONFIGS.map((vip) => {
-              const isUnlocked = currentUser.level >= vip.requiredLevel;
+              const isUnlocked = levelStats.level >= vip.requiredLevel || currentUser.vipTier >= vip.tier;
               const isEquipped = currentUser.vipTier === vip.tier;
-              const levelsLeft = Math.max(0, vip.requiredLevel - currentUser.level);
-              const coinsLeft = Math.max(0, vip.requiredCoins - currentLvlConfig.totalCumulativeCoins);
+              const levelsLeft = Math.max(0, vip.requiredLevel - levelStats.level);
+              const coinsLeft = Math.max(0, vip.requiredCoins - levelStats.effectiveCoinsSpent);
 
               return (
                 <div

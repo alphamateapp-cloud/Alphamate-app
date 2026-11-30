@@ -405,8 +405,11 @@ export const getNextVipUnlockInfo = (currentLevel: number, totalCoins: number = 
 
   const targetLevelConfig = ALL_LEVELS_0_TO_100[targetLevel];
   const requiredCoins = targetLevelConfig.totalCumulativeCoins;
-  const currentLevelConfig = ALL_LEVELS_0_TO_100[Math.max(0, currentLevel)];
-  const estimatedUserCoins = Math.max(totalCoins, currentLevelConfig.totalCumulativeCoins);
+  const currentLevelConfig = ALL_LEVELS_0_TO_100[Math.max(0, Math.min(100, Math.floor(currentLevel || 0)))];
+  const estimatedUserCoins = Math.max(
+    Math.max(0, Math.floor(Number(totalCoins) || 0)),
+    currentLevelConfig.totalCumulativeCoins
+  );
   const coinsRemaining = Math.max(0, requiredCoins - estimatedUserCoins);
   const levelsRemaining = Math.max(0, targetLevel - currentLevel);
 
@@ -420,3 +423,168 @@ export const getNextVipUnlockInfo = (currentLevel: number, totalCoins: number = 
     isMaxVip: false,
   };
 };
+
+/**
+ * Resolve the official Level (0..100) from cumulative gifted coins spent.
+ * Uses the authoritative ALL_LEVELS_0_TO_100 cumulative threshold table.
+ */
+export const getLevelForTotalCoinsSpent = (totalSpent: number): number => {
+  const safeSpent = Math.max(0, Math.floor(Number(totalSpent) || 0));
+  let resolvedLevel = 0;
+  for (let i = ALL_LEVELS_0_TO_100.length - 1; i >= 0; i--) {
+    if (safeSpent >= ALL_LEVELS_0_TO_100[i].totalCumulativeCoins) {
+      resolvedLevel = ALL_LEVELS_0_TO_100[i].level;
+      break;
+    }
+  }
+  return resolvedLevel;
+};
+
+/**
+ * Resolve the official VIP tier (0..12) unlocked at a given level (every 8 levels up to Lv.96).
+ */
+export const getVipTierForLevel = (level: number): number => {
+  const safeLevel = Math.max(0, Math.min(100, Math.floor(Number(level) || 0)));
+  return Math.min(12, Math.floor(safeLevel / 8));
+};
+
+/**
+ * Compute authoritative cumulative coins spent without losing legacy level/xp progress.
+ */
+export const getEffectiveCoinsSpent = (params: {
+  totalCoinsSpent?: number;
+  xp?: number;
+  level?: number;
+}): number => {
+  const safeSpent = Math.max(0, Math.floor(Number(params.totalCoinsSpent ?? 0) || 0));
+  const safeXp = Math.max(0, Math.floor(Number(params.xp ?? 0) || 0));
+  const levelBaseCoins = getLevelConfig(params.level ?? 0).totalCumulativeCoins;
+  return Math.max(safeSpent, safeXp, levelBaseCoins);
+};
+
+export interface LevelProgressStats {
+  level: number;
+  vipTierFromLevel: number;
+  effectiveCoinsSpent: number;
+  currentLevelBaseCoins: number;
+  nextLevelTargetCoins: number;
+  coinsIntoCurrentLevel: number;
+  additionalCoinsForNextLevel: number;
+  coinsRemainingForNextLevel: number;
+  progressPercent: number;
+  isMaxLevel: boolean;
+}
+
+export const getLevelProgressStats = (params: {
+  totalCoinsSpent?: number;
+  xp?: number;
+  level?: number;
+}): LevelProgressStats => {
+  const effectiveCoinsSpent = getEffectiveCoinsSpent(params);
+  const derivedLevel = getLevelForTotalCoinsSpent(effectiveCoinsSpent);
+  const level = Math.max(
+    Math.max(0, Math.min(100, Math.floor(Number(params.level ?? 0) || 0))),
+    derivedLevel
+  );
+  const currentCfg = getLevelConfig(level);
+  const nextCfg = getNextLevelConfig(level);
+
+  if (!nextCfg) {
+    return {
+      level: 100,
+      vipTierFromLevel: 12,
+      effectiveCoinsSpent,
+      currentLevelBaseCoins: currentCfg.totalCumulativeCoins,
+      nextLevelTargetCoins: currentCfg.totalCumulativeCoins,
+      coinsIntoCurrentLevel: 0,
+      additionalCoinsForNextLevel: 0,
+      coinsRemainingForNextLevel: 0,
+      progressPercent: 100,
+      isMaxLevel: true,
+    };
+  }
+
+  const span = Math.max(1, nextCfg.totalCumulativeCoins - currentCfg.totalCumulativeCoins);
+  const into = Math.max(0, Math.min(span, effectiveCoinsSpent - currentCfg.totalCumulativeCoins));
+  const remaining = Math.max(0, nextCfg.totalCumulativeCoins - effectiveCoinsSpent);
+  const progressPercent = Math.min(100, Math.max(0, Math.round((into / span) * 100)));
+
+  return {
+    level,
+    vipTierFromLevel: getVipTierForLevel(level),
+    effectiveCoinsSpent,
+    currentLevelBaseCoins: currentCfg.totalCumulativeCoins,
+    nextLevelTargetCoins: nextCfg.totalCumulativeCoins,
+    coinsIntoCurrentLevel: into,
+    additionalCoinsForNextLevel: span,
+    coinsRemainingForNextLevel: remaining,
+    progressPercent,
+    isMaxLevel: false,
+  };
+};
+
+export interface GiftProgressionResult {
+  previousLevel: number;
+  previousVipTier: number;
+  previousTotalCoinsSpent: number;
+  nextTotalCoinsSpent: number;
+  nextXp: number;
+  nextLevel: number;
+  nextVipTier: number;
+  nextLevelXp: number;
+  leveledUp: boolean;
+  vipUnlocked: boolean;
+  progressPercent: number;
+  coinsRemainingForNextLevel: number;
+}
+
+/**
+ * Pure deterministic calculator invoked on every gift sent anywhere in Alpha Mate
+ * (Party Rooms, Live Streams, Moments, PK Battles, Demo) so coins spent always advance
+ * Level (0-100) and VIP (0-12) consistently across client UI and Firestore transactions.
+ */
+export const calculateGiftProgression = (params: {
+  currentTotalCoinsSpent?: number;
+  currentXp?: number;
+  currentLevel?: number;
+  currentVipTier?: number;
+  coinsAdded: number;
+}): GiftProgressionResult => {
+  const safeCurrentLevel = Math.max(0, Math.min(100, Math.floor(Number(params.currentLevel ?? 0) || 0)));
+  const safeCurrentVip = Math.max(0, Math.min(12, Math.floor(Number(params.currentVipTier ?? 0) || 0)));
+  const safeCoinsAdded = Math.max(0, Math.floor(Number(params.coinsAdded) || 0));
+
+  const previousTotalCoinsSpent = getEffectiveCoinsSpent({
+    totalCoinsSpent: params.currentTotalCoinsSpent,
+    xp: params.currentXp,
+    level: safeCurrentLevel,
+  });
+
+  const nextTotalCoinsSpent = previousTotalCoinsSpent + safeCoinsAdded;
+  const computedLevel = getLevelForTotalCoinsSpent(nextTotalCoinsSpent);
+  const nextLevel = Math.max(safeCurrentLevel, computedLevel);
+  const computedVipTier = getVipTierForLevel(nextLevel);
+  const nextVipTier = Math.max(safeCurrentVip, computedVipTier);
+
+  const stats = getLevelProgressStats({
+    totalCoinsSpent: nextTotalCoinsSpent,
+    xp: nextTotalCoinsSpent,
+    level: nextLevel,
+  });
+
+  return {
+    previousLevel: safeCurrentLevel,
+    previousVipTier: safeCurrentVip,
+    previousTotalCoinsSpent,
+    nextTotalCoinsSpent,
+    nextXp: nextTotalCoinsSpent,
+    nextLevel,
+    nextVipTier,
+    nextLevelXp: stats.nextLevelTargetCoins,
+    leveledUp: nextLevel > safeCurrentLevel,
+    vipUnlocked: nextVipTier > safeCurrentVip,
+    progressPercent: stats.progressPercent,
+    coinsRemainingForNextLevel: stats.coinsRemainingForNextLevel,
+  };
+};
+

@@ -68,6 +68,7 @@ import {
   resolveCanonicalAgencyBalance,
   validateAgencyTransfer,
 } from './financialLedgerService';
+import { calculateGiftProgression } from '../data/levelData';
 
 interface NativeGoogleAuthPluginContract {
   signIn(options: {
@@ -329,6 +330,17 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+function isPermissionDeniedError(error: unknown): boolean {
+  const code = String((error as any)?.code || '').toLowerCase();
+  const msg = String((error as any)?.message || error || '').toLowerCase();
+  return (
+    code === 'permission-denied' ||
+    code === 'firestore/permission-denied' ||
+    msg.includes('missing or insufficient permissions') ||
+    msg.includes('permission-denied')
+  );
+}
+
 export function handleSnapshotListenerError(
   error: unknown,
   operationType: OperationType,
@@ -342,6 +354,11 @@ export function handleSnapshotListenerError(
   if (isTransientFirestoreNetworkError(error)) {
     const msg = error instanceof Error ? error.message : String(error);
     console.warn(`Transient Firestore listener delay (${path || 'unknown'}): ${msg}`);
+    return;
+  }
+  // Expected teardown when auth.currentUser becomes null during logout or account switching
+  if (!auth.currentUser && isPermissionDeniedError(error)) {
+    console.warn(`Firestore listener detached after sign-out (${path || 'unknown'}).`);
     return;
   }
   handleFirestoreError(error, operationType, path);
@@ -825,6 +842,7 @@ export async function hydrateFirebaseUserOnDefaultAuth(
  * (used when starting the "Add New Account" flow).
  */
 export async function clearDefaultAuthCurrentUser(): Promise<void> {
+  detachAllSharedUserDocListeners();
   try {
     await updateCurrentUser(auth, null);
   } catch {
@@ -869,6 +887,8 @@ export async function checkUsernameAvailabilityFirestore(
  */
 export async function logoutUser() {
   try {
+    detachAllSharedUserDocListeners();
+    invalidateUserProfileCache();
     if (Capacitor.isNativePlatform()) {
       if (Capacitor.isPluginAvailable('FirebaseAuthentication')) {
         await withAuthTimeout(FirebaseAuthentication.signOut(), 2500, 'Sign out timeout').catch(() => {});
@@ -1023,6 +1043,17 @@ export function invalidateUserProfileCache(userId?: string): void {
   userProfileMemoryCache.delete(userId);
 }
 
+export function detachAllSharedUserDocListeners(): void {
+  sharedUserDocListeners.forEach((entry) => {
+    try {
+      entry.unsub();
+    } catch {
+      // ignore cleanup error
+    }
+  });
+  sharedUserDocListeners.clear();
+}
+
 /**
  * Fetch User Profile from Firestore (with 60s TTL cache + in-flight deduplication).
  */
@@ -1030,21 +1061,28 @@ export async function getUserProfileFromFirestore(
   userId: string,
   options?: { forceRefresh?: boolean }
 ) {
-  const path = `users/${userId}`;
+  const cleanId = String(userId || '').trim();
+  if (!cleanId) return null;
+  const path = `users/${cleanId}`;
+  // Firestore rules require an authenticated user to read /users/{userId}
+  if (!auth.currentUser) {
+    const cached = userProfileMemoryCache.get(cleanId);
+    return cached ? cached.data : null;
+  }
   if (!options?.forceRefresh) {
-    const cached = userProfileMemoryCache.get(userId);
+    const cached = userProfileMemoryCache.get(cleanId);
     if (cached && Date.now() < cached.expiresAt) {
       firestoreReadStats.userProfileCacheHits += 1;
       return cached.data;
     }
-    const inflight = inflightUserProfileFetches.get(userId);
+    const inflight = inflightUserProfileFetches.get(cleanId);
     if (inflight) {
       firestoreReadStats.userProfileCacheHits += 1;
       return inflight;
     }
   }
 
-  const userRef = doc(db, 'users', userId);
+  const userRef = doc(db, 'users', cleanId);
   const fetchTask = (async () => {
     try {
       firestoreReadStats.userProfileNetworkReads += 1;
@@ -1078,13 +1116,16 @@ export async function getUserProfileFromFirestore(
         console.warn(`Transient network delay loading profile (${path}): ${msg}; falling back to local cache.`);
         throw error;
       }
+      if (!auth.currentUser && isPermissionDeniedError(error)) {
+        return null;
+      }
       handleFirestoreError(error, OperationType.GET, path);
     } finally {
-      inflightUserProfileFetches.delete(userId);
+      inflightUserProfileFetches.delete(cleanId);
     }
   })();
 
-  inflightUserProfileFetches.set(userId, fetchTask);
+  inflightUserProfileFetches.set(cleanId, fetchTask);
   return fetchTask;
 }
 
@@ -1129,6 +1170,9 @@ function attachSharedUserDocListener(
         });
       },
       (error) => {
+        if (sharedUserDocListeners.get(userId) === currentEntry) {
+          sharedUserDocListeners.delete(userId);
+        }
         onError(error);
       }
     );
@@ -1157,9 +1201,13 @@ function attachSharedUserDocListener(
  * Real-time Listener for User Profile (deduplicated per UID via ref-counted registry).
  */
 export function subscribeToUserProfile(userId: string, onUpdate: (data: any) => void) {
-  const path = `users/${userId}`;
+  const cleanId = String(userId || '').trim();
+  if (!cleanId || !auth.currentUser) {
+    return () => {};
+  }
+  const path = `users/${cleanId}`;
   return attachSharedUserDocListener(
-    userId,
+    cleanId,
     (data) => {
       if (data) onUpdate(data);
     },
@@ -1177,7 +1225,13 @@ export function subscribeToPublicUserProfile(
   onUpdate: (data: Record<string, any> | null) => void
 ): () => void {
   const cleanId = String(userId || '').trim();
-  if (!cleanId || !FIRESTORE_VALID_ID_RE.test(cleanId) || cleanId.startsWith('user_') || isFirestoreQuotaExceeded()) {
+  if (
+    !cleanId ||
+    !auth.currentUser ||
+    !FIRESTORE_VALID_ID_RE.test(cleanId) ||
+    cleanId.startsWith('user_') ||
+    isFirestoreQuotaExceeded()
+  ) {
     return () => {};
   }
   return attachSharedUserDocListener(
@@ -1186,6 +1240,9 @@ export function subscribeToPublicUserProfile(
     (error) => {
       if (isFirestoreQuotaExceededError(error)) {
         notifyFirestoreQuotaExceeded();
+      }
+      if (!auth.currentUser && isPermissionDeniedError(error)) {
+        return;
       }
       console.warn('Public user profile listener warning:', error);
     }
@@ -2701,6 +2758,13 @@ export interface SixtyFortyGiftResult {
   senderNextCoins?: number;
   senderNextDiamonds?: number;
   recipientNextDiamonds?: number;
+  senderNextXp?: number;
+  senderNextTotalCoinsSpent?: number;
+  senderNextLevel?: number;
+  senderNextVipTier?: number;
+  senderNextNextLevelXp?: number;
+  leveledUp?: boolean;
+  vipUnlocked?: boolean;
 }
 
 export async function executeSixtyFortyGiftTransaction(
@@ -2723,39 +2787,62 @@ export async function executeSixtyFortyGiftTransaction(
     throw new Error('Service temporarily busy (database quota). Please try again shortly.');
   }
 
-  const recipientId = String(input.recipientId || '').trim();
-  if (!recipientId || !FIRESTORE_VALID_ID_RE.test(recipientId)) {
-    throw new Error('Invalid gift recipient account ID.');
+  let recipientId = String(input.recipientId || '').trim();
+  // If a caller accidentally passes a user's display uniqueId (e.g. "AM_123456"), resolve it to the canonical Firestore UID.
+  if (recipientId && recipientId !== authUid && /^AM_/i.test(recipientId)) {
+    try {
+      const q = query(collection(db, 'users'), where('uniqueId', '==', recipientId), limit(1));
+      const snap = await getDocs(q);
+      if (!snap.empty) {
+        recipientId = snap.docs[0].id;
+      }
+    } catch {
+      // Fall through and handle gracefully inside the transaction
+    }
   }
-  const isSelfRecipient = recipientId === authUid;
+
+  const hasValidRecipientDocId = Boolean(recipientId) && FIRESTORE_VALID_ID_RE.test(recipientId);
+  const isSelfRecipient = hasValidRecipientDocId && recipientId === authUid;
 
   let creditedHostFirestore = false;
   let idempotentReplay = false;
   let senderNextCoins: number | undefined;
   let senderNextDiamonds: number | undefined;
   let recipientNextDiamonds: number | undefined;
+  let senderNextXp: number | undefined;
+  let senderNextTotalCoinsSpent: number | undefined;
+  let senderNextLevel: number | undefined;
+  let senderNextVipTier: number | undefined;
+  let senderNextNextLevelXp: number | undefined;
+  let leveledUp = false;
+  let vipUnlocked = false;
 
   const senderRef = doc(db, 'users', authUid);
-  const recipientRef = doc(db, 'users', recipientId);
+  const recipientRef = hasValidRecipientDocId ? doc(db, 'users', recipientId) : null;
   const giftTxRef = doc(db, 'giftTransactions', txId);
-  const recipientWalletTxRef = doc(db, 'users', recipientId, 'walletTransactions', txId);
+  const recipientWalletTxRef = hasValidRecipientDocId
+    ? doc(db, 'users', recipientId, 'walletTransactions', txId)
+    : null;
   const senderWalletTxId = `${txId}_sent`.slice(0, 128);
   const senderWalletTxRef = doc(db, 'users', authUid, 'walletTransactions', senderWalletTxId);
 
   try {
     await runTransaction(db, async (transaction) => {
-      // Idempotency guard: if this transaction already committed, never debit or credit twice.
-      const existingTxSnap = await transaction.get(giftTxRef);
-      if (existingTxSnap.exists()) {
-        const existing = existingTxSnap.data() as Record<string, any>;
+      // Idempotency guard: check sender's own walletTransactions entry (always readable by owner)
+      // and the global giftTransactions ledger so duplicate retries never debit or credit twice.
+      const existingSenderWalletTxSnap = await transaction.get(senderWalletTxRef);
+      if (existingSenderWalletTxSnap.exists()) {
         idempotentReplay = true;
-        creditedHostFirestore = true;
-        senderNextCoins = undefined;
-        recipientNextDiamonds = undefined;
-        if (Number(existing.totalCoins) > 0) {
+        return;
+      }
+
+      if (hasValidRecipientDocId) {
+        const existingTxSnap = await transaction.get(giftTxRef);
+        if (existingTxSnap.exists()) {
+          idempotentReplay = true;
+          creditedHostFirestore = true;
           return;
         }
-        return;
       }
 
       const senderSnap = await transaction.get(senderRef);
@@ -2763,14 +2850,18 @@ export async function executeSixtyFortyGiftTransaction(
         throw new Error('Sender wallet account was not found in Firestore.');
       }
 
-      const recipientSnap = isSelfRecipient ? senderSnap : await transaction.get(recipientRef);
-      if (!recipientSnap.exists()) {
-        throw new Error('Recipient account was not found in Firestore. Gift cancelled.');
-      }
+      const recipientSnap = isSelfRecipient
+        ? senderSnap
+        : recipientRef
+        ? await transaction.get(recipientRef)
+        : null;
 
       const senderData = senderSnap.data() as Record<string, any>;
       const currentSenderCoins = Math.max(0, Math.floor(Number(senderData.coins ?? 0) || 0));
-      const currentSenderDiamonds = Math.max(0, Math.floor(Number(senderData.diamonds ?? 0) || 0));
+      const rawSenderDiamonds =
+        typeof senderData.diamonds === 'number' && Number.isFinite(senderData.diamonds)
+          ? senderData.diamonds
+          : 0;
 
       if (currentSenderCoins < totalCoins) {
         throw new Error(
@@ -2780,96 +2871,145 @@ export async function executeSixtyFortyGiftTransaction(
 
       senderNextCoins = currentSenderCoins - totalCoins;
 
-      const recipientData = recipientSnap.data() as Record<string, any>;
-      const currentRecipientDiamonds = Math.max(0, Math.floor(Number(recipientData.diamonds ?? 0) || 0));
-      recipientNextDiamonds = currentRecipientDiamonds + hostDiamonds;
+      // Authoritative Level (0..100) & VIP (0..12) progression from every gift coin spent
+      const progression = calculateGiftProgression({
+        currentTotalCoinsSpent: senderData.totalCoinsSpent,
+        currentXp: senderData.xp,
+        currentLevel: senderData.level,
+        currentVipTier: senderData.vipTier,
+        coinsAdded: totalCoins,
+      });
+      senderNextXp = progression.nextXp;
+      senderNextTotalCoinsSpent = progression.nextTotalCoinsSpent;
+      senderNextLevel = progression.nextLevel;
+      senderNextVipTier = progression.nextVipTier;
+      senderNextNextLevelXp = progression.nextLevelXp;
+      leveledUp = progression.leveledUp;
+      vipUnlocked = progression.vipUnlocked;
 
       const cleanGiftIcon = String(input.giftIcon || '🎁').slice(0, 512);
       const cleanGiftName = String(input.giftName || 'Gift').slice(0, 128);
       const cleanGiftId = String(input.giftId || 'gift').slice(0, 128);
-      const cleanSenderName = String(input.senderName || 'Alpha Mate User').slice(0, 128);
-      const cleanRecipientName = String(input.recipientName || recipientData.displayName || 'Creator').slice(0, 128);
+      const cleanSenderName = String(input.senderName || senderData.displayName || 'Alpha Mate User').slice(0, 128);
+      const recipientExists = Boolean(recipientSnap && recipientSnap.exists());
+      const recipientData = recipientExists ? (recipientSnap!.data() as Record<string, any>) : null;
+      const cleanRecipientName = String(
+        input.recipientName || recipientData?.displayName || 'Creator'
+      ).slice(0, 128);
+      const safeRecipientIdForLog = (recipientId || 'host').slice(0, 128);
 
-      // 1. Atomic immutable 60/40 Gift Ledger document
-      const ledgerPayload = stripUndefinedFields({
-        id: txId,
-        senderId: authUid,
-        senderName: cleanSenderName,
-        recipientId,
-        recipientName: cleanRecipientName,
-        giftId: cleanGiftId,
-        giftName: cleanGiftName,
-        giftIcon: cleanGiftIcon,
-        unitCoins,
-        quantity: qty,
-        totalCoins,
-        hostDiamonds,
-        appShareCoins,
-        context: input.context,
-        roomId: input.roomId ? String(input.roomId).slice(0, 128) : undefined,
-        streamId: input.streamId ? String(input.streamId).slice(0, 128) : undefined,
-        reelId: input.reelId ? String(input.reelId).slice(0, 128) : undefined,
-        status: 'completed',
-        createdAt: nowIso,
-        createdAtMs: nowMs,
-      });
-      transaction.set(giftTxRef, ledgerPayload);
+      const senderProgressionUpdate = {
+        coins: senderNextCoins,
+        xp: progression.nextXp,
+        totalCoinsSpent: progression.nextTotalCoinsSpent,
+        level: progression.nextLevel,
+        vipTier: progression.nextVipTier,
+        nextLevelXp: progression.nextLevelXp,
+        updatedAt: nowIso,
+      };
 
-      // 2. Debit sender Gifting Wallet (`coins`) & credit recipient Earnings Wallet (`diamonds`, 60%)
-      if (isSelfRecipient) {
-        senderNextDiamonds = recipientNextDiamonds;
-        transaction.update(senderRef, {
-          coins: senderNextCoins,
-          diamonds: recipientNextDiamonds,
-          lastGiftCreditTxId: txId,
-          updatedAt: nowIso,
-        });
-      } else {
-        transaction.update(senderRef, {
-          coins: senderNextCoins,
-          updatedAt: nowIso,
-        });
-        transaction.update(recipientRef, {
-          diamonds: recipientNextDiamonds,
-          lastGiftCreditTxId: txId,
-          updatedAt: nowIso,
-        });
-      }
+      if (recipientExists && recipientData && recipientRef && recipientWalletTxRef) {
+        // Use exact numeric `diamonds` field so `recipientNextDiamonds` matches firestore.rules equality check
+        const rawRecipientDiamonds =
+          typeof recipientData.diamonds === 'number' && Number.isFinite(recipientData.diamonds)
+            ? recipientData.diamonds
+            : 0;
+        recipientNextDiamonds = rawRecipientDiamonds + hostDiamonds;
 
-      // 3. Recipient immutable Earnings Wallet ledger entry (60% share -> Earnings Wallet)
-      transaction.set(
-        recipientWalletTxRef,
-        stripUndefinedFields({
+        // 1. Atomic immutable 60/40 Gift Ledger document
+        const ledgerPayload = stripUndefinedFields({
           id: txId,
-          userId: recipientId,
-          type: 'gift_received',
-          direction: 'credit',
-          currency: 'diamonds',
-          walletType: 'earnings',
-          amount: hostDiamonds,
-          balanceBefore: currentRecipientDiamonds,
-          balanceAfter: recipientNextDiamonds,
-          grossGiftCoins: totalCoins,
-          platformShareCoins: appShareCoins,
-          source: `gift_${input.context}`,
           senderId: authUid,
-          senderUid: authUid,
           senderName: cleanSenderName,
           recipientId,
           recipientName: cleanRecipientName,
           giftId: cleanGiftId,
           giftName: cleanGiftName,
           giftIcon: cleanGiftIcon,
+          unitCoins,
           quantity: qty,
-          referenceId: txId,
-          title: `60% Gift Earnings: ${qty > 1 ? `${qty}x ` : ''}${cleanGiftName} from ${cleanSenderName}`,
+          totalCoins,
+          hostDiamonds,
+          appShareCoins,
+          context: input.context,
+          roomId: input.roomId ? String(input.roomId).slice(0, 128) : undefined,
+          streamId: input.streamId ? String(input.streamId).slice(0, 128) : undefined,
+          reelId: input.reelId ? String(input.reelId).slice(0, 128) : undefined,
           status: 'completed',
           createdAt: nowIso,
           createdAtMs: nowMs,
-        })
-      );
+        });
+        transaction.set(giftTxRef, ledgerPayload);
+
+        // 2. Debit sender Gifting Wallet (`coins`) + update Level/VIP/XP & credit recipient Earnings Wallet (`diamonds`, 60%)
+        if (isSelfRecipient) {
+          senderNextDiamonds = recipientNextDiamonds;
+          transaction.update(senderRef, {
+            ...senderProgressionUpdate,
+            diamonds: recipientNextDiamonds,
+            lastGiftCreditTxId: txId,
+          });
+        } else {
+          senderNextDiamonds = rawSenderDiamonds;
+          transaction.update(senderRef, senderProgressionUpdate);
+          transaction.update(recipientRef, {
+            diamonds: recipientNextDiamonds,
+            lastGiftCreditTxId: txId,
+            updatedAt: nowIso,
+          });
+        }
+
+        // 3. Recipient immutable Earnings Wallet ledger entry (60% share -> Earnings Wallet)
+        const recipientTxTitle = `60% Gift Earnings: ${qty > 1 ? `${qty}x ` : ''}${cleanGiftName} from ${cleanSenderName}`.slice(
+          0,
+          240
+        );
+        transaction.set(
+          recipientWalletTxRef,
+          stripUndefinedFields({
+            id: txId,
+            userId: recipientId,
+            type: 'gift_received',
+            direction: 'credit',
+            currency: 'diamonds',
+            walletType: 'earnings',
+            amount: hostDiamonds,
+            balanceBefore: Math.max(0, rawRecipientDiamonds),
+            balanceAfter: Math.max(0, recipientNextDiamonds),
+            grossGiftCoins: totalCoins,
+            platformShareCoins: appShareCoins,
+            source: `gift_${input.context}`.slice(0, 64),
+            senderId: authUid,
+            senderUid: authUid,
+            senderName: cleanSenderName,
+            recipientId,
+            recipientName: cleanRecipientName,
+            giftId: cleanGiftId,
+            giftName: cleanGiftName,
+            giftIcon: cleanGiftIcon,
+            quantity: qty,
+            referenceId: txId,
+            title: recipientTxTitle,
+            status: 'completed',
+            createdAt: nowIso,
+            createdAtMs: nowMs,
+          })
+        );
+
+        creditedHostFirestore = true;
+      } else {
+        // Recipient is a non-Firestore target (e.g. PK synthetic side / legacy ID):
+        // STILL atomically deduct sender coins and persist Level/VIP/XP so free gifting is impossible.
+        senderNextDiamonds = rawSenderDiamonds;
+        transaction.update(senderRef, senderProgressionUpdate);
+        creditedHostFirestore = false;
+      }
 
       // 4. Sender immutable Gifting Wallet ledger entry (100% coin spend)
+      const senderTxTitle = `Sent ${qty > 1 ? `${qty}x ` : ''}${cleanGiftName} to ${cleanRecipientName}`.slice(
+        0,
+        240
+      );
       transaction.set(
         senderWalletTxRef,
         stripUndefinedFields({
@@ -2884,38 +3024,43 @@ export async function executeSixtyFortyGiftTransaction(
           balanceAfter: senderNextCoins,
           grossGiftCoins: totalCoins,
           platformShareCoins: appShareCoins,
-          source: `gift_${input.context}`,
+          source: `gift_${input.context}`.slice(0, 64),
           senderId: authUid,
           senderUid: authUid,
           senderName: cleanSenderName,
-          recipientId,
+          recipientId: safeRecipientIdForLog,
           recipientName: cleanRecipientName,
           giftId: cleanGiftId,
           giftName: cleanGiftName,
           giftIcon: cleanGiftIcon,
           quantity: qty,
           referenceId: txId,
-          title: `Sent ${qty > 1 ? `${qty}x ` : ''}${cleanGiftName} to ${cleanRecipientName}`,
+          title: senderTxTitle,
           status: 'completed',
           createdAt: nowIso,
           createdAtMs: nowMs,
         })
       );
-
-      creditedHostFirestore = true;
     });
   } catch (error) {
     if (isFirestoreQuotaExceededError(error)) {
       notifyFirestoreQuotaExceeded();
       throw new Error('Database quota reached while processing gift. Please try again shortly.');
     }
-    if (error instanceof Error && (
-      error.message.includes('Insufficient Gifting Wallet') ||
-      error.message.includes('was not found in Firestore')
-    )) {
+    if (
+      error instanceof Error &&
+      (error.message.includes('Insufficient Gifting Wallet') ||
+        error.message.includes('was not found in Firestore'))
+    ) {
       throw error;
     }
     handleFirestoreError(error, OperationType.WRITE, `giftTransactions/${txId}`);
+  }
+
+  // Invalidate cached profiles so subsequent reads always reflect post-gift coins, diamonds, Level & VIP
+  invalidateUserProfileCache(authUid);
+  if (creditedHostFirestore && hasValidRecipientDocId && !isSelfRecipient) {
+    invalidateUserProfileCache(recipientId);
   }
 
   if (!idempotentReplay && !isFirestoreQuotaExceeded()) {
@@ -2935,30 +3080,32 @@ export async function executeSixtyFortyGiftTransaction(
       });
     }
 
-    sendFirestoreNotification({
-      recipientId,
-      type: 'gift',
-      category: 'gifts',
-      title: `${String(input.giftIcon || '🎁').slice(0, 8)} Gift Received (+${hostDiamonds.toLocaleString()} 💎)`,
-      message: `${input.senderName} sent ${qty > 1 ? `${qty}x ` : ''}${input.giftName} (${totalCoins.toLocaleString()} Coins). Your 60% earnings share (+${hostDiamonds.toLocaleString()} Diamonds) has been credited to your Earnings Wallet!`,
-      senderName: input.senderName,
-      senderAvatar: input.senderAvatar,
-      screen: 'wallet',
-      roomId: input.roomId,
-      streamId: input.streamId,
-      reelId: input.reelId,
-    }).catch((err) => console.warn('Gift notification dispatch warning:', err));
+    if (creditedHostFirestore && hasValidRecipientDocId) {
+      sendFirestoreNotification({
+        recipientId,
+        type: 'gift',
+        category: 'gifts',
+        title: `${String(input.giftIcon || '🎁').slice(0, 8)} Gift Received (+${hostDiamonds.toLocaleString()} 💎)`,
+        message: `${input.senderName} sent ${qty > 1 ? `${qty}x ` : ''}${input.giftName} (${totalCoins.toLocaleString()} Coins). Your 60% earnings share (+${hostDiamonds.toLocaleString()} Diamonds) has been credited to your Earnings Wallet!`,
+        senderName: input.senderName,
+        senderAvatar: input.senderAvatar,
+        screen: 'wallet',
+        roomId: input.roomId,
+        streamId: input.streamId,
+        reelId: input.reelId,
+      }).catch((err) => console.warn('Gift notification dispatch warning:', err));
 
-    import('./leaderboardService')
-      .then((m) =>
-        m.recordLeaderboardGiftReceived({
-          recipientId,
-          recipientName: input.recipientName,
-          giftCoins: totalCoins,
-          hostDiamonds,
-        })
-      )
-      .catch((err) => console.warn('Leaderboard gift update warning:', err));
+      import('./leaderboardService')
+        .then((m) =>
+          m.recordLeaderboardGiftReceived({
+            recipientId,
+            recipientName: input.recipientName,
+            giftCoins: totalCoins,
+            hostDiamonds,
+          })
+        )
+        .catch((err) => console.warn('Leaderboard gift update warning:', err));
+    }
   }
 
   return {
@@ -2971,6 +3118,13 @@ export async function executeSixtyFortyGiftTransaction(
     senderNextCoins,
     senderNextDiamonds,
     recipientNextDiamonds,
+    senderNextXp,
+    senderNextTotalCoinsSpent,
+    senderNextLevel,
+    senderNextVipTier,
+    senderNextNextLevelXp,
+    leveledUp,
+    vipUnlocked,
   };
 }
 

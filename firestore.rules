@@ -633,7 +633,7 @@ service cloud.firestore {
     match /giftTransactions/{txId} {
       allow get: if isValidId(txId)
         && isSignedIn()
-        && (isOfficialAdmin() || resource.data.senderId == request.auth.uid || resource.data.recipientId == request.auth.uid);
+        && (isOfficialAdmin() || resource == null || resource.data.senderId == request.auth.uid || resource.data.recipientId == request.auth.uid);
       allow list: if isSignedIn()
         && (isOfficialAdmin() || resource.data.senderId == request.auth.uid || resource.data.recipientId == request.auth.uid);
       allow create: if isValidId(txId)
@@ -648,7 +648,7 @@ service cloud.firestore {
     match /agencyTransactions/{txId} {
       allow get: if isValidId(txId)
         && isSignedIn()
-        && (isOfficialAdmin() || resource.data.senderUid == request.auth.uid || resource.data.recipientId == request.auth.uid);
+        && (isOfficialAdmin() || resource == null || resource.data.senderUid == request.auth.uid || resource.data.recipientId == request.auth.uid);
       allow list: if isSignedIn()
         && (isOfficialAdmin() || resource.data.senderUid == request.auth.uid || resource.data.recipientId == request.auth.uid);
       allow create: if isValidId(txId)
