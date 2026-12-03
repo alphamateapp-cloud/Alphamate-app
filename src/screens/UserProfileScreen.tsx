@@ -510,9 +510,10 @@ export const UserProfileScreen: React.FC = () => {
         <div className="absolute top-0 inset-x-0 h-16 bg-gradient-to-b from-black/80 via-black/30 to-transparent z-20 px-3 sm:px-4 flex items-center justify-between gap-2">
           <div className="flex items-center gap-1.5 sm:gap-2 min-w-0">
             <img
-              src="/alpha-mate-logo-emblem.png"
+              src="/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png"
               alt="Alpha Mate"
-              className="w-7 h-7 object-contain drop-shadow shrink-0"
+              referrerPolicy="no-referrer"
+              className="h-7 w-auto object-contain shrink-0 select-none"
             />
             <span className="hidden min-[360px]:inline text-xs font-black tracking-widest text-white uppercase drop-shadow truncate">
               ALPHA MATE

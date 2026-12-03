@@ -554,40 +554,83 @@ export function subscribeToUserBadgeStats(
     return () => {};
   }
   const path = `users/${userId}/badgeStats/summary`;
-  return onSnapshot(
-    doc(db, 'users', userId, 'badgeStats', 'summary'),
-    (snap) => {
-      if (!snap.exists()) {
-        onUpdate(null);
-        return;
+  let disposed = false;
+  let retriedAfterTokenRefresh = false;
+  let activeUnsub: (() => void) | null = null;
+
+  const attach = () => {
+    if (disposed) return;
+    activeUnsub = onSnapshot(
+      doc(db, 'users', userId, 'badgeStats', 'summary'),
+      (snap) => {
+        if (!snap.exists()) {
+          onUpdate(null);
+          return;
+        }
+        const d = snap.data() as Record<string, any>;
+        onUpdate({
+          uid: String(d.uid || userId),
+          totalGiftCoinsSent: Number(d.totalGiftCoinsSent || 0),
+          totalGiftsSentCount: Number(d.totalGiftsSentCount || 0),
+          totalGiftCoinsReceived: Number(d.totalGiftCoinsReceived || 0),
+          totalDiamondsEarned: Number(d.totalDiamondsEarned || 0),
+          totalActiveMinutes: Number(d.totalActiveMinutes || 0),
+          partyRoomMinutes: Number(d.partyRoomMinutes || 0),
+          liveStreamMinutes: Number(d.liveStreamMinutes || 0),
+          longestPartySessionMinutes: Number(d.longestPartySessionMinutes || 0),
+          bestLeaderboardRank:
+            typeof d.bestLeaderboardRank === 'number' ? d.bestLeaderboardRank : null,
+          checkInDaysCount: Number(d.checkInDaysCount || 0),
+          maxDailyStreak: Number(d.maxDailyStreak || 0),
+          postsCreatedCount: Number(d.postsCreatedCount || 0),
+          equippedBadgeIds: Array.isArray(d.equippedBadgeIds) ? d.equippedBadgeIds : [],
+          earnedBadges:
+            d.earnedBadges && typeof d.earnedBadges === 'object' ? d.earnedBadges : {},
+          updatedAt: String(d.updatedAt || new Date().toISOString()),
+          updatedAtMs: Number(d.updatedAtMs || Date.now()),
+        });
+      },
+      (error) => {
+        if (disposed) return;
+        const code = String((error as any)?.code || '').toLowerCase();
+        const msg = String((error as any)?.message || error || '').toLowerCase();
+        const isPermDenied =
+          code === 'permission-denied' ||
+          code === 'firestore/permission-denied' ||
+          msg.includes('missing or insufficient permissions');
+        const currentAuthUser = auth.currentUser;
+        if (isPermDenied && currentAuthUser && !retriedAfterTokenRefresh) {
+          retriedAfterTokenRefresh = true;
+          currentAuthUser
+            .getIdToken(true)
+            .then(() => {
+              if (!disposed && auth.currentUser?.uid === currentAuthUser.uid) {
+                attach();
+              }
+            })
+            .catch(() => {
+              if (!disposed) {
+                handleSnapshotListenerError(error, OperationType.GET, path);
+              }
+            });
+          return;
+        }
+        handleSnapshotListenerError(error, OperationType.GET, path);
       }
-      const d = snap.data() as Record<string, any>;
-      onUpdate({
-        uid: String(d.uid || userId),
-        totalGiftCoinsSent: Number(d.totalGiftCoinsSent || 0),
-        totalGiftsSentCount: Number(d.totalGiftsSentCount || 0),
-        totalGiftCoinsReceived: Number(d.totalGiftCoinsReceived || 0),
-        totalDiamondsEarned: Number(d.totalDiamondsEarned || 0),
-        totalActiveMinutes: Number(d.totalActiveMinutes || 0),
-        partyRoomMinutes: Number(d.partyRoomMinutes || 0),
-        liveStreamMinutes: Number(d.liveStreamMinutes || 0),
-        longestPartySessionMinutes: Number(d.longestPartySessionMinutes || 0),
-        bestLeaderboardRank:
-          typeof d.bestLeaderboardRank === 'number' ? d.bestLeaderboardRank : null,
-        checkInDaysCount: Number(d.checkInDaysCount || 0),
-        maxDailyStreak: Number(d.maxDailyStreak || 0),
-        postsCreatedCount: Number(d.postsCreatedCount || 0),
-        equippedBadgeIds: Array.isArray(d.equippedBadgeIds) ? d.equippedBadgeIds : [],
-        earnedBadges:
-          d.earnedBadges && typeof d.earnedBadges === 'object' ? d.earnedBadges : {},
-        updatedAt: String(d.updatedAt || new Date().toISOString()),
-        updatedAtMs: Number(d.updatedAtMs || Date.now()),
-      });
-    },
-    (error) => {
-      handleSnapshotListenerError(error, OperationType.GET, path);
+    );
+  };
+
+  attach();
+
+  return () => {
+    disposed = true;
+    try {
+      activeUnsub?.();
+    } catch {
+      // ignore cleanup error
     }
-  );
+    activeUnsub = null;
+  };
 }
 
 export async function syncUserBadgeStatsToFirestore(

@@ -56,17 +56,14 @@ export const WelcomeScreen: React.FC = () => {
       {/* 1. TOP SECTION: Logo, Brand Name, Heading, Tagline */}
       {/* ============================================================ */}
       <div className="relative z-10 pt-1 flex flex-col items-center text-center">
-        {/* Original Clean Alpha Mate Logo Asset */}
-        <div className="relative group transition-transform duration-300 hover:scale-105">
-          <div className="absolute -inset-2 bg-gradient-to-r from-[#7928CA]/70 via-[#A855F7]/50 to-[#EC4899]/70 rounded-3xl blur-lg opacity-80" />
-          <div className="relative p-1.5 rounded-2xl bg-[#140D27]/90 border border-[#A855F7]/40 backdrop-blur-xl shadow-xl shadow-[#7928CA]/40">
-            <AlphaMateLogo
-              size="md"
-              showText={false}
-              withGlow={true}
-              customLogoUrl={customLogoUrl}
-            />
-          </div>
+        {/* Clean Transparent Alpha Mate Logo Asset */}
+        <div className="relative group transition-transform duration-300 hover:scale-105 [-webkit-tap-highlight-color:transparent]">
+          <AlphaMateLogo
+            size="lg"
+            showText={false}
+            withGlow={true}
+            customLogoUrl={customLogoUrl}
+          />
         </div>
 
         {/* Brand Name Typography */}

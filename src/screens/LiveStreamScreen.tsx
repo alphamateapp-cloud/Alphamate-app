@@ -74,7 +74,6 @@ import { LuckyDrawModal } from '../components/live/LuckyDrawModal';
 import { sendLiveHeart, subscribeToLiveHeartCount, subscribeToLiveHeartEvents } from '../services/liveHeartService';
 import { DEFAULT_AVATAR_URL, getHdImageUrl, safeImageSrc } from '../utils/imageHd';
 import { audioManager } from '../services/audioManager';
-import { enqueueByPriority } from '../services/giftAnimationEngine';
 import { hydrateGiftMediaCacheIndex } from '../services/giftMediaCache';
 import {
   GEMINI_ASSISTANT_AVATAR,
@@ -202,14 +201,15 @@ export const LiveStreamScreen: React.FC = () => {
     setSelectedGift((current) => publishedCatalogGifts.find((gift) => gift.id === current.id) || publishedCatalogGifts[0]);
   }, [publishedCatalogGifts]);
 
-  // Spectacular Visual Gift Animation, Concurrent Multi-User Slots (up to 3 simultaneous) & Rapid-Combo states
-  const MAX_CONCURRENT_LIVE_GIFTS = 3;
+  // Strict 1-by-1 sequential gift animation queue (one finishes cleanly -> next starts immediately from pre-buffered blob)
+  const MAX_CONCURRENT_LIVE_GIFTS = 1;
   const [activeGiftAnimations, setActiveGiftAnimations] = useState<ActiveGiftEvent[]>([]);
   const giftQueueRef = useRef<ActiveGiftEvent[]>([]);
   const seenLiveGiftEventIdsRef = useRef<Set<string>>(new Set());
   const liveMessagesHydratedRef = useRef<boolean>(false);
   const liveGiftStartedAtRef = useRef<Map<string, number>>(new Map());
   const liveGiftHeartbeatsRef = useRef<Map<string, number>>(new Map());
+  const liveGiftDurationMapRef = useRef<Map<string, number>>(new Map());
   const [activeGiftCombo, setActiveGiftCombo] = useState<LiveGiftComboState | null>(null);
   const [comboRemainingMs, setComboRemainingMs] = useState<number>(0);
   const [giftQuantityMultiplier, setGiftQuantityMultiplier] = useState<number>(1);
@@ -224,23 +224,13 @@ export const LiveStreamScreen: React.FC = () => {
   } | null>(null);
 
   const enqueueLiveGiftAnimation = useCallback((incoming: ActiveGiftEvent) => {
+    // Proactively pre-download into local Blob cache so queued gifts start in 0ms when their turn arrives
+    void import('../services/giftMediaCache').then(({ downloadGiftToLocalCache }) => {
+      void downloadGiftToLocalCache(incoming.gift);
+    });
+
     setActiveGiftAnimations((current) => {
       if (current.some((item) => item.id === incoming.id)) return current;
-      // If same non-advanced gift combo rapidly stacked by same sender, refresh that slot smoothly
-      const sameComboIdx = current.findIndex(
-        (item) =>
-          item.gift.id === incoming.gift.id &&
-          item.senderName === incoming.senderName &&
-          !incoming.gift.advancedConfig
-      );
-      if (sameComboIdx >= 0) {
-        const next = [...current];
-        const now = Date.now();
-        liveGiftStartedAtRef.current.set(incoming.id, now);
-        liveGiftHeartbeatsRef.current.set(incoming.id, now);
-        next[sameComboIdx] = incoming;
-        return next;
-      }
       if (current.length < MAX_CONCURRENT_LIVE_GIFTS) {
         const now = Date.now();
         liveGiftStartedAtRef.current.set(incoming.id, now);
@@ -248,7 +238,7 @@ export const LiveStreamScreen: React.FC = () => {
         return [...current, incoming];
       }
       if (!giftQueueRef.current.some((item) => item.id === incoming.id)) {
-        giftQueueRef.current = enqueueByPriority(giftQueueRef.current, incoming);
+        giftQueueRef.current = [...giftQueueRef.current, incoming].slice(0, 25);
       }
       return current;
     });
@@ -260,6 +250,7 @@ export const LiveStreamScreen: React.FC = () => {
       if (!targetId) return current;
       liveGiftStartedAtRef.current.delete(targetId);
       liveGiftHeartbeatsRef.current.delete(targetId);
+      liveGiftDurationMapRef.current.delete(targetId);
       const remaining = current.filter((item) => item.id !== targetId);
       while (remaining.length < MAX_CONCURRENT_LIVE_GIFTS && giftQueueRef.current.length > 0) {
         const nextQueued = giftQueueRef.current.shift();
@@ -270,16 +261,29 @@ export const LiveStreamScreen: React.FC = () => {
           remaining.push(nextQueued);
         }
       }
+      // Pre-warm the next gift waiting behind the newly active one
+      const upcoming = giftQueueRef.current[0];
+      if (upcoming) {
+        void import('../services/giftMediaCache').then(({ downloadGiftToLocalCache }) => {
+          void downloadGiftToLocalCache(upcoming.gift);
+        });
+      }
       return remaining;
     });
   }, []);
 
-  const handleLiveGiftDurationDetected = useCallback((eventId: string, _durationMs: number) => {
+  const handleLiveGiftDurationDetected = useCallback((eventId: string, durationMs: number) => {
+    if (Number.isFinite(durationMs) && durationMs > 0) {
+      liveGiftDurationMapRef.current.set(eventId, durationMs);
+    }
     liveGiftHeartbeatsRef.current.set(eventId, Date.now());
   }, []);
 
   const handleLiveGiftPlaybackProgress = useCallback(
-    (eventId: string, _currentTimeMs: number, _durationMs: number) => {
+    (eventId: string, _currentTimeMs: number, durationMs: number) => {
+      if (Number.isFinite(durationMs) && durationMs > 0) {
+        liveGiftDurationMapRef.current.set(eventId, durationMs);
+      }
       liveGiftHeartbeatsRef.current.set(eventId, Date.now());
     },
     []
@@ -1499,7 +1503,7 @@ export const LiveStreamScreen: React.FC = () => {
     };
   }, [activeStream?.id, clearActiveGiftBanner]);
 
-  // Per-event inactivity fail-safe for up to 3 concurrent live gifts:
+  // Tight duration-aware fail-safe for the active sequential live gift (prevents any frozen gift)
   useEffect(() => {
     if (activeGiftAnimations.length === 0) return;
 
@@ -1512,13 +1516,18 @@ export const LiveStreamScreen: React.FC = () => {
         const coinsVal = Number(item.gift?.costInCoins ?? item.gift?.coins ?? 0);
         const isAdv = Boolean(item.gift?.advancedConfig);
         if (!isAdv) {
-          const hardCeiling = coinsVal <= 100 ? 5000 : 16_000;
-          const inactivityLimit = coinsVal <= 100 ? 4000 : 6500;
+          const hardCeiling = coinsVal <= 100 ? 4500 : 14_000;
+          const inactivityLimit = coinsVal <= 100 ? 3500 : 6000;
           if (now - startedAt >= hardCeiling || now - lastActiveAt >= inactivityLimit) {
             expiredIds.push(item.id);
           }
         } else {
-          if (now - startedAt >= 180_000 || now - lastActiveAt >= 45_000) {
+          const detectedMs =
+            liveGiftDurationMapRef.current.get(item.id) ||
+            Number(item.gift?.advancedConfig?.durationMs || 10_000);
+          const hardCeiling = Math.min(45_000, Math.max(14_000, detectedMs + 10_000));
+          const inactivityLimit = 14_000;
+          if (now - startedAt >= hardCeiling || now - lastActiveAt >= inactivityLimit) {
             expiredIds.push(item.id);
           }
         }

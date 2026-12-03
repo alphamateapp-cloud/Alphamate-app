@@ -549,12 +549,12 @@ export async function prewarmGiftAnimationsInBackground(
  */
 export function cacheMediaUrlAfterPlayback(remoteUrl: string, giftId: string): void {
   if (!isCacheableUrl(remoteUrl)) return;
-  if (isWeakNetworkConnection()) return;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
   if (cachedUrls.has(remoteUrl) || memoryObjectUrls.has(remoteUrl) || downloadingUrls.has(remoteUrl)) return;
   window.setTimeout(() => {
-    if (isWeakNetworkConnection()) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     void downloadMediaUrlToCache(remoteUrl, giftId);
-  }, 1200);
+  }, 600);
 }
 
 export function isGiftAnimationCached(gift: Gift): boolean {

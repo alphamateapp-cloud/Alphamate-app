@@ -22,21 +22,23 @@ export const TopBar: React.FC<TopBarProps> = ({ onSearchClick, onNotificationsCl
 
   return (
     <header className="sticky top-0 z-30 w-full bg-gradient-to-b from-[#F5F3FA]/95 via-[#F5F3FA]/80 to-transparent dark:from-[#09070F]/95 dark:via-[#09070F]/60 dark:to-transparent px-3 sm:px-4 pt-2 pb-1.5 flex items-center justify-between gap-2 min-w-0 pointer-events-auto transition-colors">
-      {/* Zone 1: Alpha Mate Branding */}
-      <div
+      {/* Zone 1: Alpha Mate Branding (Clean transparent emblem, zero tap stain) */}
+      <button
+        type="button"
         onClick={() => {
           setActiveTab('home');
           setCurrentScreen('home');
         }}
-        className="cursor-pointer shrink-0 transition-transform active:scale-95"
+        className="cursor-pointer shrink-0 bg-transparent border-0 p-0 outline-none focus-visible:ring-2 focus-visible:ring-purple-400/60 rounded-lg transition-transform active:scale-95 select-none [-webkit-tap-highlight-color:transparent]"
+        aria-label="Alpha Mate Home"
       >
         <AlphaMateLogo
           size="sm"
           showText={true}
-          withGlow={true}
+          withGlow={false}
           customLogoUrl={customLogoUrl}
         />
-      </div>
+      </button>
 
       {/* Zone 2: Action Icons (Install PWA, Theme Toggle, Search & Notification Bell) */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">

@@ -29,7 +29,7 @@ export function supportsWebP(): boolean {
   return true;
 }
 
-export const DEFAULT_AVATAR_URL = '/alpha-mate-logo-emblem.png';
+export const DEFAULT_AVATAR_URL = '/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png';
 
 /**
  * Returns a trimmed, non-empty image/media URL or the provided fallback (or undefined).

@@ -576,11 +576,12 @@ export const MomentsScreen: React.FC = () => {
           ========================================================================= */}
       <div className="absolute top-0 inset-x-0 z-30 pointer-events-auto bg-gradient-to-b from-black/75 via-black/30 to-transparent px-3 pt-2.5 pb-5 flex items-center justify-between gap-2">
         {/* Left: Alpha Mate Logo Emblem */}
-        <div className="flex items-center gap-2 shrink-0 w-7 sm:w-auto">
+        <div className="flex items-center gap-2 shrink-0 w-8 sm:w-auto">
           <img
-            src="/alpha-mate-logo-emblem.png"
+            src="/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png"
             alt="Alpha Mate"
-            className="w-7 h-7 object-contain drop-shadow-[0_0_8px_rgba(168,85,247,0.7)]"
+            referrerPolicy="no-referrer"
+            className="h-7 w-auto object-contain select-none"
           />
           <span className="text-xs font-black tracking-widest text-white uppercase drop-shadow hidden sm:inline-block">
             MOMENTS

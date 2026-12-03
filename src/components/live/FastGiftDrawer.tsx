@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from 'react';
-import { Gift as GiftIcon, Sparkles, X } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { ArrowDown, ArrowUp, Gift as GiftIcon, Sparkles, X } from 'lucide-react';
 import { Gift } from '../../types';
 import { GiftCacheBadge, GiftCacheBar, GiftIconImage } from './GiftBoxMedia';
 import {
@@ -118,6 +118,27 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
   onOpenLuckyDraw,
 }) => {
   const [cacheSnapshot, setCacheSnapshot] = useState(() => getGiftMediaCacheSnapshot());
+  const [priceSortOrder, setPriceSortOrder] = useState<'default' | 'desc' | 'asc'>('desc');
+  const giftGridRef = useRef<HTMLDivElement | null>(null);
+
+  const sortedGifts = useMemo(() => {
+    if (priceSortOrder === 'default') return gifts;
+    return [...gifts].sort((a, b) => {
+      const costA = Number(a.costInCoins ?? a.coins ?? 0);
+      const costB = Number(b.costInCoins ?? b.coins ?? 0);
+      if (costA !== costB) {
+        return priceSortOrder === 'desc' ? costB - costA : costA - costB;
+      }
+      return String(a.name || '').localeCompare(String(b.name || ''));
+    });
+  }, [gifts, priceSortOrder]);
+
+  const handleToggleSortOrder = (nextOrder: 'desc' | 'asc') => {
+    setPriceSortOrder(nextOrder);
+    if (giftGridRef.current) {
+      giftGridRef.current.scrollTo({ top: 0, behavior: 'smooth' });
+    }
+  };
 
   // Always invoke latest parent callbacks without breaking React.memo isolation during scroll
   const callbacksRef = React.useRef({
@@ -186,6 +207,42 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            {/* Two Compact Price Sort Arrows: High -> Low (↓) & Low -> High (↑) */}
+            <div
+              className="flex items-center rounded-full bg-white/5 border border-white/15 p-0.5"
+              role="group"
+              aria-label="Sort gifts by price"
+            >
+              <button
+                type="button"
+                onClick={() => handleToggleSortOrder('desc')}
+                title="High to Low (Most Expensive First)"
+                aria-label="Sort High to Low"
+                aria-pressed={priceSortOrder === 'desc'}
+                className={`w-6 h-6 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                  priceSortOrder === 'desc'
+                    ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-sm'
+                    : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                <ArrowDown className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={() => handleToggleSortOrder('asc')}
+                title="Low to High (Cheapest First)"
+                aria-label="Sort Low to High"
+                aria-pressed={priceSortOrder === 'asc'}
+                className={`w-6 h-6 rounded-full flex items-center justify-center transition-all cursor-pointer ${
+                  priceSortOrder === 'asc'
+                    ? 'bg-gradient-to-r from-emerald-500 to-cyan-500 text-white shadow-sm'
+                    : 'text-zinc-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                <ArrowUp className="w-3.5 h-3.5" />
+              </button>
+            </div>
+
             {mode === 'live' && (
               <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/60 border border-amber-400/30">
                 <span className="text-[11px] text-amber-400 font-black tabular-nums">
@@ -222,10 +279,11 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
         </div>
 
         {/* On-device Gift Animation Cache Bar */}
-        <GiftCacheBar gifts={gifts} />
+        <GiftCacheBar gifts={sortedGifts} />
 
         {/* Ultra-Fast Native GPU-Accelerated Scroll Grid */}
         <div
+          ref={giftGridRef}
           data-no-ptr="true"
           className="grid grid-cols-4 gap-2 py-3 max-h-[42vh] min-h-[190px] overflow-y-auto overscroll-contain touch-pan-y"
           style={{
@@ -234,7 +292,7 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
             contain: 'layout style',
           }}
         >
-          {gifts.map((g) => {
+          {sortedGifts.map((g) => {
             const animUrl = getGiftPrimaryAnimationUrl(g);
             return (
               <FastGiftCard

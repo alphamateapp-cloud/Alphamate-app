@@ -10,6 +10,7 @@ import {
 import { resolvePlayableGiftUrl } from '../../services/giftAnimationEngine';
 import {
   cacheMediaUrlAfterPlayback,
+  downloadMediaUrlToCache,
   getCachedGiftMediaUrlSync,
   resolveCachedGiftMediaUrl,
 } from '../../services/giftMediaCache';
@@ -320,15 +321,19 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   const isSvgaFormat = effectiveFormat === 'svga';
 
   const lastProgressAtRef = useRef<number>(Date.now());
+  const startedPlayingAtRef = useRef<number>(0);
+  const mountedAtRef = useRef<number>(Date.now());
   const lastVideoTimeRef = useRef<number>(0);
   const stallRecoveryAttemptsRef = useRef<number>(0);
+  const stallPollIntervalRef = useRef<number | undefined>(undefined);
 
-  // Instant local-cache-first + immediate progressive streaming:
-  // 1. Synchronous memory Blob URL -> instant (<10ms), zero network traffic.
-  // 2. Quick IndexedDB lookup (<15ms) -> instant local Blob URL if previously cached.
-  // 3. Uncached video -> starts streaming <video src={remoteMediaUrl}> IMMEDIATELY on first keyframe
-  //    (no multi-second wait to fetch the entire file first on normal/weak 3G/4G!), then caches
-  //    quietly in the background AFTER playback finishes so future plays are 0-byte instant.
+  // Zero-Stutter Local-Blob-First Playback Pipeline:
+  // 1. Synchronous memory Blob URL -> instant (<5ms), zero network traffic.
+  // 2. IndexedDB persistent cache lookup (<15ms) -> instant local Blob URL.
+  // 3. Uncached video -> pre-downloads full binary into a local Blob URL (up to 6.5s race)
+  //    so once playback begins it plays 100% from RAM/disk at 60fps with ZERO buffering even if
+  //    internet drops mid-animation. Falls back seamlessly to streaming on ultra-slow 2G while
+  //    completing the cache download in background for instant 2nd/3rd plays.
   const [resolvedPlayableUrl, setResolvedPlayableUrl] = useState<string>(() => {
     if (!remoteMediaUrl) return '';
     return getCachedGiftMediaUrlSync(remoteMediaUrl) || '';
@@ -354,14 +359,34 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     onProgressRef.current?.(event.id, 0, Math.max(10_000, config?.durationMs || 10_000));
 
     (async () => {
+      const targetGiftId = event.gift.id || config?.id || 'gift';
       try {
-        // Fast IndexedDB check (<15ms, 0 network bytes). If not cached yet, stream remote URL immediately!
+        // Step 1: Check persistent IndexedDB cache first (<15ms, 0 network bytes)
         const idbResult = await resolveCachedGiftMediaUrl(remoteMediaUrl, {
-          giftId: event.gift.id || config?.id || 'gift',
+          giftId: targetGiftId,
           autoCache: false,
         });
         if (cancelled) return;
-        setResolvedPlayableUrl(idbResult.playableUrl || remoteMediaUrl);
+        if (idbResult.fromCache && idbResult.playableUrl) {
+          setResolvedPlayableUrl(idbResult.playableUrl);
+          return;
+        }
+
+        // Step 2: Pre-buffer entire animation into a local Blob URL (up to 6.5s race)
+        // so playback never stalls mid-way on fluctuating mobile internet.
+        const downloadPromise = downloadMediaUrlToCache(remoteMediaUrl, targetGiftId);
+        const raceTimeout = new Promise<null>((resolve) => {
+          window.setTimeout(() => resolve(null), 6500);
+        });
+        const localBlobUrl = await Promise.race([downloadPromise, raceTimeout]);
+        if (cancelled) return;
+
+        if (localBlobUrl) {
+          setResolvedPlayableUrl(localBlobUrl);
+        } else {
+          // Ultra-slow network fallback: begin progressive playback while download finishes in background
+          setResolvedPlayableUrl(remoteMediaUrl);
+        }
       } catch {
         if (!cancelled) {
           setResolvedPlayableUrl(remoteMediaUrl);
@@ -585,6 +610,10 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     completedIdRef.current = eventId;
     stopActiveGiftAudio();
 
+    if (stallPollIntervalRef.current !== undefined) {
+      window.clearInterval(stallPollIntervalRef.current);
+      stallPollIntervalRef.current = undefined;
+    }
     if (playRetryTimerRef.current !== undefined) {
       window.clearTimeout(playRetryTimerRef.current);
       playRetryTimerRef.current = undefined;
@@ -607,83 +636,97 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       setPhase('exit');
       endTimerRef.current = window.setTimeout(() => {
         onCompleteRef.current?.(eventId);
-      }, 340);
+      }, 280);
     } else {
       onCompleteRef.current?.(eventId);
     }
   };
 
   /**
-   * Non-destructive stall watchdog for video gifts:
-   * - NEVER terminates a video that is still playing or buffering!
-   * - Only dismisses if the video decoder has produced ZERO frame movement for 28+ full seconds
-   *   even after active play() recovery nudges.
+   * High-precision 1s video completion & anti-freeze monitor:
+   * - Detects final-frame completion even when Android WebView skips `onEnded`.
+   * - Nudges stalled decoders after 2.5s of zero frame advancement.
+   * - Cleanly auto-dismisses after 7.5s of hard freeze OR exact duration + 3.5s ceiling
+   *   so NO gift animation can ever stay stuck on screen or block the next queued gift.
    */
-  const armVideoStallWatchdog = (eventId: string, checkDelayMs = 15_000) => {
+  const startVideoPlaybackMonitor = (eventId: string) => {
     if (previewLoopOverride || !ownsCompletionLifecycle || shouldLoop) return;
-    if (endTimerRef.current !== undefined) {
-      window.clearTimeout(endTimerRef.current);
-      endTimerRef.current = undefined;
+    if (stallPollIntervalRef.current !== undefined) {
+      window.clearInterval(stallPollIntervalRef.current);
+      stallPollIntervalRef.current = undefined;
     }
-    const clampedDelay = Math.max(8_000, Math.min(30_000, Math.round(checkDelayMs)));
-    endTimerRef.current = window.setTimeout(() => {
-      if (completedIdRef.current === eventId) return;
+
+    stallPollIntervalRef.current = window.setInterval(() => {
+      if (completedIdRef.current === eventId) {
+        if (stallPollIntervalRef.current !== undefined) {
+          window.clearInterval(stallPollIntervalRef.current);
+          stallPollIntervalRef.current = undefined;
+        }
+        return;
+      }
+
+      const now = Date.now();
       const vid = videoRef.current;
 
-      // Still pre-buffering local blob before <video> mounts -> keep waiting safely
+      // Still pre-buffering local blob before <video> mounts
       if (!vid) {
-        if (Date.now() - lastProgressAtRef.current < 32_000) {
-          armVideoStallWatchdog(eventId, 10_000);
-          return;
+        if (now - mountedAtRef.current >= 12_000) {
+          finishPlayback(eventId, false);
         }
+        return;
+      }
+
+      const hasRealDuration = Number.isFinite(vid.duration) && vid.duration > 0.3;
+      const expectedMs = hasRealDuration
+        ? Math.ceil((vid.duration * 1000) / playbackSpeed)
+        : configuredDurationMs;
+
+      // 1. Finished naturally or reached final frame (fixes Android WebView missed onEnded)
+      if (
+        vid.ended ||
+        (hasRealDuration && startedPlayingAtRef.current > 0 && vid.currentTime >= vid.duration - 0.12)
+      ) {
         finishPlayback(eventId, true);
         return;
       }
 
-      if (vid.ended) {
+      // 2. Hard wall-clock duration ceiling once playback started (exact duration + 3.5s)
+      if (startedPlayingAtRef.current > 0 && now - startedPlayingAtRef.current >= expectedMs + 3500) {
         finishPlayback(eventId, true);
         return;
       }
 
-      const silentMs = Date.now() - lastProgressAtRef.current;
-      // Video is actively advancing frames -> re-arm without interrupting!
-      if (silentMs < 14_000) {
-        emitProgressHeartbeat(
-          eventId,
-          Math.round((vid.currentTime || 0) * 1000),
-          Number.isFinite(vid.duration) && vid.duration > 0 ? Math.round(vid.duration * 1000) : configuredDurationMs,
-          true
-        );
-        armVideoStallWatchdog(eventId, 10_000);
+      // 3. Never started playing after 11s -> dismiss cleanly so queue never stalls
+      if (startedPlayingAtRef.current === 0 && now - mountedAtRef.current >= 11_000) {
+        finishPlayback(eventId, false);
         return;
       }
 
-      // Video paused/stalled mid-way -> gently kick the WebView decoder to finish remaining frames!
-      if (stallRecoveryAttemptsRef.current < 3 && vid.readyState >= 2) {
+      // 4. Mid-playback freeze detection (based ONLY on real video.currentTime advancement)
+      const silentMs = now - lastProgressAtRef.current;
+      if (startedPlayingAtRef.current > 0 && silentMs >= 2500 && stallRecoveryAttemptsRef.current < 3) {
         stallRecoveryAttemptsRef.current += 1;
         try {
-          if (vid.paused) {
-            vid.muted = true;
-            void vid.play().catch(() => {});
-          } else if (Number.isFinite(vid.duration) && vid.currentTime < vid.duration - 0.25) {
-            vid.currentTime = Math.min(vid.duration - 0.05, vid.currentTime + 0.04);
+          if (vid.paused && !vid.ended) {
+            void vid.play().catch(() => {
+              vid.muted = true;
+              void vid.play().catch(() => {});
+            });
+          } else if (hasRealDuration && vid.readyState >= 2 && vid.currentTime < vid.duration - 0.25) {
+            vid.currentTime = Math.min(vid.duration - 0.05, vid.currentTime + 0.05);
             void vid.play().catch(() => {});
           }
         } catch {
-          // ignore seek error
+          // ignore seek errors
         }
-        armVideoStallWatchdog(eventId, 8_000);
         return;
       }
 
-      // Only give up after 28s+ of complete decoder freeze
-      if (silentMs < 28_000) {
-        armVideoStallWatchdog(eventId, 8_000);
-        return;
+      // 5. Hard decoder/network freeze for 7.5s+ -> cleanly finish & advance queue
+      if (startedPlayingAtRef.current > 0 && silentMs >= 7500) {
+        finishPlayback(eventId, true);
       }
-
-      finishPlayback(eventId, true);
-    }, clampedDelay);
+    }, 1000);
   };
 
   // Lifecycle: direct animation playback -> full duration completion -> clean auto-dismiss & resource release
@@ -691,10 +734,13 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     if (!event || !config) return;
 
     const currentEventId = event.id;
+    const now = Date.now();
     completedIdRef.current = null;
     audioTriggeredEventIdRef.current = null;
     stopActiveGiftAudio();
-    lastProgressAtRef.current = Date.now();
+    mountedAtRef.current = now;
+    startedPlayingAtRef.current = 0;
+    lastProgressAtRef.current = now;
     lastVideoTimeRef.current = 0;
     stallRecoveryAttemptsRef.current = 0;
     setIsMediaReady(!isVideoFormat && !isSvgaFormat);
@@ -716,12 +762,11 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
 
     if (!previewLoopOverride && ownsCompletionLifecycle) {
       if (isVideoFormat && !shouldLoop) {
-        // Non-looping videos finish EXCLUSIVELY via natural onEnded (8s, 10s, 12s, 20s+ all play 100%).
-        armVideoStallWatchdog(currentEventId, 16_000);
+        startVideoPlaybackMonitor(currentEventId);
       } else if (isSvgaFormat && !shouldLoop) {
         const stallSafetyMs = Math.min(
-          90_000,
-          Math.round(configuredDurationMs / playbackSpeed) + 15_000
+          60_000,
+          Math.round(configuredDurationMs / playbackSpeed) + 6_000
         );
         endTimerRef.current = window.setTimeout(() => {
           finishPlayback(currentEventId, true);
@@ -729,7 +774,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       } else {
         // Non-video (SVG/GIF) or explicitly looping animations run for their full configured duration
         const effectiveMs = Math.round(configuredDurationMs / playbackSpeed);
-        const fadeOutLeadMs = Math.min(420, Math.round(effectiveMs * 0.12));
+        const fadeOutLeadMs = Math.min(360, Math.round(effectiveMs * 0.12));
         exitTimerRef.current = window.setTimeout(() => {
           setPhase('exit');
         }, Math.max(400, effectiveMs - fadeOutLeadMs));
@@ -744,6 +789,10 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       stopActiveGiftAudio();
       audioTriggeredEventIdRef.current = null;
       window.clearTimeout(enterTimer);
+      if (stallPollIntervalRef.current !== undefined) {
+        window.clearInterval(stallPollIntervalRef.current);
+        stallPollIntervalRef.current = undefined;
+      }
       if (playRetryTimerRef.current !== undefined) {
         window.clearTimeout(playRetryTimerRef.current);
         playRetryTimerRef.current = undefined;
@@ -1038,7 +1087,6 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
               const realDurationMs = Math.ceil((vid.duration * 1000) / playbackSpeed);
               onDurationDetectedRef.current?.(event.id, realDurationMs);
               emitProgressHeartbeat(event.id, 0, realDurationMs, true);
-              armVideoStallWatchdog(event.id, 14_000);
             }
           }}
           onLoadedData={() => {
@@ -1046,7 +1094,11 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
             setIsMediaReady(true);
           }}
           onPlaying={(e) => {
-            lastProgressAtRef.current = Date.now();
+            const now = Date.now();
+            if (startedPlayingAtRef.current === 0) {
+              startedPlayingAtRef.current = now;
+            }
+            lastProgressAtRef.current = now;
             stallRecoveryAttemptsRef.current = 0;
             setIsMediaReady(true);
             const vid = e.currentTarget;
@@ -1102,12 +1154,14 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
                 : configuredDurationMs;
             onDurationDetectedRef.current?.(event.id, realDurationMs);
             emitProgressHeartbeat(event.id, Math.round((vid.currentTime || 0) * 1000), realDurationMs, true);
-            armVideoStallWatchdog(event.id, 14_000);
           }}
           onTimeUpdate={(e) => {
             const vid = e.currentTarget;
             const ct = vid.currentTime;
             if (ct > lastVideoTimeRef.current + 0.01) {
+              if (startedPlayingAtRef.current === 0) {
+                startedPlayingAtRef.current = Date.now();
+              }
               lastVideoTimeRef.current = ct;
               lastProgressAtRef.current = Date.now();
               stallRecoveryAttemptsRef.current = 0;
@@ -1119,7 +1173,6 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
             }
           }}
           onCanPlay={(e) => {
-            lastProgressAtRef.current = Date.now();
             const vid = e.currentTarget;
             if (vid.paused && !vid.ended) {
               vid.play().catch(() => {
@@ -1129,17 +1182,9 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
             }
           }}
           onWaiting={() => {
-            // Network still downloading chunks — keep alive & inform parent heartbeat
-            lastProgressAtRef.current = Date.now();
-            emitProgressHeartbeat(
-              event.id,
-              Math.round(lastVideoTimeRef.current * 1000),
-              configuredDurationMs
-            );
-            armVideoStallWatchdog(event.id, 16_000);
+            // Do NOT reset lastProgressAtRef on waiting so hard network stalls are caught cleanly by the 1s monitor
           }}
           onStalled={(e) => {
-            armVideoStallWatchdog(event.id, 16_000);
             const vid = e.currentTarget;
             if (vid.paused && !vid.ended && vid.readyState >= 2) {
               vid.play().catch(() => {});

@@ -1348,7 +1348,8 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
       isActive: room.isActive !== false,
       roomStatus: room.isActive !== false ? 'ready' : 'ended',
       coverImageUrl: typeof room.coverImageUrl === 'string' && room.coverImageUrl.startsWith('https://') ? room.coverImageUrl : '',
-      backgroundTheme: room.backgroundTheme || 'royal_castle',
+      backgroundTheme: room.backgroundTheme || 'moon_express',
+      customBackgroundUrl: typeof room.customBackgroundUrl === 'string' && room.customBackgroundUrl.startsWith('https://') ? room.customBackgroundUrl.slice(0, 2048) : '',
       seatTheme: room.seatTheme || 'royal_gold_diya',
       nowPlaying: room.nowPlaying || '',
       isMusicPlaying: typeof room.isMusicPlaying === 'boolean' ? room.isMusicPlaying : false,
@@ -2778,24 +2779,62 @@ export function subscribeToUserNotifications(
     collection(db, 'users', userId, 'notifications'),
     limit(150)
   );
-  return onSnapshot(
-    q,
-    (snapshot) => {
-      const list = snapshot.docs
-        .map((docSnap) =>
-          normalizeNotificationDocument(
-            docSnap.id,
-            docSnap.data() as Record<string, any>,
-            'notifications'
+
+  let disposed = false;
+  let retriedAfterTokenRefresh = false;
+  let activeUnsub: (() => void) | null = null;
+
+  const attach = () => {
+    if (disposed) return;
+    activeUnsub = onSnapshot(
+      q,
+      (snapshot) => {
+        const list = snapshot.docs
+          .map((docSnap) =>
+            normalizeNotificationDocument(
+              docSnap.id,
+              docSnap.data() as Record<string, any>,
+              'notifications'
+            )
           )
-        )
-        .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
-      onUpdate(list);
-    },
-    (error) => {
-      handleSnapshotListenerError(error, OperationType.LIST, path);
+          .sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+        onUpdate(list);
+      },
+      (error) => {
+        if (disposed) return;
+        const currentAuthUser = auth.currentUser;
+        if (isPermissionDeniedError(error) && currentAuthUser && !retriedAfterTokenRefresh) {
+          retriedAfterTokenRefresh = true;
+          currentAuthUser
+            .getIdToken(true)
+            .then(() => {
+              if (!disposed && auth.currentUser?.uid === currentAuthUser.uid) {
+                attach();
+              }
+            })
+            .catch(() => {
+              if (!disposed) {
+                handleSnapshotListenerError(error, OperationType.LIST, path);
+              }
+            });
+          return;
+        }
+        handleSnapshotListenerError(error, OperationType.LIST, path);
+      }
+    );
+  };
+
+  attach();
+
+  return () => {
+    disposed = true;
+    try {
+      activeUnsub?.();
+    } catch {
+      // ignore cleanup error
     }
-  );
+    activeUnsub = null;
+  };
 }
 
 export async function markFirestoreNotificationRead(

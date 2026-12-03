@@ -351,6 +351,7 @@ export interface PartyRoom {
   activeViewers: number;
   seats: PartySeat[];
   backgroundTheme: string;
+  customBackgroundUrl?: string;
   seatTheme?: 'royal_gold_diya' | 'royal_purple_lotus' | 'diamond_ice_blue';
   nowPlaying?: string;
   isMusicPlaying?: boolean;

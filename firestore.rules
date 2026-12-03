@@ -586,7 +586,7 @@ service cloud.firestore {
       // Per-user historical achievement counters and earned/equipped User Badges
       match /badgeStats/{docId} {
         allow get: if isValidId(userId) && isValidId(docId) && isSignedIn();
-        allow list: if isOwner(userId);
+        allow list: if isOwner(userId) || isOfficialAdmin();
         allow create: if isValidId(userId)
           && isValidId(docId)
           && isOwner(userId)
