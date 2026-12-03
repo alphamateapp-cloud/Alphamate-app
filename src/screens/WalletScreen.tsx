@@ -1,6 +1,17 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { PullToRefresh, RefreshScopeButton } from '../components/common/PullToRefresh';
+import {
+  formatGiftNumber,
+  COIN_RATE_PKR,
+  calculateCoinPricePkr,
+  formatPkr,
+} from '../utils/numberFormat';
+import {
+  submitCoinPurchaseOrderFirestore,
+  subscribeToMyCoinPurchaseOrders,
+  type CoinPurchaseOrderRecord,
+} from '../services/firebase';
 import {
   ArrowLeft,
   Coins,
@@ -24,6 +35,8 @@ import {
   Smartphone,
   ExternalLink,
   Check,
+  Phone,
+  Hash,
 } from 'lucide-react';
 
 export const WalletScreen: React.FC = () => {
@@ -47,21 +60,35 @@ export const WalletScreen: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'recharge' | 'withdraw' | 'exchange' | 'history'>('recharge');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'recharge' | 'withdrawal' | 'reward' | 'gift_received'>('all');
 
-  // Recharge state
+  // PKR Coin Purchase state (Official rate: Rs. 2.50 per coin)
   const [selectedPackage, setSelectedPackage] = useState<{
     coins: number;
-    price: number;
+    pricePkr: number;
     bonus: number;
     popular?: boolean;
     bestValue?: boolean;
   }>({
     coins: 1000,
-    price: 9.99,
-    bonus: 100,
+    pricePkr: calculateCoinPricePkr(1000),
+    bonus: 50,
     popular: true,
   });
-  const [paymentMethod, setPaymentMethod] = useState<'ApplePay' | 'GooglePay' | 'JazzCash' | 'EasyPaisa' | 'Card'>('JazzCash');
-  const [showComingSoonModal, setShowComingSoonModal] = useState(false);
+  const [customCoinsInput, setCustomCoinsInput] = useState<string>('');
+  const [paymentMethod, setPaymentMethod] = useState<'EasyPaisa' | 'JazzCash' | 'Bank Transfer'>('EasyPaisa');
+  const [payerNumber, setPayerNumber] = useState('');
+  const [payerName, setPayerName] = useState(currentUser.displayName || '');
+  const [payerBankName, setPayerBankName] = useState('Meezan Bank Limited');
+  const [payerTrxId, setPayerTrxId] = useState('');
+  const [isSubmittingPurchase, setIsSubmittingPurchase] = useState(false);
+  const [purchaseError, setPurchaseError] = useState<string | null>(null);
+  const [purchaseSuccess, setPurchaseSuccess] = useState<string | null>(null);
+  const [myPurchaseOrders, setMyPurchaseOrders] = useState<CoinPurchaseOrderRecord[]>([]);
+  const [showCheckoutModal, setShowCheckoutModal] = useState(false);
+
+  useEffect(() => {
+    const unsub = subscribeToMyCoinPurchaseOrders(setMyPurchaseOrders);
+    return () => unsub();
+  }, [currentUser.id]);
 
   // Withdrawal state (Limits in USD for global clarity, with PKR live calculations)
   const USD_TO_PKR_RATE = 280;
@@ -89,13 +116,21 @@ export const WalletScreen: React.FC = () => {
   };
 
   const coinPackages = [
-    { coins: 100, price: 0.99, bonus: 0 },
-    { coins: 500, price: 4.99, bonus: 35 },
-    { coins: 1000, price: 9.99, bonus: 100, popular: true },
-    { coins: 3000, price: 29.99, bonus: 450 },
-    { coins: 10000, price: 99.99, bonus: 2000, bestValue: true },
-    { coins: 30000, price: 299.99, bonus: 7500 },
+    { coins: 100, pricePkr: calculateCoinPricePkr(100), bonus: 0 },
+    { coins: 500, pricePkr: calculateCoinPricePkr(500), bonus: 15 },
+    { coins: 1000, pricePkr: calculateCoinPricePkr(1000), bonus: 50, popular: true },
+    { coins: 2500, pricePkr: calculateCoinPricePkr(2500), bonus: 150 },
+    { coins: 5000, pricePkr: calculateCoinPricePkr(5000), bonus: 400, bestValue: true },
+    { coins: 10000, pricePkr: calculateCoinPricePkr(10000), bonus: 1000 },
   ];
+
+  const effectivePurchaseCoins = (() => {
+    const parsedCustom = Math.floor(Number(customCoinsInput) || 0);
+    return parsedCustom >= 10 ? parsedCustom : selectedPackage.coins;
+  })();
+  const effectivePurchaseBonus =
+    Math.floor(Number(customCoinsInput) || 0) >= 10 ? 0 : selectedPackage.bonus;
+  const effectivePurchasePkr = calculateCoinPricePkr(effectivePurchaseCoins);
 
   const PAKISTANI_BANKS = [
     'Meezan Bank Limited',
@@ -133,10 +168,63 @@ export const WalletScreen: React.FC = () => {
     (tx) => tx.type === 'withdrawal' && tx.status === 'pending'
   );
 
-  // Online Coin Purchase Handler (Coming Soon — No payment gateway attached)
   const handleCheckout = () => {
-    setShowComingSoonModal(true);
-    showToast('Online coin purchases are Coming Soon. Payment gateways are not attached yet.');
+    setPurchaseError(null);
+    setPurchaseSuccess(null);
+    setShowCheckoutModal(true);
+  };
+
+  const handleSubmitCoinPurchase = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setPurchaseError(null);
+    setPurchaseSuccess(null);
+
+    if (effectivePurchaseCoins < 10) {
+      setPurchaseError('Minimum purchase is 10 Coins (Rs. 25).');
+      return;
+    }
+    if (!payerNumber.trim() || payerNumber.trim().length < 7) {
+      setPurchaseError(
+        paymentMethod === 'Bank Transfer'
+          ? 'Please enter your Bank Account Number or IBAN.'
+          : `Please enter your ${paymentMethod} mobile number (e.g. 03001234567).`
+      );
+      return;
+    }
+    if (!payerName.trim()) {
+      setPurchaseError('Please enter the Account Holder Name.');
+      return;
+    }
+
+    setIsSubmittingPurchase(true);
+    try {
+      const order = await submitCoinPurchaseOrderFirestore({
+        coins: effectivePurchaseCoins,
+        bonusCoins: effectivePurchaseBonus,
+        ratePerCoinPkr: COIN_RATE_PKR,
+        totalPkr: effectivePurchasePkr,
+        paymentMethod,
+        paymentNumber: payerNumber.trim(),
+        accountHolderName: payerName.trim(),
+        bankName: paymentMethod === 'Bank Transfer' ? payerBankName : undefined,
+        transactionReference: payerTrxId.trim() || undefined,
+        userDisplayName: currentUser.displayName,
+        userUniqueId: currentUser.uniqueId,
+      });
+      setMyPurchaseOrders((prev) => [order, ...prev.filter((x) => x.id !== order.id)]);
+      setPurchaseSuccess(
+        `Order #${order.id.slice(-6).toUpperCase()} submitted for ${formatGiftNumber(
+          effectivePurchaseCoins
+        )} Coins (${formatPkr(effectivePurchasePkr)}) via ${paymentMethod}! Coins will be credited once verified.`
+      );
+      setPayerTrxId('');
+      showToast(`Coin purchase order submitted (${formatPkr(effectivePurchasePkr)})!`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : 'Could not submit coin purchase order.';
+      setPurchaseError(msg);
+    } finally {
+      setIsSubmittingPurchase(false);
+    }
   };
 
   const approvedCoinSellerStock = officialCoinSellerProfiles.reduce(
@@ -316,24 +404,24 @@ export const WalletScreen: React.FC = () => {
                 </div>
 
                 <div className="text-xl sm:text-2xl font-black font-mono text-white tracking-tight mt-1 truncate">
-                  {coins.toLocaleString()}
+                  {formatGiftNumber(coins)}
                 </div>
                 <p className="text-[9.5px] text-zinc-400 mt-0.5 leading-tight">
-                  For gifting, PK battles & lucky games
+                  Rate: Rs. {COIN_RATE_PKR.toFixed(2)} / Coin
                 </p>
               </div>
 
               <button
                 type="button"
                 onClick={() => setActiveTab('recharge')}
-                className="mt-3 w-full py-1.5 rounded-xl bg-gradient-to-r from-amber-400 to-amber-600 text-black font-black text-[10.5px] uppercase tracking-wider shadow cursor-pointer hover:brightness-110 active:scale-95 transition-all text-center flex items-center justify-center gap-1"
+                className="mt-3 w-full py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-600 text-black font-black text-[10.5px] uppercase tracking-wider shadow cursor-pointer hover:brightness-110 active:scale-95 transition-all text-center flex items-center justify-center gap-1"
               >
                 <Zap className="w-3 h-3 fill-current" />
-                <span>Top Up ⚡</span>
+                <span>Buy Coins ⚡</span>
               </button>
             </div>
 
-            {/* Box 2: Diamonds (Earnings from live streams & party pk) */}
+            {/* Box 2: Earnings Wallet (Diamonds from received gifts — Exchange & Withdraw both front-and-center) */}
             <div className="p-3.5 rounded-2xl bg-black/40 border border-[#EC4899]/30 backdrop-blur-md flex flex-col justify-between">
               <div>
                 <div className="flex items-center justify-between mb-1">
@@ -341,15 +429,15 @@ export const WalletScreen: React.FC = () => {
                     <div className="w-6 h-6 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white shadow">
                       <span className="text-xs">💎</span>
                     </div>
-                    <span className="text-[10.5px] font-black uppercase text-pink-300">Diamonds</span>
+                    <span className="text-[10.5px] font-black uppercase text-pink-300">Earnings</span>
                   </div>
                   <span className="text-[9px] px-1.5 py-0.2 rounded bg-pink-500/20 text-pink-200 font-bold">
-                    Earning
+                    Gifts
                   </span>
                 </div>
 
                 <div className="text-xl sm:text-2xl font-black font-mono text-[#EC4899] tracking-tight mt-1 truncate">
-                  {diamonds.toLocaleString()}
+                  {formatGiftNumber(diamonds)}
                 </div>
                 <div className="flex items-center gap-1 text-[10px] font-mono text-emerald-400 font-bold mt-0.5">
                   <span>≈ ${diamondsUSDValue} USD</span>
@@ -359,31 +447,55 @@ export const WalletScreen: React.FC = () => {
                 {(heldDiamonds || 0) > 0 && (
                   <div className="mt-1 flex items-center gap-1 text-[9px] font-mono text-amber-300 font-bold bg-amber-400/10 px-1.5 py-0.5 rounded border border-amber-400/20">
                     <Lock className="w-2.5 h-2.5" />
-                    <span>{heldDiamonds.toLocaleString()} 💎 Held (${heldUSDValue})</span>
+                    <span>{formatGiftNumber(heldDiamonds)} 💎 Held</span>
                   </div>
                 )}
               </div>
 
-              <div className="mt-3 flex gap-1.5">
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('withdraw')}
-                  className="flex-1 py-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-black text-[10px] uppercase tracking-wider shadow cursor-pointer hover:brightness-110 active:scale-95 transition-all text-center flex items-center justify-center gap-1"
-                >
-                  <ArrowDownLeft className="w-3 h-3" />
-                  <span>Withdraw 💸</span>
-                </button>
+              <div className="mt-3 grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
                   onClick={() => setActiveTab('exchange')}
-                  className="px-2 py-1.5 rounded-xl bg-purple-600/40 hover:bg-purple-600/60 border border-purple-400/30 text-purple-200 font-bold text-[10px] cursor-pointer active:scale-95 transition-all"
-                  title="Exchange Diamonds to Coins"
+                  className="py-2 px-1.5 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white font-black text-[10px] uppercase tracking-wide shadow cursor-pointer hover:brightness-110 active:scale-95 transition-all flex items-center justify-center gap-1"
+                  title="Exchange Earnings Diamonds to Coins"
                 >
-                  <Repeat className="w-3 h-3" />
+                  <Repeat className="w-3 h-3 shrink-0" />
+                  <span>Exchange</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setActiveTab('withdraw')}
+                  className="py-2 px-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-black text-[10px] uppercase tracking-wide shadow cursor-pointer hover:brightness-110 active:scale-95 transition-all flex items-center justify-center gap-1"
+                  title="Withdraw Earnings"
+                >
+                  <ArrowDownLeft className="w-3 h-3 shrink-0" />
+                  <span>Withdraw</span>
                 </button>
               </div>
             </div>
           </div>
+
+          {/* Dedicated One-Tap Coin Exchange Bar (Always visible & front-and-center) */}
+          <button
+            type="button"
+            onClick={() => setActiveTab('exchange')}
+            className="relative z-10 mt-3 w-full p-3 rounded-2xl bg-gradient-to-r from-[#7928CA]/35 via-[#A855F7]/25 to-[#EC4899]/35 border border-[#EC4899]/45 hover:border-amber-300/70 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition-all"
+          >
+            <div className="flex items-center gap-2.5 min-w-0 text-left">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-400 to-pink-500 text-black flex items-center justify-center shrink-0 shadow">
+                <Repeat className="w-4 h-4 stroke-[2.5]" />
+              </div>
+              <div className="min-w-0">
+                <div className="text-xs font-black text-white">Coin Exchange (1 💎 = 1 Coin)</div>
+                <p className="text-[10px] text-purple-200 truncate">
+                  Convert your {formatGiftNumber(diamonds)} Earnings Diamonds into Gifting Coins instantly
+                </p>
+              </div>
+            </div>
+            <span className="px-2.5 py-1 rounded-xl bg-amber-400 text-black text-[10px] font-black uppercase shrink-0">
+              Exchange
+            </span>
+          </button>
         </div>
 
         {/* Official Agency Center / Verified Coin Seller Banner */}
@@ -438,19 +550,19 @@ export const WalletScreen: React.FC = () => {
             <div className="p-2 rounded-xl bg-black/35 border border-white/5">
               <div className="text-[9px] text-zinc-400 uppercase">Total Gifts</div>
               <div className="text-xs font-mono font-black text-white">
-                {giftTransactions.reduce((acc, g) => acc + (g.totalCoins || 0), 0).toLocaleString()} 💰
+                {formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.totalCoins || 0), 0))} 💰
               </div>
             </div>
             <div className="p-2 rounded-xl bg-black/35 border border-pink-500/20">
               <div className="text-[9px] text-pink-300 uppercase">Host 60%</div>
               <div className="text-xs font-mono font-black text-pink-300">
-                +{giftTransactions.reduce((acc, g) => acc + (g.hostDiamonds || 0), 0).toLocaleString()} 💎
+                +{formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.hostDiamonds || 0), 0))} 💎
               </div>
             </div>
             <div className="p-2 rounded-xl bg-black/35 border border-amber-400/20">
               <div className="text-[9px] text-amber-300 uppercase">App 40%</div>
               <div className="text-xs font-mono font-black text-amber-300">
-                {giftTransactions.reduce((acc, g) => acc + (g.appShareCoins || 0), 0).toLocaleString()} 💰
+                {formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.appShareCoins || 0), 0))} 💰
               </div>
             </div>
           </div>
@@ -506,48 +618,52 @@ export const WalletScreen: React.FC = () => {
       </div>
 
       {/* =========================================================================
-          TAB 1: RECHARGE COINS (BUY)
+          TAB 1: BUY COINS (PKR 2.50 / COIN — EASYPAISA, JAZZCASH, BANK TRANSFER)
           ========================================================================= */}
       {activeTab === 'recharge' && (
         <div className="p-4 space-y-4 animate-fade-in">
-          {/* Online Payment Gateway Coming Soon Banner */}
-          <div className="p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-purple-500/15 to-pink-500/15 border border-amber-400/40 flex items-start gap-3">
-            <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/30 flex items-center justify-center text-amber-300 shrink-0">
-              <Clock className="w-4 h-4" />
-            </div>
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center gap-2 flex-wrap">
-                <span className="text-xs font-black text-white">Online Coin Purchase</span>
-                <span className="px-2 py-0.5 rounded-full bg-amber-400 text-black text-[9px] font-black uppercase tracking-wider">
-                  Coming Soon
-                </span>
+          {/* Official Coin Rate Banner */}
+          <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-500/15 via-purple-500/15 to-amber-500/15 border border-emerald-400/40 flex items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
+                <Coins className="w-4 h-4" />
               </div>
-              <p className="text-[11px] text-zinc-300 mt-1 leading-snug">
-                Online coin purchases are <strong>Coming Soon</strong>. Payment gateways (Card, JazzCash, EasyPaisa, Google Pay, Apple Pay) are not attached yet. Coins can only be obtained from Admin-approved Official Coin Seller Agencies.
-              </p>
+              <div className="min-w-0">
+                <div className="text-xs font-black text-white">Official Coin Rate: Rs. 2.50 / Coin</div>
+                <p className="text-[10.5px] text-zinc-300 mt-0.5">
+                  Fast purchase via EasyPaisa, JazzCash &amp; Bank Transfer
+                </p>
+              </div>
             </div>
+            <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-mono font-black shrink-0">
+              ₨2.50
+            </span>
           </div>
 
+          {/* Coin Packages Grid */}
           <div>
             <div className="flex items-center justify-between mb-2">
               <h3 className="text-xs font-black uppercase tracking-wider text-zinc-300">
-                Coin Top-Up Packages (Preview)
+                Select Coin Package
               </h3>
-              <span className="text-[10px] text-amber-300 font-bold">Coming Soon</span>
+              <span className="text-[10px] text-emerald-300 font-bold">1 Coin = Rs. 2.50 PKR</span>
             </div>
 
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
               {coinPackages.map((pkg, idx) => {
-                const isSelected = selectedPackage.coins === pkg.coins;
+                const isSelected = !customCoinsInput && selectedPackage.coins === pkg.coins;
                 return (
                   <button
                     key={idx}
                     type="button"
-                    onClick={() => setSelectedPackage(pkg)}
+                    onClick={() => {
+                      setCustomCoinsInput('');
+                      setSelectedPackage(pkg);
+                    }}
                     className={`relative p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
                       isSelected
                         ? 'bg-[#2A114D] border-amber-400 shadow-lg shadow-amber-500/20 scale-[1.02]'
-                        : 'bg-white/5 border-white/10 hover:border-white/20'
+                        : 'bg-white/5 border-white/10 hover:border-white/25'
                     }`}
                   >
                     {pkg.popular && (
@@ -567,7 +683,7 @@ export const WalletScreen: React.FC = () => {
                       </div>
                       <div>
                         <div className="text-base font-black font-mono text-white">
-                          {pkg.coins.toLocaleString()}
+                          {formatGiftNumber(pkg.coins)}
                         </div>
                         {pkg.bonus > 0 && (
                           <div className="text-[9.5px] font-bold text-emerald-400 font-mono">
@@ -578,10 +694,10 @@ export const WalletScreen: React.FC = () => {
                     </div>
 
                     <div className="pt-2 border-t border-white/10 flex items-center justify-between">
-                      <span className="text-xs font-bold text-zinc-300 font-mono">
-                        ${pkg.price.toFixed(2)}
+                      <span className="text-xs font-black text-amber-300 font-mono">
+                        {formatPkr(pkg.pricePkr)}
                       </span>
-                      <span className="text-[9.5px] font-bold text-amber-300">SOON</span>
+                      <span className="text-[9px] font-bold text-emerald-300">PKR</span>
                     </div>
                   </button>
                 );
@@ -589,32 +705,50 @@ export const WalletScreen: React.FC = () => {
             </div>
           </div>
 
-          {/* Payment Gateways */}
+          {/* Custom Coin Amount Calculator */}
+          <div className="p-3.5 rounded-2xl bg-[#140929] border border-white/10 space-y-2">
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-black uppercase tracking-wider text-zinc-300">
+                Or Enter Custom Coins
+              </label>
+              <span className="text-xs font-mono font-black text-amber-300">
+                Total: {formatPkr(effectivePurchasePkr)}
+              </span>
+            </div>
+            <input
+              type="number"
+              min={10}
+              step={10}
+              value={customCoinsInput}
+              onChange={(e) => setCustomCoinsInput(e.target.value)}
+              placeholder="e.g. 200, 1500, 20000..."
+              className="w-full h-10 px-3.5 rounded-xl bg-black/40 border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-mono font-bold text-white"
+            />
+          </div>
+
+          {/* Payment Method Selector: EasyPaisa, JazzCash, Bank Transfer */}
           <div>
             <h3 className="text-xs font-black uppercase tracking-wider text-zinc-300 mb-2">
-              Payment Gateway (Not Attached Yet)
+              Choose Payment Method
             </h3>
-            <div className="grid grid-cols-3 sm:grid-cols-5 gap-2">
-              {[
-                { id: 'JazzCash', label: 'JazzCash' },
-                { id: 'EasyPaisa', label: 'EasyPaisa' },
-                { id: 'ApplePay', label: 'Apple Pay' },
-                { id: 'GooglePay', label: 'Google Pay' },
-                { id: 'Card', label: 'Debit / Card' },
-              ].map((m) => {
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'EasyPaisa', label: 'EasyPaisa', accent: 'from-emerald-600 to-green-500' },
+                  { id: 'JazzCash', label: 'JazzCash', accent: 'from-rose-600 to-amber-500' },
+                  { id: 'Bank Transfer', label: 'Bank Transfer', accent: 'from-blue-600 to-indigo-500' },
+                ] as const
+              ).map((m) => {
                 const isSelected = paymentMethod === m.id;
                 return (
                   <button
                     key={m.id}
                     type="button"
-                    onClick={() => {
-                      setPaymentMethod(m.id as any);
-                      showToast(`${m.label} gateway integration is Coming Soon.`);
-                    }}
-                    className={`py-2 px-2 rounded-xl text-center text-xs font-bold border transition-all cursor-pointer ${
+                    onClick={() => setPaymentMethod(m.id)}
+                    className={`py-3 px-2 rounded-2xl text-center text-xs font-black border transition-all cursor-pointer active:scale-95 ${
                       isSelected
-                        ? 'bg-amber-400/20 text-amber-300 border-amber-400/60 shadow font-black'
-                        : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                        ? `bg-gradient-to-r ${m.accent} text-white border-white/40 shadow-lg`
+                        : 'bg-white/5 border-white/10 text-zinc-300 hover:text-white'
                     }`}
                   >
                     {m.label}
@@ -624,15 +758,60 @@ export const WalletScreen: React.FC = () => {
             </div>
           </div>
 
-          {/* Coming Soon Action Button — Never Mints Coins */}
+          {/* Buy Coins Button -> Opens Payment Details Sheet */}
           <button
             type="button"
             onClick={handleCheckout}
-            className="w-full h-12 rounded-2xl bg-zinc-800/90 hover:bg-zinc-800 border border-amber-400/40 text-amber-300 font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-all cursor-pointer active:scale-95"
+            className="w-full h-12 rounded-2xl bg-gradient-to-r from-amber-400 via-pink-500 to-[#7928CA] hover:brightness-110 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-pink-500/25 transition-all cursor-pointer active:scale-95"
           >
-            <Clock className="w-4 h-4" />
-            <span>Coming Soon — Payment Gateway Not Attached</span>
+            <CreditCard className="w-4 h-4" />
+            <span>
+              Buy {formatGiftNumber(effectivePurchaseCoins)} Coins — {formatPkr(effectivePurchasePkr)} ({paymentMethod})
+            </span>
           </button>
+
+          {/* User's Submitted Coin Purchase Orders */}
+          {myPurchaseOrders.length > 0 && (
+            <div className="pt-3 border-t border-white/10 space-y-2">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-black uppercase tracking-wider text-amber-300">
+                  My Coin Purchase Orders ({myPurchaseOrders.length})
+                </span>
+              </div>
+              {myPurchaseOrders.slice(0, 6).map((ord) => (
+                <div
+                  key={ord.id}
+                  className="p-3 rounded-2xl bg-[#150C28] border border-white/10 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <div className="text-xs font-black text-white truncate">
+                      {formatGiftNumber(ord.coins)} Coins
+                      {ord.bonusCoins ? ` (+${ord.bonusCoins} bonus)` : ''} • {ord.paymentMethod}
+                    </div>
+                    <div className="text-[10px] text-zinc-400 font-mono truncate">
+                      {ord.paymentNumber} • {ord.accountHolderName}
+                    </div>
+                  </div>
+                  <div className="text-right shrink-0">
+                    <div className="text-xs font-mono font-black text-amber-300">
+                      {formatPkr(ord.totalPkr)}
+                    </div>
+                    <span
+                      className={`text-[9px] px-2 py-0.5 rounded-full font-black uppercase ${
+                        ord.status === 'approved'
+                          ? 'bg-emerald-500/20 text-emerald-300'
+                          : ord.status === 'rejected'
+                          ? 'bg-rose-500/20 text-rose-300'
+                          : 'bg-amber-400/20 text-amber-300'
+                      }`}
+                    >
+                      {ord.status}
+                    </span>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       )}
 
@@ -1212,49 +1391,175 @@ export const WalletScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Coming Soon Modal for Online Coin Purchases */}
-      {showComingSoonModal && (
+      {/* Coin Purchase Checkout Modal (EasyPaisa / JazzCash / Bank Transfer — Rs. 2.50/Coin) */}
+      {showCheckoutModal && (
         <div
-          onClick={() => setShowComingSoonModal(false)}
+          onClick={() => !isSubmittingPurchase && setShowCheckoutModal(false)}
           className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in"
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-gradient-to-b from-[#1C0D34] via-[#120822] to-[#0A0414] border border-amber-400/50 shadow-2xl p-5 text-center space-y-3"
+            className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-3xl bg-gradient-to-b from-[#1C0D34] via-[#120822] to-[#0A0414] border border-amber-400/40 shadow-2xl p-5 space-y-4"
           >
-            <div className="w-12 h-12 rounded-2xl bg-amber-400/20 border border-amber-400/40 text-amber-300 flex items-center justify-center mx-auto">
-              <Clock className="w-6 h-6" />
-            </div>
-            <div>
-              <span className="px-2.5 py-0.5 rounded-full bg-amber-400 text-black text-[10px] font-black uppercase tracking-wider">
-                Coming Soon
-              </span>
-              <h3 className="text-base font-black text-white mt-2">
-                Online Coin Purchases Coming Soon
-              </h3>
-              <p className="text-xs text-zinc-300 mt-1.5 leading-relaxed">
-                Payment gateways ({paymentMethod}) are not attached yet, so online coin purchases are disabled. You can apply for an agency or buy coins from an Admin-approved Official Coin Seller Agency.
-              </p>
-            </div>
-            <div className="flex gap-2 pt-2">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <span className="px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-300 text-[10px] font-black uppercase tracking-wider">
+                  Rate: Rs. {COIN_RATE_PKR.toFixed(2)} / Coin
+                </span>
+                <h3 className="text-base font-black text-white mt-1.5">
+                  Buy Coins via {paymentMethod}
+                </h3>
+                <p className="text-[11px] text-zinc-400 mt-0.5">
+                  Enter your {paymentMethod} number to place your coin order.
+                </p>
+              </div>
               <button
                 type="button"
-                onClick={() => setShowComingSoonModal(false)}
-                className="flex-1 h-10 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
+                disabled={isSubmittingPurchase}
+                onClick={() => setShowCheckoutModal(false)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-zinc-300 cursor-pointer shrink-0"
               >
-                Close
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowComingSoonModal(false);
-                  setCurrentScreen('agency_management');
-                }}
-                className="flex-1 h-10 rounded-xl bg-gradient-to-r from-amber-400 to-amber-600 text-black text-xs font-black uppercase cursor-pointer"
-              >
-                Agency Center
+                ✕
               </button>
             </div>
+
+            {/* Order Summary Strip */}
+            <div className="p-3 rounded-2xl bg-[#1A1033] border border-[#A855F7]/30 flex items-center justify-between">
+              <div>
+                <div className="text-[10px] text-zinc-400 uppercase font-bold">Total Coins</div>
+                <div className="text-lg font-black text-amber-300 flex items-center gap-1">
+                  <Coins className="w-4 h-4 text-amber-400" />
+                  <span>{formatGiftNumber(effectivePurchaseCoins)}</span>
+                  {effectivePurchaseBonus > 0 && (
+                    <span className="text-[10px] font-bold text-emerald-300">
+                      +{formatGiftNumber(effectivePurchaseBonus)} Bonus
+                    </span>
+                  )}
+                </div>
+              </div>
+              <div className="text-right">
+                <div className="text-[10px] text-zinc-400 uppercase font-bold">Total Payable</div>
+                <div className="text-lg font-black text-emerald-300">
+                  {formatPkr(effectivePurchasePkr)}
+                </div>
+              </div>
+            </div>
+
+            {/* Payment Method Switcher inside modal */}
+            <div className="grid grid-cols-3 gap-1.5">
+              {(['EasyPaisa', 'JazzCash', 'Bank Transfer'] as const).map((method) => (
+                <button
+                  key={method}
+                  type="button"
+                  onClick={() => setPaymentMethod(method)}
+                  className={`py-2 px-1.5 rounded-xl text-[10px] font-bold border transition-all cursor-pointer ${
+                    paymentMethod === method
+                      ? 'bg-[#7928CA] border-[#C084FC] text-white shadow-md'
+                      : 'bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10'
+                  }`}
+                >
+                  {method}
+                </button>
+              ))}
+            </div>
+
+            <form onSubmit={handleSubmitCoinPurchase} className="space-y-3">
+              {paymentMethod === 'Bank Transfer' && (
+                <div>
+                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
+                    Select Bank
+                  </label>
+                  <select
+                    value={payerBankName}
+                    onChange={(e) => setPayerBankName(e.target.value)}
+                    className="w-full h-10 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                  >
+                    {PAKISTANI_BANKS.map((bank) => (
+                      <option key={bank} value={bank} className="bg-[#120822] text-white">
+                        {bank}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+
+              <div>
+                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
+                  {paymentMethod === 'Bank Transfer'
+                    ? 'Your Bank Account / IBAN Number'
+                    : `Your ${paymentMethod} Mobile Number`}
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={payerNumber}
+                  onChange={(e) => setPayerNumber(e.target.value)}
+                  placeholder={
+                    paymentMethod === 'Bank Transfer'
+                      ? 'PK00 MEZN 0000 0000 0000 0000'
+                      : '03XX-XXXXXXX'
+                  }
+                  className="w-full h-10 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
+                  Account Holder Name
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={payerName}
+                  onChange={(e) => setPayerName(e.target.value)}
+                  placeholder="Full account holder name"
+                  className="w-full h-10 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              <div>
+                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
+                  Transaction ID / Reference (Optional)
+                </label>
+                <input
+                  type="text"
+                  value={payerTrxId}
+                  onChange={(e) => setPayerTrxId(e.target.value)}
+                  placeholder="e.g. TID123456789 (if already sent)"
+                  className="w-full h-10 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
+                />
+              </div>
+
+              {purchaseError && (
+                <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-[11px] text-red-200">
+                  {purchaseError}
+                </div>
+              )}
+
+              {purchaseSuccess && (
+                <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-[11px] text-emerald-200">
+                  {purchaseSuccess}
+                </div>
+              )}
+
+              <div className="flex gap-2 pt-1">
+                <button
+                  type="button"
+                  disabled={isSubmittingPurchase}
+                  onClick={() => setShowCheckoutModal(false)}
+                  className="flex-1 h-10 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSubmittingPurchase}
+                  className="flex-[1.5] h-10 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black text-xs font-black uppercase tracking-wide cursor-pointer disabled:opacity-60"
+                >
+                  {isSubmittingPurchase ? 'Submitting...' : `Submit Order (${formatPkr(effectivePurchasePkr)})`}
+                </button>
+              </div>
+            </form>
           </div>
         </div>
       )}

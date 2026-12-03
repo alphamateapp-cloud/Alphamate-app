@@ -33,6 +33,8 @@ import {
   X,
   Sun,
   Moon,
+  Image as ImageIcon,
+  RotateCcw,
 } from 'lucide-react';
 import { AndroidSetupModal } from '../components/modals/AndroidSetupModal';
 import { PWAInstallButton } from '../components/common/PWAInstallButton';
@@ -42,7 +44,14 @@ import { clearProfileSnippetCache } from '../services/profileSnippetCache';
 
 export const SettingsScreen: React.FC = () => {
   const { t, i18n } = useTranslation();
-  const { isDark } = useTheme();
+  const {
+    isDark,
+    customAppBackground,
+    customAppBackgroundDim,
+    setCustomAppBackground,
+    setCustomAppBackgroundDim,
+  } = useTheme();
+  const bgFileInputRef = useRef<HTMLInputElement>(null);
   const {
     logout,
     navigateBack,
@@ -104,6 +113,41 @@ export const SettingsScreen: React.FC = () => {
   const handleResetLogo = () => {
     setCustomLogoUrl(null);
     setShowLogoModal(false);
+  };
+
+  const handleSelectCustomBackground = (event: React.ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    event.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) {
+      showToast('Please select a valid image from your gallery.');
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 1080;
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw new Error('Canvas unavailable');
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const compressed = canvas.toDataURL('image/jpeg', 0.8);
+          setCustomAppBackground(compressed);
+          showToast('Custom app background applied from your gallery!');
+        } catch {
+          showToast('Could not process that image. Please try a smaller photo.');
+        }
+      };
+      img.onerror = () => showToast('Could not read the selected image.');
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
   };
 
   return (
@@ -403,6 +447,81 @@ export const SettingsScreen: React.FC = () => {
                   )
                 }
               />
+            </div>
+
+            {/* Custom App Background from Mobile Gallery */}
+            <div className="p-3.5 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-3 min-w-0">
+                  <div className="w-8 h-8 rounded-xl bg-[#7928CA]/25 text-[#E9D5FF] flex items-center justify-center shrink-0 border border-[#A855F7]/35">
+                    <ImageIcon className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-white block">
+                      Custom App Background
+                    </span>
+                    <span className="text-[10px] text-zinc-400 block truncate">
+                      {customAppBackground
+                        ? 'Gallery photo active across app'
+                        : 'Pick any photo from your mobile gallery'}
+                    </span>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  {customAppBackground && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCustomAppBackground(null);
+                        showToast('Default app background restored.');
+                      }}
+                      className="h-8 px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[10px] font-bold text-zinc-200 flex items-center gap-1 cursor-pointer"
+                    >
+                      <RotateCcw className="w-3 h-3" />
+                      <span>Reset</span>
+                    </button>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => bgFileInputRef.current?.click()}
+                    className="h-8 px-3 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-[10px] font-bold text-white cursor-pointer"
+                  >
+                    {customAppBackground ? 'Change' : 'Gallery'}
+                  </button>
+                  <input
+                    ref={bgFileInputRef}
+                    type="file"
+                    accept="image/*"
+                    onChange={handleSelectCustomBackground}
+                    className="hidden"
+                  />
+                </div>
+              </div>
+
+              {customAppBackground && (
+                <div className="flex items-center gap-3 p-2.5 rounded-xl bg-black/30 border border-white/10">
+                  <img
+                    src={customAppBackground}
+                    alt="Custom app background preview"
+                    className="w-12 h-12 rounded-lg object-cover border border-white/20 shrink-0"
+                  />
+                  <div className="flex-1 min-w-0">
+                    <div className="flex items-center justify-between text-[10px] text-zinc-300 mb-1">
+                      <span>Background Dim</span>
+                      <span className="font-bold">{Math.round(customAppBackgroundDim * 100)}%</span>
+                    </div>
+                    <input
+                      type="range"
+                      min={0.15}
+                      max={0.85}
+                      step={0.05}
+                      value={customAppBackgroundDim}
+                      onChange={(e) => setCustomAppBackgroundDim(Number(e.target.value))}
+                      className="w-full accent-[#A855F7] cursor-pointer"
+                    />
+                  </div>
+                </div>
+              )}
             </div>
 
             <button

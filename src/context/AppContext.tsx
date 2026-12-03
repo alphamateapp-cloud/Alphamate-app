@@ -87,6 +87,10 @@ import {
   getCanonicalPartyRoomId,
   isLegacyErrorCardId,
   purgeStaleHostCardsInFirestore,
+  HOST_LEFT_AUTO_CLOSE_MS,
+  PARTY_ROOM_STALE_MS,
+  LIVE_STREAM_STALE_MS,
+  isDiscoveryCardExpired,
   submitAccountDeactivationFirestore,
   submitPermanentDeletionRequestFirestore,
   recoverAccountLifecycleFirestore,
@@ -113,6 +117,7 @@ import {
   transferAgencyCoinsAtomicInFirestore,
   subscribeToAgencyTransactions,
   subscribeToUserWalletTransactions,
+  exchangeDiamondsToCoinsFirestore,
   submitHostAgencyRequestToFirestore,
   subscribeToMyHostAgencyRequests,
   subscribeToAgencyOwnerHostRequests,
@@ -1090,9 +1095,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const unsubscribeAuth = onAuthStateChanged(auth, async (fbUser) => {
       if (!active) return;
-      setFirebaseUser(fbUser);
 
       if (fbUser) {
+        // Ensure a valid, non-expired Firebase Auth ID token is ready before
+        // mounting authenticated Firestore listeners (notifications, badgeStats, partyRooms).
+        await fbUser
+          .getIdToken()
+          .catch(() => fbUser.getIdToken(true).catch(() => ''));
+        if (!active) return;
+        setFirebaseUser(fbUser);
         const providerVerified = isFirebaseUserVerified(fbUser);
         setIsEmailVerified(providerVerified);
 
@@ -1318,6 +1329,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (active) setFirebaseAuthLoading(false);
         }
       } else {
+        setFirebaseUser(null);
         setIsEmailVerified(false);
         setIsAuthenticated(false);
         if (!isAddingAccountRef.current) {
@@ -1342,6 +1354,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const removedPartyUntilRef = React.useRef<Map<string, number>>(new Map());
   const removedLiveUntilRef = React.useRef<Map<string, number>>(new Map());
   const activeStreamIdRef = React.useRef<string | null>(null);
+  const partyHostAutoCloseTimersRef = React.useRef<Map<string, ReturnType<typeof setTimeout>>>(new Map());
+
+  const clearPartyHostAutoCloseTimer = (roomId: string) => {
+    const existingTimer = partyHostAutoCloseTimersRef.current.get(roomId);
+    if (existingTimer) {
+      clearTimeout(existingTimer);
+      partyHostAutoCloseTimersRef.current.delete(roomId);
+    }
+  };
   const seatMutationInFlightRef = React.useRef<Set<string>>(new Set());
 
   // Real-time Firestore + WebSocket discovery listeners (rebinds automatically on auth transitions)
@@ -1355,10 +1376,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const removedLiveUntil = removedLiveUntilRef.current;
     const myUid = firebaseUser?.uid || '';
 
-    const normalizePartyItem = (r: any): PartyRoom | null => {
+    const normalizePartyItem = (r: any, now: number): PartyRoom | null => {
       if (!r?.id || isLegacyErrorCardId(String(r.id)) || r.isActive === false) return null;
       const hostId = String(r.host?.id || '').trim();
       if (!hostId) return null;
+      // Check WS local receipt staleness if no Firestore server timestamp exists
+      const effectiveCandidate =
+        r._serverHeartbeatMs == null && typeof r._localReceivedAtMs === 'number'
+          ? { ...r, lastSeenAtMs: Math.max(Number(r.lastSeenAtMs || 0), r._localReceivedAtMs) }
+          : r;
+      if (isDiscoveryCardExpired(effectiveCandidate, PARTY_ROOM_STALE_MS, now)) {
+        return null;
+      }
+      if (typeof r._localReceivedAtMs === 'number' && now - r._localReceivedAtMs > PARTY_ROOM_STALE_MS + 5_000) {
+        return null;
+      }
       const { _localReceivedAtMs, ...clean } = r;
       return {
         ...clean,
@@ -1368,17 +1400,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? Math.max(0, Math.floor(clean.activeViewers))
             : 0,
         isHostPresent: clean.isHostPresent !== false,
+        hostLeftAtMs:
+          typeof clean.hostLeftAtMs === 'number' && Number.isFinite(clean.hostLeftAtMs)
+            ? clean.hostLeftAtMs
+            : null,
+        autoCloseAtMs:
+          typeof clean.autoCloseAtMs === 'number' && Number.isFinite(clean.autoCloseAtMs)
+            ? clean.autoCloseAtMs
+            : null,
       };
     };
 
-    const normalizeLiveItem = (s: any): LiveStream | null => {
+    const normalizeLiveItem = (s: any, now: number): LiveStream | null => {
       if (!s?.id || isLegacyErrorCardId(String(s.id)) || s.isActive === false || !s.sfuSessionId) {
         return null;
       }
       const hostId = String(s.host?.id || '').trim();
       if (!hostId) return null;
+      const effectiveCandidate =
+        s._serverHeartbeatMs == null && typeof s._localReceivedAtMs === 'number'
+          ? { ...s, lastSeenAtMs: Math.max(Number(s.lastSeenAtMs || 0), s._localReceivedAtMs) }
+          : s;
+      if (isDiscoveryCardExpired(effectiveCandidate, LIVE_STREAM_STALE_MS, now)) {
+        return null;
+      }
+      if (typeof s._localReceivedAtMs === 'number' && now - s._localReceivedAtMs > LIVE_STREAM_STALE_MS + 5_000) {
+        return null;
+      }
       const { _localReceivedAtMs, ...clean } = s;
-      return clean;
+      return {
+        ...clean,
+        isHostPresent: clean.isHostPresent !== false,
+        hostLeftAtMs:
+          typeof clean.hostLeftAtMs === 'number' && Number.isFinite(clean.hostLeftAtMs)
+            ? clean.hostLeftAtMs
+            : null,
+        autoCloseAtMs:
+          typeof clean.autoCloseAtMs === 'number' && Number.isFinite(clean.autoCloseAtMs)
+            ? clean.autoCloseAtMs
+            : null,
+      };
     };
 
     const mergeAndPublishRooms = () => {
@@ -1386,7 +1447,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const byId = new Map<string, PartyRoom>();
 
       firestoreRooms.forEach((raw) => {
-        const r = normalizePartyItem(raw);
+        const r = normalizePartyItem(raw, now);
         if (!r) return;
         const removedAt = removedPartyUntil.get(r.id);
         if (removedAt && now - removedAt < 25_000) return;
@@ -1397,11 +1458,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const removedAt = removedPartyUntil.get(id);
         if (removedAt && now - removedAt < 25_000) return;
         const existing = byId.get(id);
-        const rawTs = Number(raw.lastSeenAtMs || 0);
+        const rawTs = Number(raw.lastSeenAtMs || raw._localReceivedAtMs || 0);
         const existingTs = Number(existing?.lastSeenAtMs || 0);
+        const wsIndicatesHostLeft = raw.isHostPresent === false && rawTs >= existingTs - 2_000;
         // Firestore is the single authoritative source of truth for seats & moderation state.
-        // WebSocket discovery may supplement ephemeral presence fields (activeViewers, isHostPresent),
-        // but MUST NEVER overwrite existing Firestore seats with potentially stale WS state.
+        // WebSocket discovery supplements real-time ephemeral presence fields (activeViewers, isHostPresent, hostLeftAtMs, autoCloseAtMs).
         const mergedCandidate = existing
           ? {
               ...raw,
@@ -1410,15 +1471,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 rawTs >= existingTs && typeof raw.activeViewers === 'number'
                   ? raw.activeViewers
                   : existing.activeViewers,
-              isHostPresent:
-                rawTs >= existingTs && typeof raw.isHostPresent === 'boolean'
+              isHostPresent: wsIndicatesHostLeft
+                ? false
+                : rawTs >= existingTs && typeof raw.isHostPresent === 'boolean'
                   ? raw.isHostPresent
                   : existing.isHostPresent,
-              lastSeenAtMs: existingTs,
+              hostLeftAtMs: wsIndicatesHostLeft
+                ? raw.hostLeftAtMs ?? now
+                : rawTs >= existingTs && raw.hostLeftAtMs !== undefined
+                  ? raw.hostLeftAtMs
+                  : existing.hostLeftAtMs,
+              autoCloseAtMs: wsIndicatesHostLeft
+                ? raw.autoCloseAtMs ?? (raw.hostLeftAtMs ? raw.hostLeftAtMs + HOST_LEFT_AUTO_CLOSE_MS : now + HOST_LEFT_AUTO_CLOSE_MS)
+                : rawTs >= existingTs && raw.autoCloseAtMs !== undefined
+                  ? raw.autoCloseAtMs
+                  : existing.autoCloseAtMs,
+              lastSeenAtMs: Math.max(existingTs, rawTs),
             }
           : raw;
-        const r = normalizePartyItem(mergedCandidate);
-        if (!r) return;
+        const r = normalizePartyItem(mergedCandidate, now);
+        if (!r) {
+          byId.delete(id);
+          return;
+        }
         byId.set(id, r);
       });
 
@@ -1468,7 +1543,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const byId = new Map<string, LiveStream>();
 
       firestoreStreams.forEach((raw) => {
-        const s = normalizeLiveItem(raw);
+        const s = normalizeLiveItem(raw, now);
         if (!s) return;
         const removedAt = removedLiveUntil.get(s.id);
         if (removedAt && now - removedAt < 25_000) return;
@@ -1480,8 +1555,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (removedAt && now - removedAt < 25_000) return;
         const existing = byId.get(id);
         const mergedCandidate = existing ? { ...existing, ...raw } : raw;
-        const s = normalizeLiveItem(mergedCandidate);
-        if (!s) return;
+        const s = normalizeLiveItem(mergedCandidate, now);
+        if (!s) {
+          byId.delete(id);
+          return;
+        }
         byId.set(id, s);
       });
 
@@ -1565,6 +1643,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         mergeAndPublishStreams();
       } else if (event.type === 'live:remove' && event.streamId) {
         wsLiveMap.delete(event.streamId);
+        firestoreStreams = firestoreStreams.filter((s) => s.id !== event.streamId);
         removedLiveUntil.set(event.streamId, localNow);
         mergeAndPublishStreams();
       } else if (event.type === 'party:upsert' && event.room?.id) {
@@ -1588,6 +1667,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         mergeAndPublishRooms();
       } else if (event.type === 'party:remove' && event.roomId) {
         wsPartyMap.delete(event.roomId);
+        firestoreRooms = firestoreRooms.filter((r) => r.id !== event.roomId);
         removedPartyUntil.set(event.roomId, localNow);
         mergeAndPublishRooms();
       }
@@ -1600,7 +1680,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       for (const id of Array.from(wsPartyMap.keys())) {
         if (!activeIds.has(id) && !isFirestoreQuotaExceeded()) {
           const item = wsPartyMap.get(id);
-          if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > 90_000) {
+          if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > 25_000) {
             wsPartyMap.delete(id);
           }
         }
@@ -1615,7 +1695,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       for (const id of Array.from(wsLiveMap.keys())) {
         if (!activeIds.has(id) && !isFirestoreQuotaExceeded()) {
           const item = wsLiveMap.get(id);
-          if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > 90_000) {
+          if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > 25_000) {
             wsLiveMap.delete(id);
           }
         }
@@ -1623,7 +1703,59 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       mergeAndPublishStreams();
     });
 
+    // 1-second local discovery sweeper so expired 5s host-left cards and stale ghost cards
+    // vanish automatically at the exact second without needing a manual refresh or new snapshot.
+    const discoverySweepInterval = setInterval(() => {
+      const now = Date.now();
+      let roomsChanged = false;
+      let streamsChanged = false;
+
+      for (const [id, item] of Array.from(wsPartyMap.entries())) {
+        if (!normalizePartyItem(item, now)) {
+          wsPartyMap.delete(id);
+          roomsChanged = true;
+        }
+      }
+      const nextFsRooms = firestoreRooms.filter((raw) => {
+        const keep = Boolean(normalizePartyItem(raw, now));
+        if (!keep) {
+          roomsChanged = true;
+          if (myUid && raw?.host?.id === myUid && !isFirestoreQuotaExceeded()) {
+            deletePartyRoomFromFirestore(raw.id, raw.sessionId).catch(() => {});
+          }
+        }
+        return keep;
+      });
+      if (nextFsRooms.length !== firestoreRooms.length) {
+        firestoreRooms = nextFsRooms;
+      }
+
+      for (const [id, item] of Array.from(wsLiveMap.entries())) {
+        if (!normalizeLiveItem(item, now)) {
+          wsLiveMap.delete(id);
+          streamsChanged = true;
+        }
+      }
+      const nextFsStreams = firestoreStreams.filter((raw) => {
+        const keep = Boolean(normalizeLiveItem(raw, now));
+        if (!keep) {
+          streamsChanged = true;
+          if (myUid && raw?.host?.id === myUid && !isFirestoreQuotaExceeded()) {
+            deleteLiveStreamFromFirestore(raw.id).catch(() => {});
+          }
+        }
+        return keep;
+      });
+      if (nextFsStreams.length !== firestoreStreams.length) {
+        firestoreStreams = nextFsStreams;
+      }
+
+      if (roomsChanged) mergeAndPublishRooms();
+      if (streamsChanged) mergeAndPublishStreams();
+    }, 1_000);
+
     return () => {
+      clearInterval(discoverySweepInterval);
       unsubscribeWs();
       unsubscribeRooms();
       unsubscribeLiveStreams();
@@ -6236,10 +6368,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
     }
 
-    // Update local monthly/weekly leaderboard immediately on every gift sent
+    // Update local hourly/weekly/monthly Host & Gifter leaderboards immediately on every gift sent
     const updatedLbMap = applyLocalLeaderboardGift({
       recipientId: effectiveRecipientId,
       recipientName: resolvedRecipientName,
+      senderId: firebaseUser?.uid || liveUser.id,
+      senderName: liveUser.displayName,
+      senderUsername: liveUser.username,
+      senderUniqueId: liveUser.uniqueId,
+      senderAvatar: liveUser.avatar,
+      senderLevel: progression.nextLevel,
+      senderVipTier: progression.nextVipTier,
+      senderCountryFlag: liveUser.countryFlag,
       giftCoins: totalCoins,
       hostDiamonds,
       monthKey: leaderboardMonthKey,
@@ -6393,14 +6533,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     const uid = auth.currentUser?.uid || currentUser.id;
     const isOwnerHost = Boolean(uid && room.host?.id === uid);
+    if (!isOwnerHost && isDiscoveryCardExpired(room, PARTY_ROOM_STALE_MS, Date.now())) {
+      setPartyRooms((prev) => prev.filter((r) => r.id !== room.id));
+      return;
+    }
     const safeSeats = Array.isArray(room.seats) ? room.seats : [];
 
-    // When the Host enters or re-enters their Party Room, seat them directly on the Host Throne
+    // When the Host enters or re-enters their Party Room, cancel any pending 5s auto-close timer
+    if (isOwnerHost) {
+      clearPartyHostAutoCloseTimer(room.id);
+      removedPartyUntilRef.current.delete(room.id);
+    }
+
     const nextRoom: PartyRoom = isOwnerHost
       ? {
           ...room,
           seats: safeSeats,
           isHostPresent: true,
+          hostLeftAtMs: null,
+          autoCloseAtMs: null,
           activeViewers: Math.max(1, Number(room.activeViewers) || 0),
         }
       : {
@@ -6419,12 +6570,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         level: nextRoom.level,
         isActive: true,
         isHostPresent: true,
+        hostLeftAtMs: null,
+        autoCloseAtMs: null,
         activeViewers: nextRoom.activeViewers,
         lastSeenAtMs: Date.now(),
       });
       updatePartyRoomFields(nextRoom.id, {
         isHostPresent: true,
+        hostLeftAtMs: null,
+        autoCloseAtMs: null,
         activeViewers: nextRoom.activeViewers,
+        lastSeenAtMs: Date.now(),
       }).catch(() => {});
     }
 
@@ -6445,6 +6601,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       agoraPartyEngine.stopPartyVoice(roomToClose.id).catch(() => {});
 
       if (shouldDelete) {
+        clearPartyHostAutoCloseTimer(roomToClose.id);
         const targetsMap = new Map<string, PartyRoom>();
         targetsMap.set(roomToClose.id, roomToClose);
         partyRooms.forEach((r) => {
@@ -6454,6 +6611,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
         const deletePromises: Array<Promise<void>> = [];
         targetsMap.forEach((r) => {
+          clearPartyHostAutoCloseTimer(r.id);
           removedPartyUntilRef.current.set(r.id, Date.now());
           realtimeSocket.removePartyRoom(r.id);
           deletePromises.push(deletePartyRoomFromFirestore(r.id, r.sessionId).catch(() => {}));
@@ -6480,25 +6638,50 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const safeSeats = Array.isArray(roomToClose.seats) ? roomToClose.seats : [];
 
         if (isOwnerHost) {
-          // Host left without closing: Host Seat becomes empty, all session data/entries/gifts remain preserved
+          // Host left: mark Host Left and auto-close & remove card after 5 seconds unless host re-enters!
+          const leftAtMs = Date.now();
+          const closeAtMs = leftAtMs + HOST_LEFT_AUTO_CLOSE_MS;
           const updatedRoom: PartyRoom = {
             ...roomToClose,
             seats: safeSeats,
             isHostPresent: false,
+            hostLeftAtMs: leftAtMs,
+            autoCloseAtMs: closeAtMs,
             activeViewers: nextViewers,
+            lastSeenAtMs: leftAtMs,
           };
           setPartyRooms((prev) => prev.map((r) => (r.id === roomToClose.id ? updatedRoom : r)));
+          realtimeSocket.sendRoomSignal('party', roomToClose.id, {
+            type: 'host_left',
+            hostLeftAtMs: leftAtMs,
+            autoCloseAtMs: closeAtMs,
+          });
           realtimeSocket.announcePartyRoom({
             id: roomToClose.id,
             ...(roomToClose.sessionId ? { sessionId: roomToClose.sessionId } : {}),
             isHostPresent: false,
+            hostLeftAtMs: leftAtMs,
+            autoCloseAtMs: closeAtMs,
             activeViewers: nextViewers,
-            lastSeenAtMs: Date.now(),
+            lastSeenAtMs: leftAtMs,
           });
           updatePartyRoomFields(roomToClose.id, {
             isHostPresent: false,
+            hostLeftAtMs: leftAtMs,
+            autoCloseAtMs: closeAtMs,
             activeViewers: nextViewers,
+            lastSeenAtMs: leftAtMs,
           }).catch(() => {});
+
+          clearPartyHostAutoCloseTimer(roomToClose.id);
+          const autoCloseTimer = setTimeout(() => {
+            partyHostAutoCloseTimersRef.current.delete(roomToClose.id);
+            removedPartyUntilRef.current.set(roomToClose.id, Date.now());
+            realtimeSocket.removePartyRoom(roomToClose.id);
+            deletePartyRoomFromFirestore(roomToClose.id, roomToClose.sessionId).catch(() => {});
+            setPartyRooms((prev) => prev.filter((r) => r.id !== roomToClose.id));
+          }, HOST_LEFT_AUTO_CLOSE_MS);
+          partyHostAutoCloseTimersRef.current.set(roomToClose.id, autoCloseTimer);
         } else {
           // Guest / Viewer left: release any guest seat they occupied and sync accurate remaining viewer count
           const mySeated = safeSeats.find((s) => s.user?.id === uid);
@@ -6515,16 +6698,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             activeViewers: nextViewers,
           };
           setPartyRooms((prev) => prev.map((r) => (r.id === roomToClose.id ? updatedRoom : r)));
-          realtimeSocket.announcePartyRoom({
-            id: roomToClose.id,
-            ...(roomToClose.sessionId ? { sessionId: roomToClose.sessionId } : {}),
-            seats: vacatedSeats,
-            activeViewers: nextViewers,
-          });
-          if (mySeated) {
-            updatePartyRoomSeat(roomToClose.id, mySeated.seatIndex, null, uid).catch(() => {});
+          // Only update discovery if room isn't already closing after Host Left
+          if (roomToClose.isHostPresent !== false) {
+            realtimeSocket.announcePartyRoom({
+              id: roomToClose.id,
+              ...(roomToClose.sessionId ? { sessionId: roomToClose.sessionId } : {}),
+              seats: vacatedSeats,
+              activeViewers: nextViewers,
+            });
+            if (mySeated) {
+              updatePartyRoomSeat(roomToClose.id, mySeated.seatIndex, null, uid).catch(() => {});
+            }
+            updatePartyRoomFields(roomToClose.id, { activeViewers: nextViewers }).catch(() => {});
           }
-          updatePartyRoomFields(roomToClose.id, { activeViewers: nextViewers }).catch(() => {});
         }
       }
     }
@@ -6562,6 +6748,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const canonicalId = getCanonicalPartyRoomId(firebaseUid);
+    clearPartyHostAutoCloseTimer(canonicalId);
     removedPartyUntilRef.current.delete(canonicalId);
 
     // Fresh room after permanent close: assign brand-new sessionId and zero out all seats, gifting & moderation lists
@@ -6583,6 +6770,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       sessionId: freshSessionId,
       isActive: true,
       isHostPresent: true,
+      hostLeftAtMs: null,
+      autoCloseAtMs: null,
       activeViewers: 1,
       totalGiftCoins: 0,
       moderatorIds: [],
@@ -7224,22 +7413,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const exchangeDiamondsToCoins = (
     diamondsAmount: number
   ): { success: boolean; message: string } => {
-    if (diamondsAmount <= 0) {
+    const cleanAmount = Math.floor(Number(diamondsAmount) || 0);
+    if (cleanAmount <= 0) {
       return { success: false, message: 'Please enter a valid amount of diamonds to exchange' };
     }
-    if (diamonds < diamondsAmount) {
+    const liveDiamonds = Math.max(diamondsRef.current, diamonds);
+    if (liveDiamonds < cleanAmount) {
       return { success: false, message: 'Insufficient diamonds balance' };
     }
 
-    setDiamonds((prev) => prev - diamondsAmount);
-    setCoins((prev) => prev + diamondsAmount);
+    const nextDiamonds = Math.max(0, liveDiamonds - cleanAmount);
+    const nextCoins = Math.max(0, coinsRef.current + cleanAmount);
+    diamondsRef.current = nextDiamonds;
+    coinsRef.current = nextCoins;
+    setDiamonds(nextDiamonds);
+    setCoins(nextCoins);
 
     setCurrentUser((prev) => {
       const updated = {
         ...prev,
-        diamonds: Math.max(0, (prev.diamonds || 0) - diamondsAmount),
-        coins: (prev.coins || 0) + diamondsAmount,
+        diamonds: nextDiamonds,
+        coins: nextCoins,
       };
+      currentUserRef.current = updated;
       try {
         localStorage.setItem('alphamate_current_user', JSON.stringify(updated));
       } catch {}
@@ -7248,18 +7444,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const newTx: WalletTransaction = {
       id: `tx_exchange_${Date.now()}`,
-      type: 'reward',
-      amount: diamondsAmount,
+      type: 'diamond_exchange',
+      amount: cleanAmount,
       currency: 'coins',
-      title: `Converted ${diamondsAmount.toLocaleString()} Diamonds to Coins`,
+      walletType: 'gifting',
+      direction: 'credit',
+      title: `Converted ${cleanAmount.toLocaleString()} Diamonds to Coins`,
       date: 'Just now',
       status: 'completed',
     };
     setTransactions((prev) => [newTx, ...prev]);
 
+    if (firebaseUser?.uid) {
+      exchangeDiamondsToCoinsFirestore(cleanAmount)
+        .then((res) => {
+          diamondsRef.current = res.nextDiamonds;
+          coinsRef.current = res.nextCoins;
+          setDiamonds(res.nextDiamonds);
+          setCoins(res.nextCoins);
+        })
+        .catch((err) => {
+          console.warn('[exchangeDiamondsToCoins] Firestore sync failed:', err);
+        });
+    }
+
     return {
       success: true,
-      message: `Successfully converted ${diamondsAmount.toLocaleString()} Diamonds into ${diamondsAmount.toLocaleString()} Coins!`,
+      message: `Successfully converted ${cleanAmount.toLocaleString()} Diamonds into ${cleanAmount.toLocaleString()} Coins!`,
     };
   };
 

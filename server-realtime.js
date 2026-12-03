@@ -1,9 +1,10 @@
 import { WebSocketServer } from 'ws';
 
-const LIVE_TTL_MS = 120_000;
-const PARTY_TTL_MS = 12 * 60 * 60_000;
+const LIVE_TTL_MS = 28_000;
+const PARTY_TTL_MS = 30_000;
 const HEARTBEAT_INTERVAL_MS = 25_000;
-const HOST_DISCONNECT_LIVE_GRACE_MS = 6_000;
+const DISCOVERY_PRUNE_INTERVAL_MS = 2_000;
+const HOST_LEFT_AUTO_CLOSE_MS = 5_000;
 const ROOM_BATCH_WINDOW_MS = 55;
 const ROOM_BATCH_MAX_EVENTS = 24;
 const MAX_INCOMING_BATCH_EVENTS = 50;
@@ -57,6 +58,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
   const rooms = new Map(); // `${roomType}:${roomId}` -> { viewers, heartCount, sessionId, seq, eventLog }
   const authenticatedClients = new Set();
   const pendingLiveHostDisconnectTimers = new Map(); // streamId -> Timeout
+  const pendingPartyHostLeftTimers = new Map(); // roomId -> Timeout
   // Per-room broadcast batching queues: roomKey -> { timer: Timeout | null, items: Array<{ event, excludeWs }> }
   const roomBroadcastQueues = new Map();
 
@@ -65,6 +67,14 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     if (t) {
       clearTimeout(t);
       pendingLiveHostDisconnectTimers.delete(streamId);
+    }
+  }
+
+  function clearPartyHostLeftTimer(roomId) {
+    const t = pendingPartyHostLeftTimers.get(roomId);
+    if (t) {
+      clearTimeout(t);
+      pendingPartyHostLeftTimers.delete(roomId);
     }
   }
 
@@ -78,25 +88,149 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     roomBroadcastQueues.delete(roomKey);
   }
 
-  function hasAnyOpenSocketForUid(uid) {
-    if (!uid) return false;
-    for (const client of authenticatedClients) {
-      if (client.readyState === 1 && client.uid === uid) {
-        return true;
-      }
+  function closePartyRoomImmediately(roomId) {
+    clearPartyHostLeftTimer(roomId);
+    const hadEntry = activePartyRooms.delete(roomId);
+    const roomKey = `party:${roomId}`;
+    clearRoomBroadcastQueue(roomKey);
+    rooms.delete(roomKey);
+    if (hadEntry) {
+      broadcastAll({ type: 'party:remove', roomId });
     }
-    return false;
+  }
+
+  function closeLiveStreamImmediately(streamId) {
+    clearHostDisconnectTimer(streamId);
+    const hadEntry = activeLiveStreams.delete(streamId);
+    const roomKey = `live:${streamId}`;
+    clearRoomBroadcastQueue(roomKey);
+    rooms.delete(roomKey);
+    if (hadEntry) {
+      broadcastAll({ type: 'live:remove', streamId });
+    }
+  }
+
+  function schedulePartyHostAutoClose(roomId, hostUid, explicitHostLeftAtMs) {
+    const entry = activePartyRooms.get(roomId);
+    if (!entry || !entry.data) return;
+
+    const now = Date.now();
+    const hostLeftAtMs =
+      typeof explicitHostLeftAtMs === 'number' && explicitHostLeftAtMs > 0
+        ? explicitHostLeftAtMs
+        : typeof entry.data.hostLeftAtMs === 'number' && entry.data.hostLeftAtMs > 0
+          ? entry.data.hostLeftAtMs
+          : now;
+    const autoCloseAtMs = hostLeftAtMs + HOST_LEFT_AUTO_CLOSE_MS;
+    const remainingMs = Math.max(0, autoCloseAtMs - now);
+
+    const viewers = getRoomViewerList(`party:${roomId}`);
+    const updated = {
+      ...entry.data,
+      isHostPresent: false,
+      hostLeftAtMs,
+      autoCloseAtMs,
+      activeViewers: viewers.length,
+      lastSeenAtMs: now,
+    };
+    activePartyRooms.set(roomId, { data: updated, updatedAtMs: now });
+    broadcastAll({ type: 'party:upsert', room: updated });
+    enqueueRoomBroadcast(`party:${roomId}`, {
+      type: 'room:signal',
+      roomType: 'party',
+      roomId,
+      senderId: hostUid || updated.host?.id || 'system',
+      signal: { type: 'host_left', hostLeftAtMs, autoCloseAtMs },
+      ts: now,
+    });
+
+    if (remainingMs <= 0) {
+      closePartyRoomImmediately(roomId);
+      return;
+    }
+
+    clearPartyHostLeftTimer(roomId);
+    const timer = setTimeout(() => {
+      pendingPartyHostLeftTimers.delete(roomId);
+      const currentEntry = activePartyRooms.get(roomId);
+      if (!currentEntry) return;
+      const roomKey = `party:${roomId}`;
+      const currentRoom = rooms.get(roomKey);
+      const effectiveHostId = hostUid || currentEntry.data?.host?.id || '';
+      const hostRejoined = Boolean(
+        effectiveHostId &&
+          (currentRoom?.viewers?.has(effectiveHostId) || currentEntry.data?.isHostPresent === true)
+      );
+      if (!hostRejoined) {
+        closePartyRoomImmediately(roomId);
+      }
+    }, remainingMs);
+    pendingPartyHostLeftTimers.set(roomId, timer);
+  }
+
+  function scheduleLiveHostAutoClose(streamId, hostUid, explicitHostLeftAtMs) {
+    const entry = activeLiveStreams.get(streamId);
+    if (!entry || !entry.data) return;
+
+    const now = Date.now();
+    const hostLeftAtMs =
+      typeof explicitHostLeftAtMs === 'number' && explicitHostLeftAtMs > 0
+        ? explicitHostLeftAtMs
+        : typeof entry.data.hostLeftAtMs === 'number' && entry.data.hostLeftAtMs > 0
+          ? entry.data.hostLeftAtMs
+          : now;
+    const autoCloseAtMs = hostLeftAtMs + HOST_LEFT_AUTO_CLOSE_MS;
+    const remainingMs = Math.max(0, autoCloseAtMs - now);
+
+    const viewers = getRoomViewerList(`live:${streamId}`);
+    const updated = {
+      ...entry.data,
+      isHostPresent: false,
+      hostLeftAtMs,
+      autoCloseAtMs,
+      viewerCount: viewers.length,
+      lastSeenAtMs: now,
+    };
+    activeLiveStreams.set(streamId, { data: updated, updatedAtMs: now });
+    broadcastAll({ type: 'live:upsert', stream: updated });
+    enqueueRoomBroadcast(`live:${streamId}`, {
+      type: 'room:signal',
+      roomType: 'live',
+      roomId: streamId,
+      senderId: hostUid || updated.host?.id || 'system',
+      signal: { type: 'host_left', hostLeftAtMs, autoCloseAtMs },
+      ts: now,
+    });
+
+    if (remainingMs <= 0) {
+      closeLiveStreamImmediately(streamId);
+      return;
+    }
+
+    clearHostDisconnectTimer(streamId);
+    const timer = setTimeout(() => {
+      pendingLiveHostDisconnectTimers.delete(streamId);
+      const currentEntry = activeLiveStreams.get(streamId);
+      if (!currentEntry) return;
+      const roomKey = `live:${streamId}`;
+      const currentRoom = rooms.get(roomKey);
+      const effectiveHostId = hostUid || currentEntry.data?.host?.id || '';
+      const hostRejoined = Boolean(
+        effectiveHostId &&
+          (currentRoom?.viewers?.has(effectiveHostId) || currentEntry.data?.isHostPresent === true)
+      );
+      if (!hostRejoined) {
+        closeLiveStreamImmediately(streamId);
+      }
+    }, remainingMs);
+    pendingLiveHostDisconnectTimers.set(streamId, timer);
   }
 
   function removeOtherLiveStreamsForHost(hostUid, keepStreamId) {
     if (!hostUid) return;
     for (const [existingId, entry] of Array.from(activeLiveStreams.entries())) {
       if (existingId !== keepStreamId && entry.data?.host?.id === hostUid) {
-        clearHostDisconnectTimer(existingId);
-        activeLiveStreams.delete(existingId);
-        clearRoomBroadcastQueue(`live:${existingId}`);
-        rooms.delete(`live:${existingId}`);
-        broadcastAll({ type: 'live:remove', streamId: existingId });
+        closeLiveStreamImmediately(existingId);
       }
     }
   }
@@ -105,10 +239,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     if (!hostUid) return;
     for (const [existingId, entry] of Array.from(activePartyRooms.entries())) {
       if (existingId !== keepRoomId && entry.data?.host?.id === hostUid) {
-        activePartyRooms.delete(existingId);
-        clearRoomBroadcastQueue(`party:${existingId}`);
-        rooms.delete(`party:${existingId}`);
-        broadcastAll({ type: 'party:remove', roomId: existingId });
+        closePartyRoomImmediately(existingId);
       }
     }
   }
@@ -354,31 +485,82 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     const now = Date.now();
     const hostId = entry.data.host?.id || '';
     const isHostPresent = Boolean(hostId && viewers.some((v) => v.id === hostId));
+
+    if (!isHostPresent) {
+      schedulePartyHostAutoClose(roomId, hostId);
+      return;
+    }
+
+    clearPartyHostLeftTimer(roomId);
     const nextSeats = Array.isArray(entry.data.seats) ? entry.data.seats : [];
     const updated = {
       ...entry.data,
       seats: nextSeats,
       activeViewers: viewers.length,
-      isHostPresent,
+      isHostPresent: true,
+      hostLeftAtMs: null,
+      autoCloseAtMs: null,
       lastSeenAtMs: now,
     };
     activePartyRooms.set(roomId, { data: updated, updatedAtMs: now });
     broadcastAll({ type: 'party:upsert', room: updated });
   }
 
+  function syncLiveDiscoveryPresence(streamId, viewers) {
+    const entry = activeLiveStreams.get(streamId);
+    if (!entry || !entry.data) return;
+    const now = Date.now();
+    const hostId = entry.data.host?.id || '';
+    const isHostPresent = Boolean(hostId && viewers.some((v) => v.id === hostId));
+    if (isHostPresent) {
+      clearHostDisconnectTimer(streamId);
+      const updated = {
+        ...entry.data,
+        viewerCount: Math.max(1, viewers.length),
+        isHostPresent: true,
+        hostLeftAtMs: null,
+        autoCloseAtMs: null,
+        lastSeenAtMs: now,
+      };
+      activeLiveStreams.set(streamId, { data: updated, updatedAtMs: now });
+      broadcastAll({ type: 'live:upsert', stream: updated });
+    } else if (entry.data.isHostPresent === false) {
+      const updated = {
+        ...entry.data,
+        viewerCount: viewers.length,
+        lastSeenAtMs: now,
+      };
+      activeLiveStreams.set(streamId, { data: updated, updatedAtMs: now });
+      broadcastAll({ type: 'live:upsert', stream: updated });
+    }
+  }
+
   function pruneExpiredDiscovery() {
     const now = Date.now();
-    for (const [streamId, entry] of activeLiveStreams.entries()) {
-      if (isLegacyErrorId(streamId) || now - entry.updatedAtMs > LIVE_TTL_MS) {
-        clearHostDisconnectTimer(streamId);
-        activeLiveStreams.delete(streamId);
-        broadcastAll({ type: 'live:remove', streamId });
+    for (const [streamId, entry] of Array.from(activeLiveStreams.entries())) {
+      const data = entry.data || {};
+      const autoCloseExpired =
+        (typeof data.autoCloseAtMs === 'number' && data.autoCloseAtMs > 0 && now >= data.autoCloseAtMs) ||
+        (data.isHostPresent === false &&
+          typeof data.hostLeftAtMs === 'number' &&
+          data.hostLeftAtMs > 0 &&
+          now - data.hostLeftAtMs >= HOST_LEFT_AUTO_CLOSE_MS) ||
+        (data.isHostPresent === false && !data.hostLeftAtMs && !data.autoCloseAtMs);
+      if (isLegacyErrorId(streamId) || autoCloseExpired || now - entry.updatedAtMs > LIVE_TTL_MS) {
+        closeLiveStreamImmediately(streamId);
       }
     }
-    for (const [roomId, entry] of activePartyRooms.entries()) {
-      if (isLegacyErrorId(roomId) || now - entry.updatedAtMs > PARTY_TTL_MS) {
-        activePartyRooms.delete(roomId);
-        broadcastAll({ type: 'party:remove', roomId });
+    for (const [roomId, entry] of Array.from(activePartyRooms.entries())) {
+      const data = entry.data || {};
+      const autoCloseExpired =
+        (typeof data.autoCloseAtMs === 'number' && data.autoCloseAtMs > 0 && now >= data.autoCloseAtMs) ||
+        (data.isHostPresent === false &&
+          typeof data.hostLeftAtMs === 'number' &&
+          data.hostLeftAtMs > 0 &&
+          now - data.hostLeftAtMs >= HOST_LEFT_AUTO_CLOSE_MS) ||
+        (data.isHostPresent === false && !data.hostLeftAtMs && !data.autoCloseAtMs);
+      if (isLegacyErrorId(roomId) || autoCloseExpired || now - entry.updatedAtMs > PARTY_TTL_MS) {
+        closePartyRoomImmediately(roomId);
       }
     }
   }
@@ -420,22 +602,12 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           const liveEntry = activeLiveStreams.get(roomId);
           if (liveEntry && liveEntry.data?.host?.id === uid) {
             if (isExplicitLeave) {
-              clearHostDisconnectTimer(roomId);
-              activeLiveStreams.delete(roomId);
-              broadcastAll({ type: 'live:remove', streamId: roomId });
+              closeLiveStreamImmediately(roomId);
             } else {
-              clearHostDisconnectTimer(roomId);
-              const timer = setTimeout(() => {
-                pendingLiveHostDisconnectTimers.delete(roomId);
-                const currentRoom = rooms.get(roomKey);
-                const hostRejoined = Boolean(currentRoom?.viewers?.has(uid)) || hasAnyOpenSocketForUid(uid);
-                if (!hostRejoined && activeLiveStreams.has(roomId)) {
-                  activeLiveStreams.delete(roomId);
-                  broadcastAll({ type: 'live:remove', streamId: roomId });
-                }
-              }, HOST_DISCONNECT_LIVE_GRACE_MS);
-              pendingLiveHostDisconnectTimers.set(roomId, timer);
+              scheduleLiveHostAutoClose(roomId, uid);
             }
+          } else if (liveEntry) {
+            syncLiveDiscoveryPresence(roomId, viewers);
           }
         }
       }
@@ -534,13 +706,25 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         const hostId = stream.host?.id || existing?.host?.id;
         if (hostId !== uid) return;
         if (!stream.sfuSessionId || stream.isActive === false) return;
+        const now = Date.now();
+        const liveViewers = getRoomViewerList(`live:${stream.id}`);
+        if (stream.isHostPresent === false) {
+          scheduleLiveHostAutoClose(stream.id, uid, stream.hostLeftAtMs);
+          break;
+        }
         clearHostDisconnectTimer(stream.id);
         removeOtherLiveStreamsForHost(uid, stream.id);
-        const now = Date.now();
         const normalized = {
           ...(existing || {}),
           ...stream,
           isActive: true,
+          isHostPresent: true,
+          hostLeftAtMs: null,
+          autoCloseAtMs: null,
+          viewerCount:
+            liveViewers.length > 0
+              ? liveViewers.length
+              : Math.max(1, Number(stream.viewerCount) || 1),
           host: { ...(existing?.host || {}), ...(stream.host || {}), id: uid },
           lastHeartbeatMs: now,
           lastSeenAtMs: now,
@@ -555,11 +739,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         if (!isValidId(streamId)) return;
         const existing = activeLiveStreams.get(streamId)?.data;
         if (existing && existing.host?.id && existing.host.id !== uid) return;
-        clearHostDisconnectTimer(streamId);
-        activeLiveStreams.delete(streamId);
-        clearRoomBroadcastQueue(`live:${streamId}`);
-        rooms.delete(`live:${streamId}`);
-        broadcastAll({ type: 'live:remove', streamId });
+        closeLiveStreamImmediately(streamId);
         break;
       }
 
@@ -581,45 +761,64 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         }
         if (!existing) {
           if (room.host?.id !== uid) return;
+          if (room.isHostPresent === false) return;
+          clearPartyHostLeftTimer(room.id);
           removeOtherPartyRoomsForHost(uid, room.id);
           const normalized = {
             ...room,
             seats: Array.isArray(room.seats) ? room.seats : [],
             isActive: true,
-            isHostPresent: room.isHostPresent !== false,
+            isHostPresent: true,
+            hostLeftAtMs: null,
+            autoCloseAtMs: null,
             activeViewers:
-              typeof room.activeViewers === 'number'
-                ? Math.max(0, Math.floor(room.activeViewers))
-                : liveViewers.length,
+              liveViewers.length > 0
+                ? liveViewers.length
+                : typeof room.activeViewers === 'number'
+                  ? Math.max(1, Math.floor(room.activeViewers))
+                  : 1,
             lastSeenAtMs: now,
           };
           activePartyRooms.set(room.id, { data: normalized, updatedAtMs: now });
           broadcastAll({ type: 'party:upsert', room: normalized });
         } else if (existing.host?.id === uid) {
+          if (room.isHostPresent === false) {
+            schedulePartyHostAutoClose(room.id, uid, room.hostLeftAtMs);
+            break;
+          }
+          clearPartyHostLeftTimer(room.id);
           removeOtherPartyRoomsForHost(uid, room.id);
           const normalized = {
             ...existing,
             ...room,
             seats: Array.isArray(room.seats) ? room.seats : existing.seats || [],
             isActive: true,
-            isHostPresent:
-              typeof room.isHostPresent === 'boolean' ? room.isHostPresent : existing.isHostPresent !== false,
+            isHostPresent: true,
+            hostLeftAtMs: null,
+            autoCloseAtMs: null,
             activeViewers:
-              typeof room.activeViewers === 'number'
-                ? Math.max(0, Math.floor(room.activeViewers))
-                : liveViewers.length,
+              liveViewers.length > 0
+                ? liveViewers.length
+                : typeof room.activeViewers === 'number'
+                  ? Math.max(1, Math.floor(room.activeViewers))
+                  : 1,
             lastSeenAtMs: now,
           };
           activePartyRooms.set(room.id, { data: normalized, updatedAtMs: now });
           broadcastAll({ type: 'party:upsert', room: normalized });
         } else {
-          // Non-host seated participant or viewer may sync bounded live fields (seats / activeViewers)
-          const partial = { ...existing, lastSeenAtMs: now };
+          // Non-host participant may sync bounded fields ONLY while room is still active and host has not left
+          if (existing.isHostPresent === false || (existing.autoCloseAtMs && now >= existing.autoCloseAtMs)) {
+            break;
+          }
+          const partial = { ...existing };
           if (Array.isArray(room.seats)) partial.seats = room.seats;
           if (typeof room.activeViewers === 'number') {
-            partial.activeViewers = Math.max(0, Math.floor(room.activeViewers));
+            partial.activeViewers = liveViewers.length > 0 ? liveViewers.length : Math.max(0, Math.floor(room.activeViewers));
           }
-          activePartyRooms.set(room.id, { data: partial, updatedAtMs: now });
+          // Do NOT extend updatedAtMs on non-host updates so dead-host rooms still expire on TTL!
+          const prevUpdatedAtMs = activePartyRooms.get(room.id)?.updatedAtMs || now;
+          activePartyRooms.set(room.id, { data: partial, updatedAtMs: prevUpdatedAtMs });
           broadcastAll({ type: 'party:upsert', room: partial });
         }
         break;
@@ -630,10 +829,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         if (!isValidId(roomId)) return;
         const existing = activePartyRooms.get(roomId)?.data;
         if (existing && existing.host?.id && existing.host.id !== uid) return;
-        activePartyRooms.delete(roomId);
-        clearRoomBroadcastQueue(`party:${roomId}`);
-        rooms.delete(`party:${roomId}`);
-        broadcastAll({ type: 'party:remove', roomId });
+        closePartyRoomImmediately(roomId);
         break;
       }
 
@@ -724,6 +920,8 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
 
         if (roomType === 'party') {
           syncPartyDiscoveryPresence(roomId, viewers);
+        } else if (roomType === 'live') {
+          syncLiveDiscoveryPresence(roomId, viewers);
         }
         break;
       }
@@ -930,9 +1128,29 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
 
     ws.on('close', () => {
       authenticatedClients.delete(ws);
+      const disconnectedUid = ws.uid;
       const joined = Array.from(ws.joinedRooms || []);
       for (const roomKey of joined) {
         removeSocketFromRoom(ws, roomKey, false);
+      }
+      // Also sweep any host-owned room/stream whose host socket dropped before/without room:join
+      if (disconnectedUid) {
+        for (const [roomId, entry] of Array.from(activePartyRooms.entries())) {
+          if (entry.data?.host?.id === disconnectedUid) {
+            const roomState = rooms.get(`party:${roomId}`);
+            if (!roomState?.viewers?.has(disconnectedUid)) {
+              schedulePartyHostAutoClose(roomId, disconnectedUid);
+            }
+          }
+        }
+        for (const [streamId, entry] of Array.from(activeLiveStreams.entries())) {
+          if (entry.data?.host?.id === disconnectedUid) {
+            const roomState = rooms.get(`live:${streamId}`);
+            if (!roomState?.viewers?.has(disconnectedUid)) {
+              scheduleLiveHostAutoClose(streamId, disconnectedUid);
+            }
+          }
+        }
       }
     });
 
@@ -977,6 +1195,10 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     }
   });
 
+  const discoveryPruneInterval = setInterval(() => {
+    pruneExpiredDiscovery();
+  }, DISCOVERY_PRUNE_INTERVAL_MS);
+
   const pingInterval = setInterval(() => {
     pruneExpiredDiscovery();
     for (const ws of wss.clients) {
@@ -998,7 +1220,16 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
   }, HEARTBEAT_INTERVAL_MS);
 
   wss.on('close', () => {
+    clearInterval(discoveryPruneInterval);
     clearInterval(pingInterval);
+    for (const timer of pendingLiveHostDisconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    pendingLiveHostDisconnectTimers.clear();
+    for (const timer of pendingPartyHostLeftTimers.values()) {
+      clearTimeout(timer);
+    }
+    pendingPartyHostLeftTimers.clear();
     for (const roomKey of Array.from(roomBroadcastQueues.keys())) {
       clearRoomBroadcastQueue(roomKey);
     }

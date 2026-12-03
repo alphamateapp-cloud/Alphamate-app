@@ -11,7 +11,12 @@ import {
   Sparkles,
   Heart,
   Eye,
+  Play,
+  Film,
+  MapPin,
+  Shield,
 } from 'lucide-react';
+import { formatGiftNumber } from '../../utils/numberFormat';
 import { useApp } from '../../context/AppContext';
 import { User, UserBadgeId } from '../../types';
 import { fetchUserFollowCounts } from '../../services/userDirectoryService';
@@ -54,6 +59,16 @@ export const PublicUserProfileModal: React.FC = () => {
   const [badgeIds, setBadgeIds] = useState<UserBadgeId[]>([]);
   const [liveProfile, setLiveProfile] = useState<Record<string, any> | null>(null);
   const [showTicksInfo, setShowTicksInfo] = useState(false);
+  const [playingVideo, setPlayingVideo] = useState<{
+    id: string;
+    title: string;
+    description?: string;
+    videoUrl?: string;
+    thumbnail?: string;
+    likes: number;
+    views: number;
+    comments: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!viewingPublicUser?.id) return;
@@ -159,18 +174,41 @@ export const PublicUserProfileModal: React.FC = () => {
   const isFollowing = followingUserIds.includes(profileUser.id);
   const followsMe = followerUserIds.includes(profileUser.id);
 
-  // Real-time aggregated Moments/Reels engagement counts for this creator
-  const mergedCreatorReelMap = new Map<string, { likes: number; comments: number; views: number }>();
+  // Real-time aggregated Moments/Reels engagement counts & playable videos list for this creator
+  const creatorVideoItems: Array<{
+    id: string;
+    title: string;
+    description?: string;
+    videoUrl?: string;
+    thumbnail?: string;
+    likes: number;
+    comments: number;
+    views: number;
+  }> = [];
+  const seenVideoIds = new Set<string>();
   creatorReels.forEach((r) => {
-    mergedCreatorReelMap.set(r.id, {
+    if (seenVideoIds.has(r.id)) return;
+    seenVideoIds.add(r.id);
+    creatorVideoItems.push({
+      id: r.id,
+      title: r.title || 'Uploaded Video',
+      description: r.caption,
+      videoUrl: r.videoUrl,
+      thumbnail: r.thumbnailUrl,
       likes: Math.max(0, r.likesCount || 0),
       comments: Math.max(0, r.commentsCount || 0),
       views: Math.max(0, r.viewsCount || 0),
     });
   });
   videos.forEach((v) => {
-    if (v.user.id === profileUser.id && !mergedCreatorReelMap.has(v.id)) {
-      mergedCreatorReelMap.set(v.id, {
+    if (v.user.id === profileUser.id && !seenVideoIds.has(v.id)) {
+      seenVideoIds.add(v.id);
+      creatorVideoItems.push({
+        id: v.id,
+        title: v.title || 'Uploaded Video',
+        description: v.description,
+        videoUrl: v.videoUrl,
+        thumbnail: v.thumbnail,
         likes: Math.max(0, v.likes || 0),
         comments: Math.max(0, v.commentsCount || 0),
         views: Math.max(0, v.viewsCount || 0),
@@ -180,7 +218,7 @@ export const PublicUserProfileModal: React.FC = () => {
   let totalCreatorLikes = 0;
   let totalCreatorComments = 0;
   let totalCreatorViews = 0;
-  mergedCreatorReelMap.forEach((entry) => {
+  creatorVideoItems.forEach((entry) => {
     totalCreatorLikes += entry.likes;
     totalCreatorComments += entry.comments;
     totalCreatorViews += entry.views;
@@ -222,7 +260,7 @@ export const PublicUserProfileModal: React.FC = () => {
     >
       <div
         onClick={(e) => e.stopPropagation()}
-        className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-[#110A22] border border-[#A855F7]/35 shadow-2xl overflow-hidden text-white"
+        className="w-full max-w-md max-h-[92dvh] overflow-y-auto rounded-t-3xl sm:rounded-3xl bg-[#110A22] border border-[#A855F7]/35 shadow-2xl text-white"
       >
         {/* Top Cover Header */}
         <div className="relative h-24 bg-gradient-to-r from-[#581C87] via-[#7928CA] to-[#EC4899]">
@@ -369,44 +407,180 @@ export const PublicUserProfileModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Real-Time Moments Stats: Likes, Views, Comments */}
-          <div className="mt-2 grid grid-cols-3 gap-2">
-            <div className="p-2.5 rounded-2xl bg-[#180E30]/80 border border-white/10 text-center">
-              <div className="text-sm font-black text-rose-300 tabular-nums">
-                {totalCreatorLikes >= 1000
-                  ? `${(totalCreatorLikes / 1000).toFixed(1)}k`
-                  : totalCreatorLikes.toLocaleString()}
+          {/* Complete Profile Info Tags (Country, Agency/Family, Gifted Total) */}
+          <div className="mt-3 flex flex-wrap gap-1.5">
+            {(liveProfile?.country || profileUser.country) && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-white/5 border border-white/10 text-[10.5px] text-zinc-200">
+                <MapPin className="w-3 h-3 text-[#EC4899]" />
+                <span>
+                  {profileUser.countryFlag ? `${profileUser.countryFlag} ` : ''}
+                  {liveProfile?.country || profileUser.country}
+                </span>
+              </span>
+            )}
+            {(liveProfile?.familyCrew || profileUser.familyCrew) && (
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-[#7928CA]/20 border border-[#A855F7]/35 text-[10.5px] text-purple-200 font-semibold">
+                <Shield className="w-3 h-3 text-[#C084FC]" />
+                <span>{liveProfile?.familyCrew || profileUser.familyCrew}</span>
+              </span>
+            )}
+            <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-500/15 border border-amber-400/30 text-[10.5px] text-amber-200 font-semibold">
+              <Film className="w-3 h-3 text-amber-300" />
+              <span>{creatorVideoItems.length} Uploaded Videos</span>
+            </span>
+          </div>
+
+          {/* Real-Time Moments Stats: Videos, Likes, Views, Comments */}
+          <div className="mt-2.5 grid grid-cols-4 gap-1.5">
+            <div className="p-2 rounded-2xl bg-[#180E30]/80 border border-white/10 text-center">
+              <div className="text-sm font-black text-amber-300 tabular-nums">
+                {formatGiftNumber(creatorVideoItems.length)}
               </div>
-              <div className="text-[10px] text-zinc-400 flex items-center justify-center gap-1 mt-0.5">
-                <Heart className="w-3 h-3 text-rose-400" />
+              <div className="text-[9.5px] text-zinc-400 flex items-center justify-center gap-0.5 mt-0.5">
+                <Film className="w-2.5 h-2.5 text-amber-300" />
+                <span>Videos</span>
+              </div>
+            </div>
+            <div className="p-2 rounded-2xl bg-[#180E30]/80 border border-white/10 text-center">
+              <div className="text-sm font-black text-rose-300 tabular-nums">
+                {formatGiftNumber(totalCreatorLikes)}
+              </div>
+              <div className="text-[9.5px] text-zinc-400 flex items-center justify-center gap-0.5 mt-0.5">
+                <Heart className="w-2.5 h-2.5 text-rose-400" />
                 <span>Likes</span>
               </div>
             </div>
-            <div className="p-2.5 rounded-2xl bg-[#180E30]/80 border border-white/10 text-center">
+            <div className="p-2 rounded-2xl bg-[#180E30]/80 border border-white/10 text-center">
               <div className="text-sm font-black text-cyan-200 tabular-nums">
-                {totalCreatorViews >= 1000
-                  ? `${(totalCreatorViews / 1000).toFixed(1)}k`
-                  : totalCreatorViews.toLocaleString()}
+                {formatGiftNumber(totalCreatorViews)}
               </div>
-              <div className="text-[10px] text-zinc-400 flex items-center justify-center gap-1 mt-0.5">
-                <Eye className="w-3 h-3 text-cyan-300" />
+              <div className="text-[9.5px] text-zinc-400 flex items-center justify-center gap-0.5 mt-0.5">
+                <Eye className="w-2.5 h-2.5 text-cyan-300" />
                 <span>Views</span>
               </div>
             </div>
-            <div className="p-2.5 rounded-2xl bg-[#180E30]/80 border border-white/10 text-center">
+            <div className="p-2 rounded-2xl bg-[#180E30]/80 border border-white/10 text-center">
               <div className="text-sm font-black text-purple-200 tabular-nums">
-                {totalCreatorComments >= 1000
-                  ? `${(totalCreatorComments / 1000).toFixed(1)}k`
-                  : totalCreatorComments.toLocaleString()}
+                {formatGiftNumber(totalCreatorComments)}
               </div>
-              <div className="text-[10px] text-zinc-400 flex items-center justify-center gap-1 mt-0.5">
-                <MessageCircle className="w-3 h-3 text-purple-300" />
-                <span>Comments</span>
+              <div className="text-[9.5px] text-zinc-400 flex items-center justify-center gap-0.5 mt-0.5">
+                <MessageCircle className="w-2.5 h-2.5 text-purple-300" />
+                <span>Replies</span>
               </div>
             </div>
           </div>
+
+          {/* Uploaded Videos Gallery (Tap any video to watch) */}
+          <div className="mt-4">
+            <div className="flex items-center justify-between mb-2">
+              <h3 className="text-xs font-black uppercase tracking-wider text-zinc-300 flex items-center gap-1.5">
+                <Film className="w-3.5 h-3.5 text-[#EC4899]" />
+                <span>Uploaded Videos ({creatorVideoItems.length})</span>
+              </h3>
+              <span className="text-[10px] text-zinc-500">Tap to watch</span>
+            </div>
+
+            {creatorVideoItems.length === 0 ? (
+              <div className="py-5 px-3 rounded-2xl bg-[#180E30]/60 border border-white/5 text-center text-[11px] text-zinc-400">
+                No uploaded videos yet.
+              </div>
+            ) : (
+              <div className="grid grid-cols-3 gap-2">
+                {creatorVideoItems.map((vid) => (
+                  <button
+                    key={vid.id}
+                    type="button"
+                    onClick={() => setPlayingVideo(vid)}
+                    className="relative aspect-[3/4] rounded-xl overflow-hidden bg-[#180E30] border border-white/10 hover:border-[#EC4899]/60 group text-left cursor-pointer"
+                  >
+                    {vid.thumbnail ? (
+                      <img
+                        src={safeImageSrc(vid.thumbnail, DEFAULT_AVATAR_URL)}
+                        alt={vid.title}
+                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                      />
+                    ) : vid.videoUrl ? (
+                      <video
+                        src={vid.videoUrl}
+                        muted
+                        playsInline
+                        preload="metadata"
+                        className="w-full h-full object-cover"
+                      />
+                    ) : (
+                      <div className="w-full h-full flex items-center justify-center bg-[#211340]">
+                        <Film className="w-6 h-6 text-zinc-500" />
+                      </div>
+                    )}
+                    <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-transparent" />
+                    <div className="absolute top-1.5 right-1.5 w-6 h-6 rounded-full bg-black/60 flex items-center justify-center text-white">
+                      <Play className="w-3 h-3 fill-white" />
+                    </div>
+                    <div className="absolute bottom-1.5 left-1.5 right-1.5">
+                      <p className="text-[10px] font-bold text-white truncate">{vid.title}</p>
+                      <div className="flex items-center gap-1.5 text-[9px] text-zinc-300">
+                        <span>👁 {formatGiftNumber(vid.views)}</span>
+                        <span>♥ {formatGiftNumber(vid.likes)}</span>
+                      </div>
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       </div>
+
+      {/* Full Video Player Modal for Creator Videos */}
+      {playingVideo && (
+        <div
+          onClick={() => setPlayingVideo(null)}
+          className="fixed inset-0 z-[70] bg-black/95 backdrop-blur-md flex items-center justify-center p-3"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-[#110A22] border border-[#A855F7]/40 overflow-hidden shadow-2xl"
+          >
+            <div className="px-4 py-3 flex items-center justify-between border-b border-white/10">
+              <div className="min-w-0">
+                <h4 className="text-xs font-black text-white truncate">{playingVideo.title}</h4>
+                <p className="text-[10px] text-zinc-400 truncate">
+                  {profileUser.displayName} • 👁 {formatGiftNumber(playingVideo.views)} • ♥{' '}
+                  {formatGiftNumber(playingVideo.likes)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPlayingVideo(null)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-black aspect-[9/14] max-h-[70dvh] flex items-center justify-center">
+              {playingVideo.videoUrl ? (
+                <video
+                  src={playingVideo.videoUrl}
+                  poster={playingVideo.thumbnail}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <div className="text-center p-6 text-xs text-zinc-400">
+                  Video file preview unavailable.
+                </div>
+              )}
+            </div>
+            {playingVideo.description && (
+              <div className="px-4 py-2.5 text-[11px] text-zinc-300 border-t border-white/10">
+                {playingVideo.description}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       <VerificationTicksInfoModal
         isOpen={showTicksInfo}

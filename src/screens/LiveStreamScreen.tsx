@@ -58,7 +58,11 @@ import {
   Ban,
   Flame,
   Zap,
+  Smile,
+  Reply,
 } from 'lucide-react';
+import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
+import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
 import { User } from '../types';
 import { UserActionSheetModal } from '../components/live/UserActionSheetModal';
 import { RoomViewersModal } from '../components/live/RoomViewersModal';
@@ -314,9 +318,9 @@ export const LiveStreamScreen: React.FC = () => {
     }
   }, [activeStream?.id, blockedUserIds, kickedUserIds, currentUser.id]);
 
-  // Remote Viewer: Instant detection when Host closes broadcast
+  // Remote Viewer: Instant detection when Host leaves or closes broadcast (5s auto-close)
   const [isBroadcastEnded, setIsBroadcastEnded] = useState(false);
-  const [endCountdown, setEndCountdown] = useState(3);
+  const [endCountdown, setEndCountdown] = useState(5);
 
   useEffect(() => {
     if (!activeStream?.id || isHost) return;
@@ -325,8 +329,12 @@ export const LiveStreamScreen: React.FC = () => {
     const unsubDoc = onSnapshot(doc(db, 'liveStreams', activeStream.id), (snapshot) => {
       if (snapshot.exists()) {
         firestoreDocSeen = true;
-        if (snapshot.data()?.isActive === false) {
+        const data = snapshot.data() as any;
+        if (data?.isActive === false || data?.isHostPresent === false) {
           setIsBroadcastEnded(true);
+        } else if (data?.isActive === true && data?.isHostPresent === true) {
+          setIsBroadcastEnded(false);
+          setEndCountdown(5);
         }
       } else if (firestoreDocSeen) {
         // Only mark ended if doc previously existed in Firestore and was deleted by host
@@ -337,6 +345,13 @@ export const LiveStreamScreen: React.FC = () => {
     const unsubWsDiscovery = realtimeSocket.onDiscoveryUpdate((ev) => {
       if (ev.type === 'live:remove' && ev.streamId === activeStream.id) {
         setIsBroadcastEnded(true);
+      } else if (ev.type === 'live:upsert' && ev.stream?.id === activeStream.id) {
+        if (ev.stream.isHostPresent === false || ev.stream.isActive === false) {
+          setIsBroadcastEnded(true);
+        } else if (ev.stream.isHostPresent === true) {
+          setIsBroadcastEnded(false);
+          setEndCountdown(5);
+        }
       }
     });
 
@@ -427,18 +442,16 @@ export const LiveStreamScreen: React.FC = () => {
   };
 
   const handleClearChat = () => {
-    if (!canModerate) {
-      showToast('Only Host and Moderators can clear comments history! 🛡️');
-      return;
-    }
     setComments([
       {
         id: `clear_${Date.now()}`,
         user: 'System',
-        text: `🧹 Comment history was cleared by ${isHost ? 'Host' : 'Moderator'}.`,
+        text: canModerate
+          ? `🧹 Comment history was cleared by ${isHost ? 'Host' : 'Moderator'}.`
+          : '🧹 Your chat feed was cleared.',
       },
     ]);
-    showToast('Comments cleared! 🧹');
+    showToast('Chat cleared! 🧹');
   };
 
   const handleToggleFollowUser = (targetUser: User) => {
@@ -525,6 +538,9 @@ export const LiveStreamScreen: React.FC = () => {
     CAMERA_FILTER_PRESETS.find((p) => p.id === activeFilterPreset) || CAMERA_FILTER_PRESETS[0];
 
   const commentsEndRef = useRef<HTMLDivElement>(null);
+  const liveCommentInputRef = useRef<HTMLInputElement>(null);
+  const [showLiveEmojiPicker, setShowLiveEmojiPicker] = useState(false);
+  const [replyingToLiveComment, setReplyingToLiveComment] = useState<{ user: string; text: string } | null>(null);
   const hostVideoRef = useRef<HTMLVideoElement>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
@@ -719,7 +735,11 @@ export const LiveStreamScreen: React.FC = () => {
             break;
           }
         }
-      } else if (ev.type === 'room:signal' && ev.signal?.type === 'stream_ended' && !isHost) {
+      } else if (
+        ev.type === 'room:signal' &&
+        (ev.signal?.type === 'stream_ended' || ev.signal?.type === 'host_left') &&
+        !isHost
+      ) {
         setIsBroadcastEnded(true);
       } else if (
         ev.type === 'room:signal' &&
@@ -1040,14 +1060,17 @@ export const LiveStreamScreen: React.FC = () => {
         await publishLiveStream(streamPayload);
       };
 
-      // Continuous 18s WebSocket discovery heartbeat so remote devices never drop active Solo Live cards
+      // Continuous 6s WebSocket discovery heartbeat so active Solo Live cards stay fresh under 28s TTL
       const wsHeartbeatTimer = setInterval(() => {
         if (!isMounted || !latestPublishedPayload) return;
         realtimeSocket.announceLiveStream({
           ...latestPublishedPayload,
+          isHostPresent: true,
+          hostLeftAtMs: null,
+          autoCloseAtMs: null,
           lastSeenAtMs: Date.now(),
         });
-      }, 18_000);
+      }, 6_000);
 
       const initHostCameraAndSfu = async () => {
         try {
@@ -1365,8 +1388,15 @@ export const LiveStreamScreen: React.FC = () => {
 
   const handleSendComment = (e: React.FormEvent) => {
     e.preventDefault();
-    const rawText = inputComment.trim();
-    if (!rawText || !activeStream?.id) return;
+    const trimmedInput = inputComment.trim();
+    if (!trimmedInput || !activeStream?.id) return;
+
+    const corrected = applyChatAutoCorrect(trimmedInput);
+    const mentionTag = replyingToLiveComment ? `@${replyingToLiveComment.user.replace(/\s+/g, '')}` : '';
+    const rawText =
+      mentionTag && !corrected.toLowerCase().startsWith(mentionTag.toLowerCase())
+        ? `${mentionTag} ${corrected}`
+        : corrected;
 
     const shouldAskAi = GEMINI_CHATBOT_ENABLED && (askAiMode || isBotMentionMessage(rawText));
     const uid = auth.currentUser?.uid || currentUser.id;
@@ -1389,6 +1419,8 @@ export const LiveStreamScreen: React.FC = () => {
 
     setComments((prev) => [...prev.slice(-149), newComment]);
     setInputComment('');
+    setReplyingToLiveComment(null);
+    setShowLiveEmojiPicker(false);
 
     sendLiveStreamMessage(activeStream.id, {
       user: currentUser.displayName,
@@ -2179,21 +2211,20 @@ export const LiveStreamScreen: React.FC = () => {
 
       {/* LAYERS 6 & 7 (z-40 / z-50): Comments Feed & Bottom Controls HUD — NEVER obstructed by gift animations */}
       <div className="relative z-40 px-2.5 pb-2.5 shrink-0 flex flex-col justify-end pointer-events-auto">
-        {/* Live Chat Comments Header with Clear Chat for Host & Mod */}
+        {/* Live Chat Comments Header with Clear Chat for everyone */}
         <div className="flex items-center justify-between mb-1 px-1">
           <span className="text-[9.5px] text-purple-200 font-bold flex items-center gap-1">
             💬 Live Chat Feed
           </span>
-          {canModerate && (
-            <button
-              onClick={handleClearChat}
-              className="flex items-center gap-1 text-[8px] font-bold text-rose-300 hover:text-white px-1.5 py-0.5 rounded-full bg-rose-950/60 border border-rose-500/30 cursor-pointer transition-colors"
-              title="Clear Comment History"
-            >
-              <Trash2 className="w-2.5 h-2.5 text-rose-400" />
-              <span>Clear Chat</span>
-            </button>
-          )}
+          <button
+            type="button"
+            onClick={handleClearChat}
+            className="flex items-center gap-1 text-[8.5px] font-bold text-rose-200 hover:text-white px-2 py-0.5 rounded-full bg-rose-950/75 border border-rose-500/35 cursor-pointer transition-colors"
+            title="Clear Chat"
+          >
+            <Trash2 className="w-2.5 h-2.5 text-rose-400" />
+            <span>Clear Chat</span>
+          </button>
         </div>
 
         {/* Live Chat Comments Stream — Compact height strictly preventing viewport spill */}
@@ -2260,15 +2291,68 @@ export const LiveStreamScreen: React.FC = () => {
                     ? 'text-white'
                     : msg.isGiftHighlight
                     ? 'text-white font-semibold'
-                    : 'text-zinc-200'
+                    : 'text-zinc-100'
                 }`}
               >
-                {msg.text}
+                {splitTextWithMentions(msg.text).map((seg, i) =>
+                  seg.isMention ? (
+                    <span key={i} className="text-cyan-300 font-bold">
+                      {seg.text}
+                    </span>
+                  ) : (
+                    <React.Fragment key={i}>{seg.text}</React.Fragment>
+                  )
+                )}
               </span>
+              {!msg.isAiBot && msg.user !== 'System' && (
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const handle = `@${msg.user.replace(/\s+/g, '')}`;
+                    setReplyingToLiveComment({ user: msg.user, text: msg.text });
+                    setInputComment((prev) =>
+                      prev.toLowerCase().startsWith(handle.toLowerCase()) ? prev : `${handle} ${prev}`.trimStart()
+                    );
+                    liveCommentInputRef.current?.focus();
+                  }}
+                  className="ml-1 px-1.5 py-0.5 rounded-full bg-white/10 hover:bg-purple-500/35 text-[9px] text-cyan-200 font-bold cursor-pointer shrink-0 flex items-center gap-0.5"
+                  title={`Mention & reply to ${msg.user}`}
+                >
+                  <Reply className="w-2.5 h-2.5" />
+                </button>
+              )}
             </div>
           ))}
           <div ref={commentsEndRef} />
         </div>
+
+        {replyingToLiveComment && (
+          <div className="mb-1.5 flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-purple-950/85 border border-purple-400/35 text-[10px] text-purple-100">
+            <span className="truncate">
+              Replying to <b className="text-cyan-300">@{replyingToLiveComment.user.replace(/\s+/g, '')}</b>
+            </span>
+            <button
+              type="button"
+              onClick={() => setReplyingToLiveComment(null)}
+              className="text-zinc-300 hover:text-white cursor-pointer"
+            >
+              <X className="w-3 h-3" />
+            </button>
+          </div>
+        )}
+
+        {showLiveEmojiPicker && (
+          <div className="mb-1.5">
+            <EmojiPickerPopover
+              onSelect={(emoji) => {
+                setInputComment((prev) => prev + emoji);
+                liveCommentInputRef.current?.focus();
+              }}
+              onClose={() => setShowLiveEmojiPicker(false)}
+            />
+          </div>
+        )}
 
         {/* =========================================================================
             BOTTOM CONTROLS HUD — STRICT HOST VS VIEWER DIFFERENTIATION
@@ -2302,7 +2386,7 @@ export const LiveStreamScreen: React.FC = () => {
               {isRemoteAudioMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-[#C084FC]" />}
             </button>
 
-            {/* 2. Send Comment */}
+            {/* 2. Send Comment with Emoji & Auto-Correct */}
             <form onSubmit={handleSendComment} className="flex-1 flex items-center relative">
               {GEMINI_CHATBOT_ENABLED && (
                 <button
@@ -2319,21 +2403,33 @@ export const LiveStreamScreen: React.FC = () => {
                 </button>
               )}
               <input
+                ref={liveCommentInputRef}
                 type="text"
+                autoCorrect="on"
+                spellCheck={true}
+                autoCapitalize="sentences"
                 placeholder={
                   GEMINI_CHATBOT_ENABLED
                     ? askAiMode
                       ? 'Ask Alpha AI in live chat...'
-                      : 'Say something nice (or @ai)...'
+                      : 'Say something nice (or @mention)...'
                     : 'Say something nice...'
                 }
                 value={inputComment}
                 onChange={(e) => setInputComment(e.target.value)}
-                className={`w-full h-8.5 ${GEMINI_CHATBOT_ENABLED ? 'pl-10' : 'pl-3'} pr-8 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-white placeholder-zinc-400 text-xs focus:outline-none focus:border-[#A855F7]`}
+                className={`w-full h-9 ${GEMINI_CHATBOT_ENABLED ? 'pl-10' : 'pl-3'} pr-16 rounded-full bg-[#190F2E]/95 backdrop-blur-md border border-purple-400/40 text-white placeholder-zinc-300 text-[13px] font-medium caret-pink-400 focus:outline-none focus:border-[#EC4899]`}
               />
               <button
+                type="button"
+                onClick={() => setShowLiveEmojiPicker((prev) => !prev)}
+                className="absolute right-8.5 w-6.5 h-6.5 rounded-full flex items-center justify-center text-amber-300 hover:bg-white/10 transition-colors cursor-pointer"
+                title="Emoji"
+              >
+                <Smile className="w-3.5 h-3.5" />
+              </button>
+              <button
                 type="submit"
-                className="absolute right-1 w-6.5 h-6.5 rounded-full bg-[#7928CA] flex items-center justify-center text-white hover:bg-[#A855F7] transition-colors cursor-pointer"
+                className="absolute right-1 w-7 h-7 rounded-full bg-[#7928CA] flex items-center justify-center text-white hover:bg-[#A855F7] transition-colors cursor-pointer"
               >
                 <Send className="w-3 h-3" />
               </button>
@@ -2381,21 +2477,33 @@ export const LiveStreamScreen: React.FC = () => {
                 </button>
               )}
               <input
+                ref={liveCommentInputRef}
                 type="text"
+                autoCorrect="on"
+                spellCheck={true}
+                autoCapitalize="sentences"
                 placeholder={
                   GEMINI_CHATBOT_ENABLED
                     ? askAiMode
                       ? 'Ask Alpha AI in live chat...'
-                      : 'Chat with audience (or type @ai)...'
+                      : 'Chat with audience (or @mention)...'
                     : 'Chat with your audience as Host...'
                 }
                 value={inputComment}
                 onChange={(e) => setInputComment(e.target.value)}
-                className={`w-full h-8 ${GEMINI_CHATBOT_ENABLED ? 'pl-10' : 'pl-3'} pr-8 rounded-full bg-black/60 backdrop-blur-md border border-white/15 text-white placeholder-zinc-400 text-xs focus:outline-none focus:border-[#A855F7]`}
+                className={`w-full h-8.5 ${GEMINI_CHATBOT_ENABLED ? 'pl-10' : 'pl-3'} pr-15 rounded-full bg-[#190F2E]/95 backdrop-blur-md border border-purple-400/40 text-white placeholder-zinc-300 text-[13px] font-medium caret-pink-400 focus:outline-none focus:border-[#EC4899]`}
               />
               <button
+                type="button"
+                onClick={() => setShowLiveEmojiPicker((prev) => !prev)}
+                className="absolute right-8 w-6 h-6 rounded-full flex items-center justify-center text-amber-300 hover:bg-white/10 transition-colors cursor-pointer"
+                title="Emoji"
+              >
+                <Smile className="w-3.5 h-3.5" />
+              </button>
+              <button
                 type="submit"
-                className="absolute right-1 w-6 h-6 rounded-full bg-[#7928CA] flex items-center justify-center text-white hover:bg-[#A855F7] transition-colors cursor-pointer"
+                className="absolute right-1 w-6.5 h-6.5 rounded-full bg-[#7928CA] flex items-center justify-center text-white hover:bg-[#A855F7] transition-colors cursor-pointer"
               >
                 <Send className="w-2.5 h-2.5" />
               </button>
@@ -2712,7 +2820,7 @@ export const LiveStreamScreen: React.FC = () => {
         }}
       />
 
-      {/* Broadcast Ended Overlay for Remote Viewers */}
+      {/* Host Left / Broadcast Ended Overlay for Remote Viewers (5s auto-close) */}
       {isBroadcastEnded && (
         <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-xl flex items-center justify-center p-4">
           <div className="w-full max-w-sm rounded-3xl bg-[#140827] border border-[#EC4899]/40 p-6 text-center shadow-2xl flex flex-col items-center animate-scale-up">
@@ -2720,20 +2828,20 @@ export const LiveStreamScreen: React.FC = () => {
               <Radio className="w-8 h-8 text-rose-400 animate-pulse" />
             </div>
             <div className="px-3 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/30 text-rose-300 font-extrabold text-[10px] uppercase tracking-wider mb-2">
-              Broadcast Ended
+              Host Left
             </div>
             <h3 className="text-base font-bold text-white mb-1">
-              Host has ended this live broadcast
+              Host has left this live broadcast
             </h3>
             <p className="text-xs text-zinc-400 mb-5">
-              This session is closed. Automatically redirecting to home in <span className="text-[#EC4899] font-bold">{endCountdown}s</span>...
+              Room is auto-closing in <span className="text-[#EC4899] font-bold">{endCountdown}s</span>...
             </p>
             <div className="flex gap-2 w-full">
               <button
                 onClick={closeLiveStream}
                 className="flex-1 py-3 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-bold shadow-lg shadow-[#7928CA]/30 cursor-pointer hover:brightness-110 active:scale-95 transition-all"
               >
-                Return to Home ({endCountdown})
+                Leave Now ({endCountdown}s)
               </button>
             </div>
           </div>

@@ -9,8 +9,10 @@ import {
   auth,
   db,
   updatePartyRoomFields,
+  updatePartyRoomHeartbeat,
   togglePartySeatLockInFirestore,
   getCanonicalPartyRoomId,
+  HOST_LEFT_AUTO_CLOSE_MS,
 } from '../services/firebase';
 import { deleteDoc, doc, updateDoc } from 'firebase/firestore';
 import {
@@ -109,11 +111,21 @@ import {
   TrendingUp,
   Swords,
   Wand2,
+  Dices,
+  Smile,
+  Reply,
+  Image as ImageIcon,
 } from 'lucide-react';
 import { UserActionSheetModal } from '../components/live/UserActionSheetModal';
 import { RoomViewersModal } from '../components/live/RoomViewersModal';
 import { PartyLeaderboardModal, PartyLeaderboardEntry } from '../components/party/PartyLeaderboardModal';
 import { PartyHostAnalyticsCard, PartySessionSample } from '../components/party/PartyHostAnalyticsCard';
+import { PartyGiftBoxModal } from '../components/party/PartyGiftBoxModal';
+import { PartyLudoGameModal } from '../components/party/PartyLudoGameModal';
+import { PartyGiftBox, subscribeToPartyGiftBoxes } from '../services/giftBoxService';
+import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
+import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
+import { formatGiftNumber } from '../utils/numberFormat';
 import {
   VipEntryBannerOverlay,
   VipEntryEvent,
@@ -335,6 +347,8 @@ export const PartyRoomsScreen: React.FC = () => {
   const [showShareModal, setShowShareModal] = useState(false);
   const [showExitConfirmModal, setShowExitConfirmModal] = useState(false);
   const [showGuestExitModal, setShowGuestExitModal] = useState(false);
+  const [hostLeftAutoCloseAtMs, setHostLeftAutoCloseAtMs] = useState<number | null>(null);
+  const [hostLeftCountdownSec, setHostLeftCountdownSec] = useState<number | null>(null);
   const [roomBackground, setRoomBackground] = useState<PartyBackgroundTheme>(() => {
     try {
       const saved = window.localStorage.getItem('alphamate_party_bg_theme');
@@ -358,6 +372,122 @@ export const PartyRoomsScreen: React.FC = () => {
     return 'diamond_ice_blue';
   });
   const [showBackgroundModal, setShowBackgroundModal] = useState(false);
+  const [showGiftBoxModal, setShowGiftBoxModal] = useState(false);
+  const [partyGiftBoxes, setPartyGiftBoxes] = useState<PartyGiftBox[]>([]);
+  const [showLudoModal, setShowLudoModal] = useState(false);
+  const [showChatEmojiPicker, setShowChatEmojiPicker] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<{ name: string; text: string } | null>(null);
+  const [customPartyBg, setCustomPartyBg] = useState<string | null>(() => {
+    try {
+      return window.localStorage.getItem('alphamate_custom_party_bg') || null;
+    } catch {
+      return null;
+    }
+  });
+  const customPartyBgInputRef = useRef<HTMLInputElement>(null);
+
+  // Subscribe to real-time Gift Boxes inside the active Party Room
+  useEffect(() => {
+    if (!activePartyRoom?.id) {
+      setPartyGiftBoxes([]);
+      return;
+    }
+    return subscribeToPartyGiftBoxes(activePartyRoom.id, setPartyGiftBoxes);
+  }, [activePartyRoom?.id]);
+
+  // Intercept Android Hardware Back & Browser Back inside Party Rooms so pressing Back
+  // NEVER closes the app — it closes open drawers first or opens the Leave Room prompt.
+  useEffect(() => {
+    if (!activePartyRoom) return;
+    const handlePartyBackRequest = () => {
+      if (showGiftDrawer) {
+        setShowGiftDrawer(false);
+        return;
+      }
+      if (showMusicModal) {
+        setShowMusicModal(false);
+        return;
+      }
+      if (showGiftBoxModal) {
+        setShowGiftBoxModal(false);
+        return;
+      }
+      if (showLudoModal) {
+        setShowLudoModal(false);
+        return;
+      }
+      if (showBackgroundModal) {
+        setShowBackgroundModal(false);
+        return;
+      }
+      if (showMoreModal) {
+        setShowMoreModal(false);
+        return;
+      }
+      if (showShareModal) {
+        setShowShareModal(false);
+        return;
+      }
+      if (showChatEmojiPicker) {
+        setShowChatEmojiPicker(false);
+        return;
+      }
+      const isRoomHost = activePartyRoom.host?.id === currentUser.id;
+      if (isRoomHost) {
+        setShowExitConfirmModal(true);
+      } else {
+        setShowGuestExitModal(true);
+      }
+    };
+    window.addEventListener('alphamate:party-back-request', handlePartyBackRequest);
+    return () => {
+      window.removeEventListener('alphamate:party-back-request', handlePartyBackRequest);
+    };
+  }, [
+    activePartyRoom,
+    currentUser.id,
+    showGiftDrawer,
+    showMusicModal,
+    showGiftBoxModal,
+    showLudoModal,
+    showBackgroundModal,
+    showMoreModal,
+    showShareModal,
+    showChatEmojiPicker,
+  ]);
+
+  const handleSelectCustomPartyBg = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file || !file.type.startsWith('image/')) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxDim = 1080;
+          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+          const canvas = document.createElement('canvas');
+          canvas.width = Math.max(1, Math.round(img.width * scale));
+          canvas.height = Math.max(1, Math.round(img.height * scale));
+          const ctx = canvas.getContext('2d');
+          if (!ctx) return;
+          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+          const dataUrl = canvas.toDataURL('image/jpeg', 0.8);
+          setCustomPartyBg(dataUrl);
+          try {
+            window.localStorage.setItem('alphamate_custom_party_bg', dataUrl);
+          } catch {}
+          setShowBackgroundModal(false);
+          showToast('Custom gallery background applied to Party Room! 🖼️');
+        } catch {
+          showToast('Could not load that image.');
+        }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  };
   const [showLeaderboardModal, setShowLeaderboardModal] = useState(false);
   const [showHostAnalyticsCard, setShowHostAnalyticsCard] = useState(false);
   const [sessionPeakViewers, setSessionPeakViewers] = useState(0);
@@ -1362,6 +1492,8 @@ export const PartyRoomsScreen: React.FC = () => {
   useEffect(() => {
     if (!activePartyRoom?.id) {
       roomSeenInListRef.current = false;
+      setHostLeftAutoCloseAtMs(null);
+      setHostLeftCountdownSec(null);
       return;
     }
     const roomStillExists = partyRooms.some((r) => r.id === activePartyRoom.id);
@@ -1371,10 +1503,94 @@ export const PartyRoomsScreen: React.FC = () => {
     }
     const isCurrentHost = activePartyRoom.host?.id === effectiveUserId;
     if (!isCurrentHost && roomSeenInListRef.current) {
-      showToast('The Host has closed this lounge! 🚪');
+      showToast('Host left — Party room closed automatically 🚪');
       closePartyRoom(false);
     }
   }, [partyRooms, activePartyRoom?.id, effectiveUserId]);
+
+  // Continuous Host Heartbeat (6s WS + 10s Firestore) so active rooms stay fresh and dead/crashed host cards vanish automatically
+  const activeViewersRef = useRef(0);
+  useEffect(() => {
+    activeViewersRef.current = activeViewers;
+  }, [activeViewers]);
+
+  useEffect(() => {
+    const roomId = activePartyRoom?.id;
+    if (!roomId || !isHost) return;
+
+    updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
+
+    const wsHeartbeat = setInterval(() => {
+      realtimeSocket.announcePartyRoom({
+        id: roomId,
+        ...(activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {}),
+        isActive: true,
+        isHostPresent: true,
+        hostLeftAtMs: null,
+        autoCloseAtMs: null,
+        activeViewers: Math.max(1, activeViewersRef.current),
+        lastSeenAtMs: Date.now(),
+      });
+    }, 6_000);
+
+    const fsHeartbeat = setInterval(() => {
+      updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
+    }, 10_000);
+
+    return () => {
+      clearInterval(wsHeartbeat);
+      clearInterval(fsHeartbeat);
+    };
+  }, [activePartyRoom?.id, activePartyRoom?.sessionId, isHost]);
+
+  // Detect Host Left state for non-host guests/viewers and sync 5-second auto-close deadline
+  useEffect(() => {
+    if (!activePartyRoom?.id || isHost) {
+      setHostLeftAutoCloseAtMs(null);
+      setHostLeftCountdownSec(null);
+      return;
+    }
+    if (activePartyRoom.isHostPresent === false) {
+      const targetCloseMs =
+        typeof activePartyRoom.autoCloseAtMs === 'number' && activePartyRoom.autoCloseAtMs > 0
+          ? activePartyRoom.autoCloseAtMs
+          : typeof activePartyRoom.hostLeftAtMs === 'number' && activePartyRoom.hostLeftAtMs > 0
+            ? activePartyRoom.hostLeftAtMs + HOST_LEFT_AUTO_CLOSE_MS
+            : Date.now() + HOST_LEFT_AUTO_CLOSE_MS;
+      setHostLeftAutoCloseAtMs((prev) => (prev ? Math.min(prev, targetCloseMs) : targetCloseMs));
+    } else if (activePartyRoom.isHostPresent === true && !activePartyRoom.autoCloseAtMs) {
+      setHostLeftAutoCloseAtMs(null);
+      setHostLeftCountdownSec(null);
+    }
+  }, [
+    activePartyRoom?.id,
+    activePartyRoom?.isHostPresent,
+    activePartyRoom?.hostLeftAtMs,
+    activePartyRoom?.autoCloseAtMs,
+    isHost,
+  ]);
+
+  // Live 5-second countdown ticker when Host Left: auto-closes room and returns viewers cleanly at 0s
+  useEffect(() => {
+    if (!activePartyRoom?.id || isHost || !hostLeftAutoCloseAtMs) {
+      setHostLeftCountdownSec(null);
+      return;
+    }
+    const tick = () => {
+      const remainingMs = hostLeftAutoCloseAtMs - Date.now();
+      if (remainingMs <= 0) {
+        setHostLeftCountdownSec(0);
+        setHostLeftAutoCloseAtMs(null);
+        showToast('Host left — Party room closed automatically 🚪');
+        closePartyRoom(false);
+        return;
+      }
+      setHostLeftCountdownSec(Math.max(1, Math.ceil(remainingMs / 1000)));
+    };
+    tick();
+    const timer = setInterval(tick, 250);
+    return () => clearInterval(timer);
+  }, [activePartyRoom?.id, isHost, hostLeftAutoCloseAtMs]);
 
   const handleTryCreatePartyRoom = () => {
     if (adminModerationState.isPartyRestricted && adminModerationState.partyRestriction) {
@@ -2691,6 +2907,18 @@ export const PartyRoomsScreen: React.FC = () => {
               showToast(`🎵 ${reqName} requested: ${reqTrack.title}`);
             }
           }
+        } else if (
+          ev.type === 'room:signal' &&
+          ev.roomId === roomId &&
+          ev.signal?.type === 'host_left' &&
+          activePartyRoom.host?.id !== effectiveUserId
+        ) {
+          const sig = ev.signal;
+          const targetCloseMs =
+            typeof sig.autoCloseAtMs === 'number' && sig.autoCloseAtMs > 0
+              ? sig.autoCloseAtMs
+              : Date.now() + HOST_LEFT_AUTO_CLOSE_MS;
+          setHostLeftAutoCloseAtMs((prev) => (prev ? Math.min(prev, targetCloseMs) : targetCloseMs));
         }
       }
 
@@ -2736,6 +2964,29 @@ export const PartyRoomsScreen: React.FC = () => {
     });
 
     const handlePageHide = () => {
+      if (activePartyRoom.host?.id === effectiveUserId) {
+        const leftAtMs = Date.now();
+        const closeAtMs = leftAtMs + HOST_LEFT_AUTO_CLOSE_MS;
+        realtimeSocket.sendRoomSignal('party', roomId, {
+          type: 'host_left',
+          hostLeftAtMs: leftAtMs,
+          autoCloseAtMs: closeAtMs,
+        });
+        realtimeSocket.announcePartyRoom({
+          id: roomId,
+          ...(roomSessionId ? { sessionId: roomSessionId } : {}),
+          isHostPresent: false,
+          hostLeftAtMs: leftAtMs,
+          autoCloseAtMs: closeAtMs,
+          lastSeenAtMs: leftAtMs,
+        });
+        updatePartyRoomFields(roomId, {
+          isHostPresent: false,
+          hostLeftAtMs: leftAtMs,
+          autoCloseAtMs: closeAtMs,
+          lastSeenAtMs: leftAtMs,
+        }).catch(() => {});
+      }
       partyRoomDataService.leavePartyRoom(roomId);
       agoraPartyEngine.stopPartyVoice(roomId, true).catch(() => {});
     };
@@ -3088,23 +3339,28 @@ export const PartyRoomsScreen: React.FC = () => {
     const realCount = realViewersList.length;
     setActiveViewers(realCount);
 
+    // Do not overwrite/resurrect a room that is already auto-closing after Host Left
+    if (!isHost && activePartyRoom.isHostPresent === false) {
+      return;
+    }
+
     if (lastSyncedViewerCountRef.current !== realCount) {
       lastSyncedViewerCountRef.current = realCount;
       const patch: Record<string, unknown> = {
         activeViewers: realCount,
         lastSeenAtMs: Date.now(),
-        ...(isHost ? { isHostPresent: true } : {}),
+        ...(isHost ? { isHostPresent: true, hostLeftAtMs: null, autoCloseAtMs: null } : {}),
       };
       updatePartyRoomFields(activePartyRoom.id, patch).catch(() => {});
       // Announce ONLY presence/viewer count fields (batched & deduplicated via partyRoomDataService)
       partyRoomDataService.enqueueRoomAnnounce({
         id: activePartyRoom.id,
         activeViewers: realCount,
-        ...(isHost ? { isHostPresent: true } : {}),
+        ...(isHost ? { isHostPresent: true, hostLeftAtMs: null, autoCloseAtMs: null } : {}),
         lastSeenAtMs: Date.now(),
       });
     }
-  }, [activePartyRoom?.id, realViewersList.length, isHost]);
+  }, [activePartyRoom?.id, activePartyRoom?.isHostPresent, realViewersList.length, isHost]);
 
   // Subscribe to real Firestore party-room comments & gift events, hydrate Top Givers,
   // and guarantee room-wide gift animations for EVERY Host, Seated Guest & Viewer in THIS room.
@@ -3314,10 +3570,15 @@ export const PartyRoomsScreen: React.FC = () => {
     }
   };
 
-  // Send Chat Comment
+  // Send Chat Comment (with auto-correct & @mention reply support)
   const handleSendChat = (e: React.FormEvent) => {
     e.preventDefault();
-    const rawText = inputChat.trim();
+    const corrected = applyChatAutoCorrect(inputChat, true);
+    const mentionPrefix =
+      replyTarget && !corrected.toLowerCase().startsWith(`@${replyTarget.name.toLowerCase()}`)
+        ? `@${replyTarget.name.replace(/\s+/g, '_')} `
+        : '';
+    const rawText = `${mentionPrefix}${corrected}`.trim();
     if (!activePartyRoom || !rawText) return;
 
     const shouldAskAi = GEMINI_CHATBOT_ENABLED && (askAiMode || isBotMentionMessage(rawText));
@@ -3348,6 +3609,8 @@ export const PartyRoomsScreen: React.FC = () => {
 
     setChatItems((prev) => [...prev.slice(-149), newMsg]);
     setInputChat('');
+    setReplyTarget(null);
+    setShowChatEmojiPicker(false);
     sendPartyRoomMessage(
       activePartyRoom.id,
       {
@@ -3681,8 +3944,10 @@ export const PartyRoomsScreen: React.FC = () => {
     const remoteHostPresence = voiceParticipantsById.get(activePartyRoom.host.id);
     const isHostSeatedOnThrone =
       isHost ||
-      wsPartyViewers.some((v) => v.id === activePartyRoom.host.id) ||
-      activePartyRoom.isHostPresent !== false;
+      (activePartyRoom.isHostPresent !== false &&
+        hostLeftCountdownSec === null &&
+        (wsPartyViewers.some((v) => v.id === activePartyRoom.host.id) ||
+          activePartyRoom.isHostPresent === true));
     const effectiveHostMicMuted = isHost
       ? isHostMicMuted
       : Boolean(remoteHostPresence ? remoteHostPresence.isMuted : false);
@@ -3738,6 +4003,16 @@ export const PartyRoomsScreen: React.FC = () => {
           theme={roomBackground}
           hostAvatar={getHdImageUrl(activePartyRoom.coverImageUrl || activePartyRoom.host.avatar)}
         />
+        {customPartyBg && (
+          <div className="absolute inset-0 z-[1] pointer-events-none">
+            <img
+              src={customPartyBg}
+              alt="Custom party room background"
+              className="w-full h-full object-cover"
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/35 to-black/75" />
+          </div>
+        )}
 
         {/* LAYER 2 (z-[5]): Background Gift Animation Layers (up to 3 concurrent multi-user gifts, voice-safe) */}
         {activePartyGiftAnimations
@@ -4015,6 +4290,39 @@ export const PartyRoomsScreen: React.FC = () => {
                 <TrendingUp className="w-3 h-3" />
               </button>
             )}
+
+            {/* Gift Box & Ludo Game Quick Pills — Available to ALL participants */}
+            {(() => {
+              const liveBoxesCount = partyGiftBoxes.filter(
+                (b) => b.status === 'active' && b.remainingCoins > 0 && b.expiresAtMs > Date.now()
+              ).length;
+              return (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => setShowGiftBoxModal(true)}
+                    className={`relative px-2 py-0.5 rounded-full text-[8.5px] font-black transition-all cursor-pointer flex items-center gap-1 border ${
+                      liveBoxesCount > 0
+                        ? 'bg-gradient-to-r from-amber-400 to-orange-500 text-black border-amber-200 animate-pulse shadow-md'
+                        : 'bg-white/10 backdrop-blur-sm text-amber-200 border-amber-400/35 hover:bg-amber-500/25'
+                    }`}
+                    title="Lucky Gift Box — Drop or Claim Coins"
+                  >
+                    <GiftIcon className="w-2.5 h-2.5" />
+                    <span>{liveBoxesCount > 0 ? `BOX (${liveBoxesCount})` : 'GIFT BOX'}</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowLudoModal(true)}
+                    className="px-2 py-0.5 rounded-full bg-gradient-to-r from-emerald-500/80 to-cyan-500/80 backdrop-blur-sm border border-white/25 text-white text-[8.5px] font-black flex items-center gap-1 hover:brightness-110 cursor-pointer transition-all"
+                    title="Play Ludo Game inside Party Room"
+                  >
+                    <Dices className="w-2.5 h-2.5" />
+                    <span>LUDO</span>
+                  </button>
+                </>
+              );
+            })()}
 
             {/* Active Voice Modulation Indicator (Only for seated speakers / Host when filter is live) */}
             {canUseSpeakerMic && activeVoiceFilter !== 'normal' && (
@@ -4557,37 +4865,118 @@ export const PartyRoomsScreen: React.FC = () => {
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.2 rounded-lg bg-gradient-to-r from-[#7928CA]/40 to-[#EC4899]/40 border border-[#EC4899]/40 text-amber-300 font-bold text-[10px]">
                         <span>{item.giftIcon}</span>
                         <span>{item.text}</span>
-                        <span className="text-white text-[8.5px]">({item.giftCoins} 💰)</span>
+                        <span className="text-white text-[8.5px]">({formatGiftNumber(item.giftCoins || 0)} 💰)</span>
                       </span>
                     ) : item.type === 'system' ? (
                       <span className="text-purple-300 font-medium text-[10.5px] bg-purple-950/40 px-1.5 py-0.2 rounded-lg border border-purple-500/20">
                         {item.text}
                       </span>
                     ) : item.type === 'host' ? (
-                      <span className="text-amber-200 font-semibold text-[10.5px]">
-                        {item.text}
+                      <span className="text-amber-200 font-semibold text-[10.5px] break-words">
+                        {splitTextWithMentions(item.text).map((seg, i) =>
+                          seg.isMention ? (
+                            <span key={i} className="text-cyan-300 font-black">
+                              {seg.text}
+                            </span>
+                          ) : (
+                            <React.Fragment key={i}>{seg.text}</React.Fragment>
+                          )
+                        )}
                       </span>
                     ) : (
-                      <span className="text-zinc-200 text-[10.5px] break-words">
-                        {item.text}
+                      <span className="text-zinc-100 text-[10.5px] break-words">
+                        {splitTextWithMentions(item.text).map((seg, i) =>
+                          seg.isMention ? (
+                            <span key={i} className="text-pink-300 font-black">
+                              {seg.text}
+                            </span>
+                          ) : (
+                            <React.Fragment key={i}>{seg.text}</React.Fragment>
+                          )
+                        )}
                       </span>
                     )}
                   </div>
                 </div>
+
+                {/* Quick Mention & Reply button on user comments */}
+                {!item.isAiBot && item.type !== 'system' && (
+                  <button
+                    type="button"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      const handle = item.sender.displayName.replace(/\s+/g, '_');
+                      setReplyTarget({ name: item.sender.displayName, text: item.text });
+                      setInputChat((prev) =>
+                        prev.includes(`@${handle}`) ? prev : `@${handle} ${prev}`.trimStart()
+                      );
+                    }}
+                    className="p-1 rounded-full text-zinc-400 hover:text-white hover:bg-white/10 shrink-0 cursor-pointer"
+                    title={`Mention & reply to ${item.sender.displayName}`}
+                  >
+                    <Reply className="w-3 h-3" />
+                  </button>
+                )}
               </div>
             ))}
             <div ref={commentsEndRef} />
           </div>
 
           {/* Unified Bottom Controls Bar (No Hard Divider Lines) */}
-          <div className="flex flex-col gap-2">
-            {/* Upper row: Comment input field + Send button */}
+          <div className="flex flex-col gap-1.5 relative">
+            {/* Emoji Picker Popover */}
+            {showChatEmojiPicker && (
+              <div className="absolute bottom-full left-0 right-0 mb-2 z-50">
+                <EmojiPickerPopover
+                  onSelect={(emoji) => setInputChat((prev) => prev + emoji)}
+                  onClose={() => setShowChatEmojiPicker(false)}
+                />
+              </div>
+            )}
+
+            {/* Reply target & Clear Chat mini toolbar */}
+            <div className="flex items-center justify-between gap-2 px-0.5">
+              {replyTarget ? (
+                <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-[#7928CA]/40 border border-[#C084FC]/50 text-[10px] text-white max-w-[75%]">
+                  <Reply className="w-2.5 h-2.5 text-pink-300 shrink-0" />
+                  <span className="truncate">
+                    Replying to <strong>@{replyTarget.name}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setReplyTarget(null)}
+                    className="text-zinc-300 hover:text-white cursor-pointer"
+                  >
+                    ✕
+                  </button>
+                </div>
+              ) : (
+                <div />
+              )}
+
+              {chatItems.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setChatItems([]);
+                    showToast('Chat cleared! 🧹');
+                  }}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/50 hover:bg-rose-500/30 border border-white/15 text-[9.5px] font-bold text-zinc-300 hover:text-white cursor-pointer transition-colors"
+                  title="Clear Room Chat"
+                >
+                  <Trash2 className="w-2.5 h-2.5" />
+                  <span>Clear Chat</span>
+                </button>
+              )}
+            </div>
+
+            {/* Upper row: High-Contrast Comment Input + Auto-Correction + Emoji Picker + Send */}
             <form onSubmit={handleSendChat} className="w-full flex items-center relative">
               {GEMINI_CHATBOT_ENABLED && (
                 <button
                   type="button"
                   onClick={() => setAskAiMode((v) => !v)}
-                  className={`absolute left-1 h-6 sm:h-7 px-2 rounded-full text-[10px] font-bold transition-colors cursor-pointer ${
+                  className={`absolute left-1 h-7 px-2 rounded-full text-[10px] font-bold transition-colors cursor-pointer z-10 ${
                     askAiMode
                       ? 'bg-indigo-600 text-white'
                       : 'bg-white/10 text-zinc-300 hover:bg-white/20'
@@ -4599,22 +4988,39 @@ export const PartyRoomsScreen: React.FC = () => {
               )}
               <input
                 type="text"
+                autoCorrect="on"
+                autoCapitalize="sentences"
+                spellCheck={true}
                 placeholder={
-                  GEMINI_CHATBOT_ENABLED
-                    ? askAiMode
-                      ? 'Ask Alpha AI in party chat...'
-                      : 'Say something nice (or @ai)...'
-                    : 'Say something nice...'
+                  replyTarget
+                    ? `Reply to @${replyTarget.name}...`
+                    : GEMINI_CHATBOT_ENABLED && askAiMode
+                    ? 'Ask Alpha AI in party chat...'
+                    : 'Type a clear message or @mention...'
                 }
                 value={inputChat}
-                onChange={(e) => setInputChat(e.target.value)}
-                className={`w-full h-8 sm:h-9 ${GEMINI_CHATBOT_ENABLED ? 'pl-10' : 'pl-3.5'} pr-9 rounded-full bg-black/55 backdrop-blur-md border border-white/15 text-white placeholder-zinc-400 text-xs focus:outline-none focus:border-[#EC4899]`}
+                onChange={(e) => setInputChat(applyChatAutoCorrect(e.target.value, false))}
+                className={`w-full h-9 sm:h-10 ${
+                  GEMINI_CHATBOT_ENABLED ? 'pl-11' : 'pl-3.5'
+                } pr-[72px] rounded-full bg-[#150C2B]/90 backdrop-blur-md border border-[#A855F7]/45 text-white font-medium placeholder-zinc-300 text-[13px] shadow-inner focus:outline-none focus:border-[#EC4899] focus:bg-[#1A0F35]`}
               />
               <button
-                type="submit"
-                className="absolute right-1 w-6 h-6 sm:w-7 sm:h-7 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white hover:brightness-110 transition-all cursor-pointer shadow-sm"
+                type="button"
+                onClick={() => setShowChatEmojiPicker((v) => !v)}
+                className={`absolute right-9 w-7 h-7 rounded-full flex items-center justify-center transition-colors cursor-pointer ${
+                  showChatEmojiPicker
+                    ? 'bg-[#EC4899]/30 text-amber-300'
+                    : 'text-zinc-200 hover:text-amber-300 hover:bg-white/10'
+                }`}
+                title="Open Emoji Picker"
               >
-                <Send className="w-3 h-3" />
+                <Smile className="w-4 h-4" />
+              </button>
+              <button
+                type="submit"
+                className="absolute right-1.5 w-7 h-7 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white hover:brightness-110 transition-all cursor-pointer shadow-sm"
+              >
+                <Send className="w-3.5 h-3.5" />
               </button>
             </form>
 
@@ -4828,6 +5234,52 @@ export const PartyRoomsScreen: React.FC = () => {
           onRemoveFromQueue={handleRemoveFromMusicQueue}
           onRequestTrack={handleRequestMusicTrack}
           onDismissRequest={handleDismissMusicRequest}
+        />
+
+        {/* Lucky Gift Box Modal — Drop Coin Boxes & Claim Random Coin Rewards */}
+        <PartyGiftBoxModal
+          isOpen={showGiftBoxModal}
+          onClose={() => setShowGiftBoxModal(false)}
+          roomId={activePartyRoom.id}
+          currentUserId={auth.currentUser?.uid || currentUser.id}
+          currentUserName={currentUser.displayName}
+          currentUserAvatar={currentUser.avatar}
+          currentCoins={coins}
+          activeBoxes={partyGiftBoxes}
+          onBoxDropped={(res) => {
+            showToast(
+              `🎁 Dropped ${formatGiftNumber(res.box.totalCoins)} Coins Gift Box! Level ${res.senderNextLevel}`
+            );
+            setChatItems((prev) => [
+              ...prev.slice(-149),
+              {
+                id: `gbox_msg_${Date.now()}`,
+                sender: {
+                  id: currentUser.id,
+                  displayName: currentUser.displayName,
+                  avatar: currentUser.avatar,
+                  vipTier: res.senderNextVipTier,
+                  level: res.senderNextLevel,
+                  isHost: activePartyRoom.host?.id === currentUser.id,
+                },
+                text: `dropped a ${formatGiftNumber(res.box.totalCoins)} Coins Lucky Gift Box! Tap BOX above to claim! 🎁`,
+                type: 'system',
+                timestamp: 'Just now',
+                createdAtMs: Date.now(),
+              },
+            ]);
+          }}
+          onBoxClaimed={(res) => {
+            showToast(`🎉 Won +${formatGiftNumber(res.wonCoins)} Coins from Gift Box!`);
+          }}
+        />
+
+        {/* Interactive 2-4 Player Party Ludo Game Modal */}
+        <PartyLudoGameModal
+          isOpen={showLudoModal}
+          onClose={() => setShowLudoModal(false)}
+          playerName={currentUser.displayName}
+          roomTitle={activePartyRoom.title}
         />
 
         {/* Ultra-Fast Isolated Virtual Gifts Drawer Modal (60fps GPU scroll, zero PullToRefresh interference) */}
@@ -5531,6 +5983,52 @@ export const PartyRoomsScreen: React.FC = () => {
               </div>
 
               <div className="overflow-y-auto pr-0.5 pt-4 pb-2 space-y-5 flex-1">
+                {/* Custom Photo from Mobile Gallery */}
+                <div className="p-3 rounded-2xl bg-[#1A1035] border border-[#A855F7]/35 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center shrink-0">
+                      <ImageIcon className="w-4 h-4 text-white" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white truncate">Custom Gallery Photo</div>
+                      <div className="text-[10px] text-zinc-400 truncate">
+                        {customPartyBg ? 'Custom photo active' : 'Pick any image from phone gallery'}
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {customPartyBg && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomPartyBg(null);
+                          try {
+                            window.localStorage.removeItem('alphamate_custom_party_bg');
+                          } catch {}
+                          showToast('Custom room photo cleared.');
+                        }}
+                        className="px-2.5 py-1.5 rounded-xl bg-white/10 hover:bg-white/15 text-[10px] font-bold text-zinc-200 cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => customPartyBgInputRef.current?.click()}
+                      className="px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-[10px] font-black text-white cursor-pointer"
+                    >
+                      Gallery
+                    </button>
+                    <input
+                      ref={customPartyBgInputRef}
+                      type="file"
+                      accept="image/*"
+                      onChange={handleSelectCustomPartyBg}
+                      className="hidden"
+                    />
+                  </div>
+                </div>
+
                 {/* Section 1: 7 New Featured Scenic Themes */}
                 <div>
                   <div className="flex items-center justify-between mb-2.5">
@@ -5688,11 +6186,11 @@ export const PartyRoomsScreen: React.FC = () => {
               </div>
 
               <p className="text-xs text-zinc-300 mb-4 leading-relaxed">
-                Choose how you want to leave. You can keep the room open for guests or close it completely:
+                Choose how you want to exit. If you leave without returning, the room automatically closes after 5 seconds:
               </p>
 
               <div className="space-y-3 mb-5">
-                {/* 1. Leave Room (Lounge stays open, Host Seat becomes empty) */}
+                {/* 1. Leave Room (Host Left -> auto-closes in 5s unless Host returns) */}
                 <button
                   onClick={() => {
                     setShowExitConfirmModal(false);
@@ -5701,20 +6199,20 @@ export const PartyRoomsScreen: React.FC = () => {
                       realViewersList.filter((u) => u.id !== effectiveUserId).length
                     );
                     closePartyRoom(false, { remainingViewers: remainingCount });
-                    showToast('روم کھلا ہے اور ہوسٹ سیٹ خالی ہو گئی ہے — واپسی پر آپ ڈائریکٹ ہوسٹ سیٹ پر آئیں گے 🎙️');
+                    showToast('Host Left — روم 5 سیکنڈ میں آٹو بند ہو جائے گا 🚪');
                   }}
                   className="w-full p-3.5 rounded-2xl bg-[#1C1033] border border-[#A855F7]/30 hover:border-[#A855F7] flex items-start gap-3 text-left transition-all cursor-pointer group hover:bg-[#231540]"
                 >
-                  <div className="w-10 h-10 rounded-xl bg-purple-500/20 border border-purple-500/30 flex items-center justify-center shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
-                    <Users className="w-5 h-5 text-purple-300" />
+                  <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
+                    <Users className="w-5 h-5 text-amber-300" />
                   </div>
                   <div className="flex-1 min-w-0">
                     <div className="flex items-center justify-between">
                       <span className="text-xs font-bold text-white">Leave Room</span>
-                      <span className="text-[9px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold uppercase tracking-wider">Keep Open</span>
+                      <span className="text-[9px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold uppercase tracking-wider">5s Auto-Close</span>
                     </div>
                     <p className="text-[11px] text-zinc-400 mt-1 leading-normal">
-                      Your Host Seat becomes empty and viewer count drops to actual remaining guests (0 if empty). Re-entering puts you directly back on your Host Seat.
+                      Marks Host Left and automatically closes the room &amp; removes the card after 5 seconds unless you return.
                     </p>
                   </div>
                 </button>
@@ -5864,6 +6362,32 @@ export const PartyRoomsScreen: React.FC = () => {
             setShowGiftDrawer(true);
           }}
         />
+
+        {/* Host Left 5-Second Auto-Close Overlay for Remaining Guests/Viewers */}
+        {!isHost && hostLeftCountdownSec !== null && (
+          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xl flex items-center justify-center p-4">
+            <div className="w-full max-w-sm rounded-3xl bg-[#140827] border border-rose-500/40 p-6 text-center shadow-2xl flex flex-col items-center animate-scale-up">
+              <div className="w-16 h-16 rounded-full bg-rose-500/20 border-2 border-rose-500/80 flex items-center justify-center mb-3">
+                <Radio className="w-8 h-8 text-rose-400 animate-pulse" />
+              </div>
+              <div className="px-3 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/30 text-rose-300 font-extrabold text-[10px] uppercase tracking-wider mb-2">
+                Host Left
+              </div>
+              <h3 className="text-base font-bold text-white mb-1">
+                Host has left this Party Room
+              </h3>
+              <p className="text-xs text-zinc-400 mb-5">
+                Room is auto-closing in <span className="text-[#EC4899] font-extrabold">{hostLeftCountdownSec}s</span>...
+              </p>
+              <button
+                onClick={() => closePartyRoom(false)}
+                className="w-full py-3 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-bold shadow-lg shadow-[#7928CA]/30 cursor-pointer hover:brightness-110 active:scale-95 transition-all"
+              >
+                Leave Now ({hostLeftCountdownSec}s)
+              </button>
+            </div>
+          </div>
+        )}
       </div>
     );
   }
@@ -6167,9 +6691,13 @@ export const PartyRoomsScreen: React.FC = () => {
                             <h3 className="text-sm font-bold text-white max-w-[150px] truncate">{room.title}</h3>
                             {room.countryFlag && <span className="text-xs">{room.countryFlag}</span>}
                           </div>
-                          <p className="text-[11px] text-zinc-300 mt-0.5">
-                            Host: {room.host.displayName}
-                            {room.isHostPresent === false ? ' • Seat Empty' : ''}
+                          <p className="text-[11px] text-zinc-300 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                            <span>Host: {room.host.displayName}</span>
+                            {room.isHostPresent === false && (
+                              <span className="px-1.5 py-0.2 rounded-full bg-rose-600/90 text-white text-[9px] font-extrabold animate-pulse">
+                                Host Left • Closing
+                              </span>
+                            )}
                           </p>
                         </div>
                       </div>
@@ -6264,9 +6792,13 @@ export const PartyRoomsScreen: React.FC = () => {
                           <h3 className="text-sm font-bold text-white max-w-[170px] truncate">{room.title}</h3>
                           {room.countryFlag && <span className="text-xs">{room.countryFlag}</span>}
                         </div>
-                        <p className="text-[11px] text-zinc-400 mt-0.5">
-                          Host: {room.host.displayName}
-                          {room.isHostPresent === false ? ' • Seat Empty' : ''}
+                        <p className="text-[11px] text-zinc-400 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                          <span>Host: {room.host.displayName}</span>
+                          {room.isHostPresent === false && (
+                            <span className="px-1.5 py-0.2 rounded-full bg-rose-600/90 text-white text-[9px] font-extrabold animate-pulse">
+                              Host Left • Closing
+                            </span>
+                          )}
                         </p>
                       </div>
                     </div>
@@ -6342,9 +6874,9 @@ export const PartyRoomsScreen: React.FC = () => {
               <div className="w-11 h-11 rounded-2xl bg-[#7928CA]/20 border border-[#A855F7]/30 flex items-center justify-center mx-auto">
                 <Mic className="w-5 h-5 text-[#EC4899]" />
               </div>
-              <p className="text-xs font-bold text-white">No live audio party rooms right now</p>
+              <p className="text-sm font-bold text-white">No Party</p>
               <p className="text-[11px] text-zinc-400">
-                Start your own 4, 8, or 15-seat voice lounge and invite friends.
+                No active party rooms right now. Start your own 4, 8, or 15-seat voice lounge and invite friends!
               </p>
               <button
                 type="button"

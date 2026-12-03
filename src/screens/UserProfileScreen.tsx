@@ -125,6 +125,16 @@ export const UserProfileScreen: React.FC = () => {
   const [showShareModal, setShowShareModal] = useState(false);
   const [showCoverModal, setShowCoverModal] = useState(false);
   const [showVerificationInfoModal, setShowVerificationInfoModal] = useState(false);
+  const [playingVideo, setPlayingVideo] = useState<{
+    id: string;
+    title: string;
+    description?: string;
+    videoUrl?: string;
+    thumbnail?: string;
+    likes?: number;
+    viewsCount?: number;
+    user?: { displayName: string };
+  } | null>(null);
 
   const isGreenTickActive = Boolean(
     isEmailVerified ||
@@ -1065,7 +1075,7 @@ export const UserProfileScreen: React.FC = () => {
                     <div
                       key={vid.id}
                       className="rounded-2xl overflow-hidden bg-[#160E2A] border border-white/10 shadow-md group cursor-pointer relative"
-                      onClick={() => showToast(`Playing: ${vid.title}`)}
+                      onClick={() => setPlayingVideo(vid)}
                     >
                       <div className="relative aspect-[3/4] overflow-hidden">
                         <img
@@ -1246,7 +1256,7 @@ export const UserProfileScreen: React.FC = () => {
                     <div
                       key={vid.id}
                       className="rounded-2xl overflow-hidden bg-[#160E2A] border border-rose-500/20 shadow-md group cursor-pointer relative"
-                      onClick={() => showToast(`Playing liked video: ${vid.title}`)}
+                      onClick={() => setPlayingVideo(vid)}
                     >
                       <div className="relative aspect-[3/4] overflow-hidden">
                         <img
@@ -1321,7 +1331,7 @@ export const UserProfileScreen: React.FC = () => {
                     <div
                       key={vid.id}
                       className="rounded-2xl overflow-hidden bg-[#160E2A] border border-[#A855F7]/30 shadow-md group cursor-pointer relative"
-                      onClick={() => showToast(`Opening saved video: ${vid.title}`)}
+                      onClick={() => setPlayingVideo(vid)}
                     >
                       <div className="relative aspect-[3/4] overflow-hidden">
                         <img
@@ -1575,6 +1585,58 @@ export const UserProfileScreen: React.FC = () => {
         isOpen={showTopAchievementsModal}
         onClose={() => setShowTopAchievementsModal(false)}
       />
+
+      {/* Profile Video Player Modal */}
+      {playingVideo && (
+        <div
+          onClick={() => setPlayingVideo(null)}
+          className="fixed inset-0 z-50 bg-black/95 backdrop-blur-md flex items-center justify-center p-3"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-3xl bg-[#110A22] border border-[#A855F7]/40 overflow-hidden shadow-2xl"
+          >
+            <div className="px-4 py-3 flex items-center justify-between border-b border-white/10">
+              <div className="min-w-0">
+                <h4 className="text-xs font-black text-white truncate">{playingVideo.title}</h4>
+                <p className="text-[10px] text-zinc-400 truncate">
+                  {playingVideo.user?.displayName || currentUser.displayName} • 👁{' '}
+                  {formatCompactStat(playingVideo.viewsCount || 0)} • ♥{' '}
+                  {formatCompactStat(playingVideo.likes || 0)}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPlayingVideo(null)}
+                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 flex items-center justify-center text-white cursor-pointer shrink-0"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+            <div className="bg-black aspect-[9/14] max-h-[70dvh] flex items-center justify-center">
+              {playingVideo.videoUrl ? (
+                <video
+                  src={playingVideo.videoUrl}
+                  poster={playingVideo.thumbnail}
+                  controls
+                  autoPlay
+                  playsInline
+                  className="w-full h-full object-contain"
+                />
+              ) : (
+                <div className="text-center p-6 text-xs text-zinc-400">
+                  Video stream unavailable.
+                </div>
+              )}
+            </div>
+            {playingVideo.description && (
+              <div className="px-4 py-2.5 text-[11px] text-zinc-300 border-t border-white/10">
+                {playingVideo.description}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
 
       {/* Profile Dual-Tick Verification Info Modal (Green Auto + Blue Admin Respect) */}
       <VerificationTicksInfoModal

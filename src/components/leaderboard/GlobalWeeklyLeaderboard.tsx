@@ -19,18 +19,23 @@ import { PullToRefresh, RefreshScopeButton } from '../common/PullToRefresh';
 import {
   LeaderboardMetric,
   LeaderboardMonthView,
+  LeaderboardRole,
   LeaderboardScope,
 } from '../../types';
 import {
   buildMergedLeaderboardList,
   formatDurationMinutes,
+  formatHourLabel,
   formatMonthLabel,
   formatWeekLabel,
+  getCountdownUntilHourReset,
   getCountdownUntilMonthReset,
   getCountdownUntilWeekReset,
+  getCurrentHourKey,
   RankedLeaderboardEntry,
 } from '../../services/leaderboardService';
 import { UserBadgeStrip } from '../badges/UserBadgeIcon';
+import { formatGiftNumber } from '../../utils/numberFormat';
 
 const AVATAR_GRADIENTS = [
   'from-[#7928CA] to-[#EC4899]',
@@ -60,10 +65,7 @@ function getGradientClass(uid: string): string {
 }
 
 function formatCompactNumber(num: number): string {
-  const n = Math.round(Number(num) || 0);
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
-  if (n >= 10_000) return `${(n / 1_000).toFixed(1)}K`;
-  return n.toLocaleString();
+  return formatGiftNumber(num);
 }
 
 export const LeaderboardAvatar: React.FC<{
@@ -118,6 +120,7 @@ export const LeaderboardSpotlightCard: React.FC<{
   const {
     currentUser,
     firebaseUser,
+    realUsers,
     leaderboardMonthKey,
     leaderboardWeekKey,
     firestoreLeaderboardEntries,
@@ -126,7 +129,9 @@ export const LeaderboardSpotlightCard: React.FC<{
     userHistoricalStats,
   } = useApp();
 
-  const [scope, setScope] = useState<LeaderboardScope>('global');
+  const [scope, setScope] = useState<LeaderboardScope>('hourly');
+  const [role, setRole] = useState<LeaderboardRole>('hosts');
+  const currentHourKey = getCurrentHourKey();
 
   const { ranked, totalUsers, myRank, myEntry } = useMemo(
     () =>
@@ -135,9 +140,12 @@ export const LeaderboardSpotlightCard: React.FC<{
         localOverrides: localLeaderboardOverrides,
         currentUser,
         activeUid: firebaseUser?.uid || currentUser.id,
+        allRealUsers: realUsers,
         monthKey: leaderboardMonthKey,
         currentWeekKey: leaderboardWeekKey,
+        currentHourKey,
         scope,
+        role,
         metric: 'overall',
         isCurrentMonth: true,
       }),
@@ -146,66 +154,98 @@ export const LeaderboardSpotlightCard: React.FC<{
       localLeaderboardOverrides,
       currentUser,
       firebaseUser?.uid,
+      realUsers,
       leaderboardMonthKey,
       leaderboardWeekKey,
+      currentHourKey,
       scope,
+      role,
     ]
   );
 
   const topThree = ranked.slice(0, 3);
   const resetInfo =
-    scope === 'weekly'
+    scope === 'hourly'
+      ? getCountdownUntilHourReset()
+      : scope === 'weekly'
       ? getCountdownUntilWeekReset()
       : getCountdownUntilMonthReset();
 
   return (
     <section
-      aria-label="Global and Weekly Leaderboard"
+      aria-label="Hourly Weekly Monthly Host and Gifter Leaderboard"
       className={variant === 'home' ? 'px-4 pt-2 pb-1' : 'px-4 mt-3.5'}
     >
       <div className="rounded-3xl bg-gradient-to-b from-[#170F30] to-[#110A23] border border-[#A855F7]/25 p-3.5 shadow-xl shadow-black/40">
         {/* Header Row */}
-        <div className="flex items-center justify-between gap-2 mb-3">
+        <div className="flex items-center justify-between gap-2 mb-2.5">
           <div className="min-w-0">
             <div className="flex items-center gap-1.5">
               <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
               <h2 className="text-xs sm:text-sm font-black tracking-tight text-white truncate">
-                {scope === 'global' ? 'Global Leaderboard' : 'Weekly Leaderboard'}
+                {role === 'hosts' ? 'Top Hosts' : 'Top Gifters'} ·{' '}
+                {scope === 'hourly' ? 'Hourly' : scope === 'weekly' ? 'Weekly' : 'Monthly'}
               </h2>
             </div>
             <p className="text-[10.5px] text-zinc-400 mt-0.5 tabular-nums truncate">
               {totalUsers} users ·{' '}
-              {scope === 'global'
-                ? `${formatMonthLabel(leaderboardMonthKey)} · Resets in ${resetInfo.formatted}`
-                : `${formatWeekLabel(leaderboardWeekKey)} · Resets in ${resetInfo.formatted}`}
+              {scope === 'hourly'
+                ? `${formatHourLabel(currentHourKey)} · Resets in ${resetInfo.formatted}`
+                : scope === 'weekly'
+                ? `${formatWeekLabel(leaderboardWeekKey)} · Resets in ${resetInfo.formatted}`
+                : `${formatMonthLabel(leaderboardMonthKey)} · Resets in ${resetInfo.formatted}`}
             </p>
           </div>
 
-          {/* Interactive Scope Toggle */}
+          {/* Separate Hosts / Gifters Switcher */}
           <div className="flex items-center rounded-xl bg-[#0B0716] border border-white/10 p-0.5 shrink-0">
             <button
               type="button"
-              onClick={() => setScope('global')}
-              className={`min-h-[34px] px-2.5 rounded-[10px] text-[11px] font-bold transition-colors cursor-pointer ${
-                scope === 'global'
+              onClick={() => setRole('hosts')}
+              className={`min-h-[30px] px-2.5 rounded-[9px] text-[10.5px] font-bold transition-colors cursor-pointer ${
+                role === 'hosts'
                   ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-sm'
                   : 'text-zinc-400 hover:text-white'
               }`}
             >
-              Global
+              Hosts
             </button>
             <button
               type="button"
-              onClick={() => setScope('weekly')}
-              className={`min-h-[34px] px-2.5 rounded-[10px] text-[11px] font-bold transition-colors cursor-pointer ${
-                scope === 'weekly'
-                  ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-sm'
+              onClick={() => setRole('gifters')}
+              className={`min-h-[30px] px-2.5 rounded-[9px] text-[10.5px] font-bold transition-colors cursor-pointer ${
+                role === 'gifters'
+                  ? 'bg-gradient-to-r from-amber-500 to-pink-500 text-white shadow-sm'
                   : 'text-zinc-400 hover:text-white'
               }`}
             >
-              Weekly
+              Gifters
             </button>
           </div>
+        </div>
+
+        {/* Hourly / Weekly / Monthly Scope Toggle */}
+        <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#0B0716] border border-white/10 p-0.5 mb-2.5">
+          {(
+            [
+              { id: 'hourly', label: 'Hourly' },
+              { id: 'weekly', label: 'Weekly' },
+              { id: 'global', label: 'Monthly' },
+            ] as const
+          ).map((tab) => (
+            <button
+              key={tab.id}
+              type="button"
+              onClick={() => setScope(tab.id)}
+              className={`min-h-[30px] rounded-[9px] text-[10.5px] font-bold transition-colors cursor-pointer ${
+                scope === tab.id
+                  ? 'bg-[#2A1752] text-white border border-[#A855F7]/50'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              {tab.label}
+            </button>
+          ))}
         </div>
 
         {/* Top 3 Preview Rows */}
@@ -319,6 +359,7 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
     leaderboardInitialScope,
     currentUser,
     firebaseUser,
+    realUsers,
     leaderboardMonthKey,
     leaderboardPreviousMonthKey,
     leaderboardWeekKey,
@@ -329,13 +370,16 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
     loadPreviousMonthLeaderboard,
     userHistoricalStats,
     refreshScope,
+    openPublicUserProfile,
   } = useApp();
 
   const [scope, setScope] = useState<LeaderboardScope>(leaderboardInitialScope);
-  const [metric, setMetric] = useState<LeaderboardMetric>('overall');
+  const [role, setRole] = useState<LeaderboardRole>('hosts');
+  const [metric, setMetric] = useState<LeaderboardMetric>('gifts');
   const [monthView, setMonthView] = useState<LeaderboardMonthView>('current');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [loadingPrevMonth, setLoadingPrevMonth] = useState<boolean>(false);
+  const currentHourKey = getCurrentHourKey();
 
   const myRowRef = useRef<HTMLDivElement | null>(null);
   const listContainerRef = useRef<HTMLDivElement | null>(null);
@@ -373,9 +417,12 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
             : localLeaderboardOverrides,
         currentUser,
         activeUid: firebaseUser?.uid || currentUser.id,
+        allRealUsers: isCurrentMonth ? realUsers : [],
         monthKey: activeMonthKey,
         currentWeekKey: leaderboardWeekKey,
+        currentHourKey,
         scope: monthView === 'previous' ? 'global' : scope,
+        role,
         metric,
         isCurrentMonth,
       }),
@@ -387,9 +434,12 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
       localLeaderboardOverrides,
       currentUser,
       firebaseUser?.uid,
+      realUsers,
       activeMonthKey,
       leaderboardWeekKey,
+      currentHourKey,
       scope,
+      role,
       metric,
       isCurrentMonth,
     ]
@@ -414,11 +464,41 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
   const listRows = showPodium ? filteredEntries.slice(3) : filteredEntries;
 
   const resetInfo =
-    scope === 'weekly' && isCurrentMonth
+    scope === 'hourly' && isCurrentMonth
+      ? getCountdownUntilHourReset()
+      : scope === 'weekly' && isCurrentMonth
       ? getCountdownUntilWeekReset()
       : getCountdownUntilMonthReset();
 
   const myUid = firebaseUser?.uid || currentUser.id;
+
+  const handleOpenEntryProfile = (entry: RankedLeaderboardEntry) => {
+    const matched = realUsers.find((u) => u.id === entry.uid);
+    if (matched) {
+      openPublicUserProfile(matched);
+      return;
+    }
+    openPublicUserProfile({
+      id: entry.uid,
+      uniqueId: entry.uniqueId,
+      username: entry.username,
+      displayName: entry.displayName,
+      avatar: entry.avatar,
+      bio: 'Alpha Mate Member',
+      followersCount: 0,
+      followingCount: 0,
+      likesCount: 0,
+      level: entry.level,
+      xp: 0,
+      nextLevelXp: 100,
+      vipTier: entry.vipTier,
+      coins: 0,
+      diamonds: entry.receivedDiamonds || 0,
+      isVerified: false,
+      countryFlag: entry.countryFlag,
+      equippedBadgeIds: entry.equippedBadgeIds,
+    });
+  };
 
   const scrollToMyRow = () => {
     if (myRowRef.current) {
@@ -450,7 +530,9 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
                 <p className="text-[11px] text-zinc-400 tabular-nums truncate">
                   {totalUsers} Ranked Users ·{' '}
                   {isCurrentMonth
-                    ? scope === 'weekly'
+                    ? scope === 'hourly'
+                      ? `${formatHourLabel(currentHourKey)} · Resets in ${resetInfo.formatted}`
+                      : scope === 'weekly'
                       ? `${formatWeekLabel(leaderboardWeekKey)} · Resets in ${resetInfo.formatted}`
                       : `${formatMonthLabel(activeMonthKey)} · Monthly refresh in ${resetInfo.formatted}`
                     : `${formatMonthLabel(activeMonthKey)} · Past Month Archive`}
@@ -471,23 +553,51 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Primary Scope Toggle: Global (Monthly) vs Weekly + 1-Month Archive Toggle */}
-          <div className="mt-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex-1 min-w-[200px] grid grid-cols-2 rounded-2xl bg-[#090612] border border-white/10 p-1">
+          {/* Separate Role Tabs: Hosts (Received Gifts) vs Gifters (Sent Gifts) */}
+          <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-2xl bg-[#090612] border border-white/10 p-1">
+            <button
+              type="button"
+              onClick={() => setRole('hosts')}
+              className={`min-h-[38px] px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                role === 'hosts'
+                  ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Crown className="w-3.5 h-3.5" />
+              <span>Hosts Ranking</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setRole('gifters')}
+              className={`min-h-[38px] px-3 rounded-xl text-xs font-black flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                role === 'gifters'
+                  ? 'bg-gradient-to-r from-amber-500 to-pink-500 text-white shadow-md'
+                  : 'text-zinc-400 hover:text-white'
+              }`}
+            >
+              <Gift className="w-3.5 h-3.5" />
+              <span>Gifters Ranking</span>
+            </button>
+          </div>
+
+          {/* Timeframe Scope Toggle: Hourly | Weekly | Monthly + Past Month Archive */}
+          <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
+            <div className="flex-1 min-w-[210px] grid grid-cols-3 rounded-2xl bg-[#090612] border border-white/10 p-1 gap-1">
               <button
                 type="button"
                 onClick={() => {
                   setMonthView('current');
-                  setScope('global');
+                  setScope('hourly');
                 }}
-                className={`min-h-[40px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  isCurrentMonth && scope === 'global'
-                    ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md'
+                className={`min-h-[36px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                  isCurrentMonth && scope === 'hourly'
+                    ? 'bg-[#2A1752] border border-[#A855F7]/60 text-white shadow-sm'
                     : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                <Globe className="w-3.5 h-3.5" />
-                <span>Global (Monthly)</span>
+                <Clock className="w-3 h-3" />
+                <span>Hourly</span>
               </button>
               <button
                 type="button"
@@ -495,14 +605,29 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
                   setMonthView('current');
                   setScope('weekly');
                 }}
-                className={`min-h-[40px] px-3 rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                className={`min-h-[36px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
                   isCurrentMonth && scope === 'weekly'
-                    ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md'
+                    ? 'bg-[#2A1752] border border-[#A855F7]/60 text-white shadow-sm'
                     : 'text-zinc-400 hover:text-white'
                 }`}
               >
-                <Sparkles className="w-3.5 h-3.5" />
+                <Sparkles className="w-3 h-3" />
                 <span>Weekly</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMonthView('current');
+                  setScope('global');
+                }}
+                className={`min-h-[36px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                  isCurrentMonth && scope === 'global'
+                    ? 'bg-[#2A1752] border border-[#A855F7]/60 text-white shadow-sm'
+                    : 'text-zinc-400 hover:text-white'
+                }`}
+              >
+                <Globe className="w-3 h-3" />
+                <span>Monthly</span>
               </button>
             </div>
 
@@ -513,7 +638,7 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
                   monthView === 'current' ? 'previous' : 'current'
                 )
               }
-              className={`min-h-[44px] px-3 rounded-2xl border text-[11px] font-bold flex items-center gap-1.5 transition-colors cursor-pointer shrink-0 ${
+              className={`min-h-[40px] px-2.5 rounded-2xl border text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
                 monthView === 'previous'
                   ? 'bg-amber-400/15 border-amber-400/50 text-amber-300'
                   : 'bg-[#140E27] border-white/10 text-zinc-300 hover:text-white'
@@ -523,44 +648,46 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
               <Calendar className="w-3.5 h-3.5" />
               <span>
                 {monthView === 'previous'
-                  ? 'Viewing Last Month'
+                  ? 'Last Month'
                   : formatMonthLabel(leaderboardPreviousMonthKey)}
               </span>
             </button>
           </div>
 
-          {/* Metric Filter Row: Combined Score | Received Gifts | Time Spent */}
-          <div className="mt-2.5 grid grid-cols-3 gap-1.5">
-            {(
-              [
-                { id: 'overall', label: 'Combined', icon: Trophy },
-                { id: 'gifts', label: 'Gifts Received', icon: Gift },
-                { id: 'time', label: 'Time Spent', icon: Clock },
-              ] as const
-            ).map((tab) => {
-              const Icon = tab.icon;
-              const active = metric === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setMetric(tab.id)}
-                  className={`min-h-[40px] px-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                    active
-                      ? 'bg-[#251749] border-[#A855F7]/60 text-white'
-                      : 'bg-[#120C22] border-white/5 text-zinc-400 hover:text-zinc-200'
-                  }`}
-                >
-                  <Icon
-                    className={`w-3.5 h-3.5 shrink-0 ${
-                      active ? 'text-[#EC4899]' : 'text-zinc-500'
+          {/* Metric Filter Row (for Hosts Weekly/Monthly) */}
+          {role === 'hosts' && scope !== 'hourly' && (
+            <div className="mt-2 grid grid-cols-3 gap-1.5">
+              {(
+                [
+                  { id: 'gifts', label: 'Gifts Received', icon: Gift },
+                  { id: 'overall', label: 'Combined', icon: Trophy },
+                  { id: 'time', label: 'Time Spent', icon: Clock },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = metric === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setMetric(tab.id)}
+                    className={`min-h-[36px] px-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
+                      active
+                        ? 'bg-[#251749] border-[#A855F7]/60 text-white'
+                        : 'bg-[#120C22] border-white/5 text-zinc-400 hover:text-zinc-200'
                     }`}
-                  />
-                  <span className="truncate">{tab.label}</span>
-                </button>
-              );
-            })}
-          </div>
+                  >
+                    <Icon
+                      className={`w-3.5 h-3.5 shrink-0 ${
+                        active ? 'text-[#EC4899]' : 'text-zinc-500'
+                      }`}
+                    />
+                    <span className="truncate">{tab.label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
 
           {/* Search Input */}
           <div className="mt-2.5 relative">
@@ -656,10 +783,11 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
                       <div
                         key={entry.uid}
                         ref={isMe ? myRowRef : undefined}
-                        className={`min-h-[60px] px-3 py-2 rounded-2xl border flex items-center justify-between gap-2.5 transition-colors ${
+                        onClick={() => handleOpenEntryProfile(entry)}
+                        className={`min-h-[60px] px-3 py-2 rounded-2xl border flex items-center justify-between gap-2.5 transition-colors cursor-pointer ${
                           isMe
                             ? 'bg-gradient-to-r from-[#7928CA]/25 to-[#EC4899]/20 border-[#EC4899]/60'
-                            : 'bg-[#130D24] border-white/5 hover:border-[#A855F7]/25'
+                            : 'bg-[#130D24] border-white/5 hover:border-[#A855F7]/40'
                         }`}
                       >
                         <div className="flex items-center gap-2.5 min-w-0">

@@ -68,23 +68,63 @@ export function subscribeToPartyRoomMessages(
   }
   const { colRef, path } = getMessagesCollectionRef(roomId, sessionId);
   const messagesQuery = query(colRef, orderBy('createdAt', 'asc'), limit(150));
-  return onSnapshot(
-    messagesQuery,
-    (snapshot) => {
-      callback(snapshot.docs.map((item) => ({ id: item.id, ...(item.data() as Omit<PartyRoomMessage, 'id'>) })));
-    },
-    (error) => {
-      if (isFirestoreQuotaExceededError(error)) {
-        notifyFirestoreQuotaExceeded();
-        return;
+
+  let disposed = false;
+  let activeUnsub: (() => void) | null = null;
+  let retriedAfterTokenRefresh = false;
+
+  const attachListener = () => {
+    if (disposed) return;
+    activeUnsub = onSnapshot(
+      messagesQuery,
+      (snapshot) => {
+        if (disposed) return;
+        callback(snapshot.docs.map((item) => ({ id: item.id, ...(item.data() as Omit<PartyRoomMessage, 'id'>) })));
+      },
+      (error) => {
+        if (disposed) return;
+        if (isFirestoreQuotaExceededError(error)) {
+          notifyFirestoreQuotaExceeded();
+          return;
+        }
+        if ((error as any)?.code === 'permission-denied') {
+          const currentUser = auth.currentUser;
+          if (!currentUser) {
+            console.warn(`Party chat listener detached while unauthenticated (${path}).`);
+            return;
+          }
+          if (!retriedAfterTokenRefresh) {
+            retriedAfterTokenRefresh = true;
+            currentUser
+              .getIdToken(true)
+              .then(() => {
+                if (!disposed) {
+                  activeUnsub?.();
+                  attachListener();
+                }
+              })
+              .catch(() => {
+                if (!disposed) {
+                  handleSnapshotListenerError(error, OperationType.LIST, path);
+                }
+              });
+            return;
+          }
+          handleSnapshotListenerError(error, OperationType.LIST, path);
+          return;
+        }
+        onError?.(error);
       }
-      if ((error as any)?.code === 'permission-denied') {
-        handleSnapshotListenerError(error, OperationType.LIST, path);
-        return;
-      }
-      onError?.(error);
-    }
-  );
+    );
+  };
+
+  attachListener();
+
+  return () => {
+    disposed = true;
+    activeUnsub?.();
+    activeUnsub = null;
+  };
 }
 
 export async function sendPartyRoomMessage(

@@ -186,7 +186,7 @@ export const PARTY_PARTICIPANT_STALE_MS = 15_000;
 const PARTY_HEARTBEAT_INTERVAL_MS = 8000;
 const RECONNECT_GRACE_MS = 2500;
 const MAX_RECONNECT_ATTEMPTS = 8;
-const LIVE_HEARTBEAT_INTERVAL_MS = 15_000;
+const LIVE_HEARTBEAT_INTERVAL_MS = 8_000;
 
 class RealtimeSfuStreamingEngine {
   private localStream: MediaStream | null = null;
@@ -3231,6 +3231,10 @@ class RealtimeSfuStreamingEngine {
         });
       },
       (error) => {
+        if ((error as any)?.code === 'permission-denied' && !auth.currentUser) {
+          console.warn('[Party SFU] Participants listener detached after sign-out.');
+          return;
+        }
         console.error('[Party SFU] Participants listener error:', error);
         session.onError?.(error);
       }
@@ -3730,7 +3734,7 @@ class RealtimeSfuStreamingEngine {
 
   private async writePartyParticipantPresence(session: PartySfuRoomSession): Promise<void> {
     if (session.isClosed || isFirestoreQuotaExceeded()) return;
-    const uid = auth.currentUser?.uid || session.userId;
+    const uid = auth.currentUser?.uid;
     if (!uid) return;
     const profile = session.profile || {};
     const activeSfuSessionId =

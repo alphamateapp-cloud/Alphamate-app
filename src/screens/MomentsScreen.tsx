@@ -35,6 +35,8 @@ import {
   AlertTriangle,
   Camera,
   Video,
+  Smile,
+  Reply,
 } from 'lucide-react';
 import { auth } from '../services/firebase';
 import {
@@ -45,6 +47,9 @@ import {
 } from '../services/reelsService';
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
 import { GiftCacheBadge, GiftCacheBar, GiftIconImage } from '../components/live/GiftBoxMedia';
+import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
+import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
+import { formatGiftNumber } from '../utils/numberFormat';
 
 export const MomentsScreen: React.FC = () => {
   const {
@@ -101,6 +106,9 @@ export const MomentsScreen: React.FC = () => {
     Record<string, Array<{ id: string; user: string; text: string; time: string }>>
   >({});
   const [inputComment, setInputComment] = useState('');
+  const [replyingToComment, setReplyingToComment] = useState<{ user: string; text: string } | null>(null);
+  const [showCommentEmoji, setShowCommentEmoji] = useState(false);
+  const commentInputRef = useRef<HTMLInputElement>(null);
 
   // Gift Modal state
   const [giftTargetPost, setGiftTargetPost] = useState<VideoPost | null>(null);
@@ -448,12 +456,18 @@ export const MomentsScreen: React.FC = () => {
     }, 250);
   };
 
-  // Add Comment handler
+  // Add Comment handler (with auto-correct & @mention reply support)
   const handleAddComment = (e: React.FormEvent) => {
     e.preventDefault();
     if (!inputComment.trim() || !showCommentsVideoId) return;
 
-    const commentText = inputComment.trim();
+    const corrected = applyChatAutoCorrect(inputComment.trim());
+    const mentionHandle = replyingToComment ? `@${replyingToComment.user.replace(/\s+/g, '')}` : '';
+    const commentText =
+      mentionHandle && !corrected.toLowerCase().startsWith(mentionHandle.toLowerCase())
+        ? `${mentionHandle} ${corrected}`
+        : corrected;
+
     const targetVideo = videos.find((v) => v.id === showCommentsVideoId);
     const newComment = {
       id: `comm_${Date.now()}`,
@@ -498,6 +512,8 @@ export const MomentsScreen: React.FC = () => {
     }
 
     setInputComment('');
+    setReplyingToComment(null);
+    setShowCommentEmoji(false);
     showToast('Comment posted! 💬');
   };
 
@@ -1369,34 +1385,109 @@ export const MomentsScreen: React.FC = () => {
                     <div className="w-7 h-7 rounded-full bg-[#241744] flex items-center justify-center font-bold text-[#C084FC] shrink-0 border border-purple-500/30">
                       {comm.user[0]}
                     </div>
-                    <div className="flex-1">
-                      <div className="flex items-center gap-2">
-                        <span className="font-bold text-white">{comm.user}</span>
-                        <span className="text-[10px] text-zinc-500">{comm.time}</span>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span className="font-bold text-white truncate">{comm.user}</span>
+                          <span className="text-[10px] text-zinc-500 shrink-0">{comm.time}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const handle = `@${comm.user.replace(/\s+/g, '')}`;
+                            setReplyingToComment({ user: comm.user, text: comm.text });
+                            setInputComment((prev) =>
+                              prev.toLowerCase().startsWith(handle.toLowerCase()) ? prev : `${handle} ${prev}`.trimStart()
+                            );
+                            window.setTimeout(() => commentInputRef.current?.focus(), 40);
+                          }}
+                          className="inline-flex items-center gap-1 text-[10px] font-bold text-purple-300 hover:text-white px-2 py-0.5 rounded-full bg-white/5 hover:bg-purple-500/25 transition-colors cursor-pointer shrink-0"
+                        >
+                          <Reply className="w-2.5 h-2.5" />
+                          <span>Reply</span>
+                        </button>
                       </div>
-                      <p className="text-zinc-200 mt-0.5 leading-relaxed">{comm.text}</p>
+                      <p className="text-zinc-100 mt-0.5 leading-relaxed break-words">
+                        {splitTextWithMentions(comm.text).map((seg, i) =>
+                          seg.isMention ? (
+                            <span key={i} className="text-cyan-300 font-bold">
+                              {seg.text}
+                            </span>
+                          ) : (
+                            <React.Fragment key={i}>{seg.text}</React.Fragment>
+                          )
+                        )}
+                      </p>
                     </div>
                   </div>
                 ))
               )}
             </div>
 
-            {/* Comment Input */}
+            {replyingToComment && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 mb-2 rounded-xl bg-purple-950/80 border border-purple-400/30 text-[11px] text-purple-100">
+                <span className="truncate">
+                  Replying to <b className="text-cyan-300">@{replyingToComment.user.replace(/\s+/g, '')}</b>:{' '}
+                  <span className="text-zinc-300">{replyingToComment.text.slice(0, 42)}</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setReplyingToComment(null)}
+                  className="text-zinc-400 hover:text-white cursor-pointer shrink-0"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
+
+            {showCommentEmoji && (
+              <div className="mb-2">
+                <EmojiPickerPopover
+                  onSelect={(emoji) => {
+                    setInputComment((prev) => prev + emoji);
+                    commentInputRef.current?.focus();
+                  }}
+                  onClose={() => setShowCommentEmoji(false)}
+                />
+              </div>
+            )}
+
+            {/* Comment Input with Auto-Correct & Emoji Picker */}
             <form
               onSubmit={handleAddComment}
               className="pt-2 flex items-center gap-2 border-t border-white/10"
             >
+              <button
+                type="button"
+                onClick={() => setShowCommentEmoji((prev) => !prev)}
+                className={`w-10 h-10 rounded-full border flex items-center justify-center shrink-0 cursor-pointer transition-colors ${
+                  showCommentEmoji
+                    ? 'bg-purple-600/30 border-purple-400 text-amber-300'
+                    : 'bg-[#1C1236] border-white/15 text-zinc-300 hover:text-white'
+                }`}
+                title="Insert Emoji"
+              >
+                <Smile className="w-4 h-4" />
+              </button>
               <input
+                ref={commentInputRef}
                 type="text"
-                placeholder="Add a friendly comment..."
+                autoCorrect="on"
+                spellCheck={true}
+                autoCapitalize="sentences"
+                placeholder={
+                  replyingToComment
+                    ? `Reply to @${replyingToComment.user.replace(/\s+/g, '')}...`
+                    : 'Write a comment or @mention...'
+                }
                 value={inputComment}
                 onChange={(e) => setInputComment(e.target.value)}
-                className="flex-1 h-10 px-4 rounded-full bg-[#1C1236] border border-white/15 text-white placeholder-zinc-500 text-xs focus:outline-none focus:border-[#EC4899]"
+                className="flex-1 h-10 px-4 rounded-full bg-[#241645] border border-purple-400/35 text-white placeholder-zinc-400 text-sm font-medium caret-pink-400 focus:outline-none focus:border-[#EC4899]"
               />
               <button
                 type="submit"
                 disabled={!inputComment.trim()}
-                className="w-10 h-10 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white disabled:opacity-40 shadow-md cursor-pointer"
+                className="w-10 h-10 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white disabled:opacity-40 shadow-md cursor-pointer shrink-0"
               >
                 <Send className="w-4 h-4" />
               </button>
@@ -1419,7 +1510,7 @@ export const MomentsScreen: React.FC = () => {
                   Send Gift to @{giftTargetPost.user.username}
                 </h3>
                 <span className="text-xs text-amber-300 font-bold">
-                  💰 {coins.toLocaleString()} Coins Available
+                  💰 {formatGiftNumber(coins)} Coins Available
                 </span>
               </div>
               <button

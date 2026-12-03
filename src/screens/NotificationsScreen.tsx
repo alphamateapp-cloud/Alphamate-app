@@ -54,8 +54,14 @@ export const NotificationsScreen: React.FC = () => {
     openPartyRoom,
     refreshScope,
     openAdminNotificationDetails,
+    followingUserIds,
+    followerUserIds,
+    realUsers,
+    toggleFollowUser,
+    openPublicUserProfile,
   } = useApp();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const [followActionBusyId, setFollowActionBusyId] = useState<string | null>(null);
 
   const [activeFilter, setActiveFilter] = useState<FeedFilter>('all');
   const [showInlineCategories, setShowInlineCategories] = useState<boolean>(
@@ -562,6 +568,97 @@ export const NotificationsScreen: React.FC = () => {
                       <p className="text-xs text-zinc-200 mt-1 leading-snug line-clamp-2">
                         {n.message}
                       </p>
+
+                      {/* Clear Follow vs Follow Back indicator & quick action */}
+                      {(n.type === 'follow' || n.type === 'friend_request') && (() => {
+                        const senderUid = n.senderId || '';
+                        const isFollowBackNotif =
+                          n.title.toLowerCase().includes('followed you back') ||
+                          n.message.toLowerCase().includes('mutual');
+                        const alreadyFollowing = senderUid
+                          ? followingUserIds.includes(senderUid)
+                          : isFollowBackNotif;
+                        const followsMe = senderUid
+                          ? followerUserIds.includes(senderUid)
+                          : true;
+                        const matchedUser = senderUid
+                          ? realUsers.find((u) => u.id === senderUid)
+                          : undefined;
+
+                        return (
+                          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-white/10">
+                            <span
+                              className={`px-2 py-0.5 rounded-full text-[10px] font-black border ${
+                                isFollowBackNotif || (alreadyFollowing && followsMe)
+                                  ? 'bg-emerald-500/20 border-emerald-400/40 text-emerald-300'
+                                  : 'bg-[#7928CA]/25 border-[#A855F7]/40 text-purple-200'
+                              }`}
+                            >
+                              {isFollowBackNotif || (alreadyFollowing && followsMe)
+                                ? '🤝 Follow Back • Mutual Friends'
+                                : '⭐ Followed You'}
+                            </span>
+
+                            {senderUid && (
+                              <div className="flex items-center gap-1.5">
+                                {matchedUser && (
+                                  <button
+                                    type="button"
+                                    onClick={(e) => {
+                                      e.stopPropagation();
+                                      openPublicUserProfile(matchedUser);
+                                    }}
+                                    className="px-2.5 py-1 rounded-lg bg-white/10 hover:bg-white/15 text-[10px] font-bold text-zinc-200 cursor-pointer"
+                                  >
+                                    Profile
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  disabled={followActionBusyId === senderUid}
+                                  onClick={async (e) => {
+                                    e.stopPropagation();
+                                    setFollowActionBusyId(senderUid);
+                                    try {
+                                      await toggleFollowUser(
+                                        matchedUser || {
+                                          id: senderUid,
+                                          uniqueId: `AM_${senderUid.slice(0, 6).toUpperCase()}`,
+                                          username: (n.senderName || 'user')
+                                            .toLowerCase()
+                                            .replace(/\s+/g, '_'),
+                                          displayName: n.senderName || 'Alpha User',
+                                          avatar: n.senderAvatar || '',
+                                          bio: '',
+                                          followersCount: 0,
+                                          followingCount: 0,
+                                          likesCount: 0,
+                                          level: 1,
+                                          xp: 0,
+                                          nextLevelXp: 100,
+                                          vipTier: 0,
+                                          coins: 0,
+                                          diamonds: 0,
+                                          isVerified: false,
+                                        }
+                                      );
+                                    } finally {
+                                      setFollowActionBusyId(null);
+                                    }
+                                  }}
+                                  className={`px-2.5 py-1 rounded-lg text-[10px] font-black cursor-pointer disabled:opacity-50 ${
+                                    alreadyFollowing
+                                      ? 'bg-emerald-500/20 border border-emerald-400/35 text-emerald-300'
+                                      : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-sm'
+                                  }`}
+                                >
+                                  {alreadyFollowing ? 'Mutual ✓' : 'Follow Back'}
+                                </button>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })()}
 
                       {isAdmin && (
                         <div className="mt-2 pt-2 border-t border-white/10 space-y-1 text-[10.5px]">

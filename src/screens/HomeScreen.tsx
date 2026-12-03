@@ -500,11 +500,17 @@ export const HomeScreen: React.FC = () => {
                         </div>
                       </div>
 
-                      {/* Top Right: Live Viewer Count */}
-                      <div className="absolute top-2 right-2 flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-zinc-200 text-[10px] font-medium z-10">
-                        <Users className="w-3 h-3 text-[#A855F7]" />
-                        <span>{stream.viewerCount.toLocaleString()}</span>
-                      </div>
+                      {/* Top Right: Live Viewer Count or Host Left Closing Badge */}
+                      {stream.isHostPresent === false ? (
+                        <div className="absolute top-2 right-2 flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600/90 border border-rose-300/40 text-white text-[9.5px] font-extrabold z-10 animate-pulse">
+                          <span>Host Left • Closing</span>
+                        </div>
+                      ) : (
+                        <div className="absolute top-2 right-2 flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-zinc-200 text-[10px] font-medium z-10">
+                          <Users className="w-3 h-3 text-[#A855F7]" />
+                          <span>{Math.max(0, Number(stream.viewerCount) || 0).toLocaleString()}</span>
+                        </div>
+                      )}
 
                       {/* Gifting Coin Counter Badge */}
                       <div className="absolute top-8 left-2 z-10">
@@ -589,11 +595,11 @@ export const HomeScreen: React.FC = () => {
           {rankedStreams.length === 0 ? (
             <div className="py-12 px-4 rounded-3xl bg-gradient-to-b from-[#170E2E]/80 to-[#0F0820]/90 border border-[#A855F7]/20 text-center flex flex-col items-center justify-center my-2">
               <div className="w-16 h-16 rounded-2xl bg-gradient-to-tr from-[#7928CA]/30 to-[#EC4899]/30 border border-[#A855F7]/30 flex items-center justify-center text-[#EC4899] mb-3 shadow-lg">
-                <Radio className="w-8 h-8 animate-pulse text-[#EC4899]" />
+                <Radio className="w-8 h-8 text-[#EC4899]" />
               </div>
-              <h3 className="text-sm font-bold text-white mb-1">No Live Streams Right Now</h3>
+              <h3 className="text-sm font-bold text-white mb-1">No Live On</h3>
               <p className="text-xs text-zinc-400 max-w-xs mb-4">
-                Be the first broadcaster to go live today and collect gifts from the Alpha Mate community!
+                No live broadcasts right now. Be the first broadcaster to go live and connect in real time!
               </p>
               <button
                 onClick={handleOpenGoLiveModal}
@@ -632,14 +638,20 @@ export const HomeScreen: React.FC = () => {
 
                     {/* Top Badges: Category & Live Viewer Count */}
                     <div className="absolute top-2 left-2 right-2 flex items-center justify-between">
-                      <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-white text-[10px] font-bold">
-                        <span className="w-1.5 h-1.5 rounded-full bg-[#EC4899] animate-ping" />
-                        <span>LIVE</span>
-                      </div>
+                      {stream.isHostPresent === false ? (
+                        <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600/90 border border-rose-300/40 text-white text-[9.5px] font-extrabold animate-pulse">
+                          <span>Host Left</span>
+                        </div>
+                      ) : (
+                        <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-white text-[10px] font-bold">
+                          <span className="w-1.5 h-1.5 rounded-full bg-[#EC4899] animate-ping" />
+                          <span>LIVE</span>
+                        </div>
+                      )}
 
                       <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/60 backdrop-blur-md border border-white/10 text-zinc-200 text-[10px] font-medium">
                         <Users className="w-3 h-3 text-[#A855F7]" />
-                        <span>{stream.viewerCount.toLocaleString()}</span>
+                        <span>{Math.max(0, Number(stream.viewerCount) || 0).toLocaleString()}</span>
                       </div>
                     </div>
 

@@ -96,6 +96,7 @@ export async function sendLiveHeart(type: LiveRoomType, id: string, sessionId?: 
       }
       if (err?.code === 'not-found') return;
       if (err?.code === 'permission-denied') {
+        if (!auth.currentUser) return;
         handleFirestoreError(err, OperationType.WRITE, statsPath);
       }
     }),
@@ -109,6 +110,7 @@ export async function sendLiveHeart(type: LiveRoomType, id: string, sessionId?: 
       }
       if (err?.code === 'not-found') return;
       if (err?.code === 'permission-denied') {
+        if (!auth.currentUser) return;
         handleFirestoreError(err, OperationType.CREATE, eventsPath);
       }
     }),

@@ -831,3 +831,155 @@ export function subscribeToChatPresence(userId: string, callback: (online: boole
     }
   );
 }
+
+const CHAT_CLEARED_AT_KEY = 'alphamate_chat_cleared_at_v1';
+const CHAT_BAN_MAP_KEY = 'alphamate_chat_ban_map_v1';
+const BAN_DURATION_24H_MS = 24 * 60 * 60 * 1000;
+
+function readJsonStorage<T>(key: string, fallback: T): T {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return fallback;
+    return JSON.parse(raw) as T;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeJsonStorage(key: string, value: unknown): void {
+  try {
+    window.localStorage.setItem(key, JSON.stringify(value));
+  } catch {
+    // ignore storage quota failures
+  }
+}
+
+export function getLocalChatClearedAt(chatId: string, userId: string): number {
+  const map = readJsonStorage<Record<string, number>>(CHAT_CLEARED_AT_KEY, {});
+  return Number(map[`${userId}_${chatId}`] || 0);
+}
+
+export async function clearChatForMe(chatId: string, userId?: string): Promise<number> {
+  const me = auth.currentUser?.uid || userId;
+  const clearedAtMs = Date.now();
+  if (me) {
+    const map = readJsonStorage<Record<string, number>>(CHAT_CLEARED_AT_KEY, {});
+    map[`${me}_${chatId}`] = clearedAtMs;
+    writeJsonStorage(CHAT_CLEARED_AT_KEY, map);
+  }
+  if (auth.currentUser?.uid && chatId && !chatId.startsWith('local_')) {
+    await updateDoc(doc(db, 'chats', chatId), {
+      [`clearedAtBy.${auth.currentUser.uid}`]: clearedAtMs,
+    }).catch(() => {});
+  }
+  return clearedAtMs;
+}
+
+const INAPPROPRIATE_VIDEO_PATTERN =
+  /\b(nsfw|porn|xxx|nude|nudity|naked|sex|explicit|adult[\s_-]*only|gore|behead|violence|abuse|hentai|erotic)\b/i;
+
+export function detectInappropriateVideoContent(fileName: string, caption = ''): boolean {
+  const combined = `${fileName || ''} ${caption || ''}`.toLowerCase();
+  return INAPPROPRIATE_VIDEO_PATTERN.test(combined);
+}
+
+export interface MessagingBanRecord {
+  userId: string;
+  bannedUntilMs: number;
+  reason: string;
+  createdAtMs: number;
+}
+
+export function getMessagingBanRecord(userId: string): MessagingBanRecord | null {
+  if (!userId) return null;
+  const map = readJsonStorage<Record<string, MessagingBanRecord>>(CHAT_BAN_MAP_KEY, {});
+  const rec = map[userId];
+  if (!rec || !rec.bannedUntilMs) return null;
+  if (rec.bannedUntilMs <= Date.now()) {
+    delete map[userId];
+    writeJsonStorage(CHAT_BAN_MAP_KEY, map);
+    return null;
+  }
+  return rec;
+}
+
+export async function applyAutomatic24HourBan(userId: string, reason: string): Promise<MessagingBanRecord> {
+  const now = Date.now();
+  const record: MessagingBanRecord = {
+    userId,
+    bannedUntilMs: now + BAN_DURATION_24H_MS,
+    reason,
+    createdAtMs: now,
+  };
+  const map = readJsonStorage<Record<string, MessagingBanRecord>>(CHAT_BAN_MAP_KEY, {});
+  map[userId] = record;
+  writeJsonStorage(CHAT_BAN_MAP_KEY, map);
+
+  // Persist moderation record to Firestore when signed in
+  if (auth.currentUser?.uid) {
+    const reportId = `mod_${now}_${Math.random().toString(36).slice(2, 7)}`;
+    await setDoc(doc(db, 'videoModerationReports', reportId), {
+      id: reportId,
+      reporterId: auth.currentUser.uid,
+      offenderUserId: userId,
+      reason: reason.slice(0, 300),
+      banHours: 24,
+      banExpiresAtMs: record.bannedUntilMs,
+      autoEnforced: true,
+      createdAt: serverTimestamp(),
+      createdAtMs: now,
+    }).catch(() => {});
+  }
+  return record;
+}
+
+export async function reportInappropriateChatVideo(params: {
+  chatId?: string | null;
+  messageId?: string | null;
+  offenderUserId: string;
+  offenderName: string;
+  videoUrl?: string;
+  reason: string;
+}): Promise<MessagingBanRecord> {
+  const now = Date.now();
+  const banExpiresAtMs = now + BAN_DURATION_24H_MS;
+  const record: MessagingBanRecord = {
+    userId: params.offenderUserId,
+    bannedUntilMs: banExpiresAtMs,
+    reason: params.reason,
+    createdAtMs: now,
+  };
+
+  // Enforce local 24h ban record immediately
+  const map = readJsonStorage<Record<string, MessagingBanRecord>>(CHAT_BAN_MAP_KEY, {});
+  map[params.offenderUserId] = record;
+  writeJsonStorage(CHAT_BAN_MAP_KEY, map);
+
+  if (auth.currentUser?.uid) {
+    const reportId = `vidmod_${now}_${Math.random().toString(36).slice(2, 7)}`;
+    await setDoc(doc(db, 'videoModerationReports', reportId), {
+      id: reportId,
+      reporterId: auth.currentUser.uid,
+      chatId: params.chatId || '',
+      messageId: params.messageId || '',
+      offenderUserId: params.offenderUserId,
+      offenderName: params.offenderName.slice(0, 120),
+      videoUrl: (params.videoUrl || '').slice(0, 1200),
+      reason: params.reason.slice(0, 300),
+      banHours: 24,
+      banExpiresAtMs,
+      autoEnforced: true,
+      createdAt: serverTimestamp(),
+      createdAtMs: now,
+    }).catch(() => {});
+
+    // Immediately remove / hide the offending video from chat
+    if (params.chatId && params.messageId) {
+      const isOwnMessage = params.offenderUserId === auth.currentUser.uid;
+      await deleteChatMessage(params.chatId, params.messageId, isOwnMessage).catch(() => {});
+    }
+  }
+
+  return record;
+}
+

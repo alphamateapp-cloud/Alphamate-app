@@ -98,11 +98,11 @@ export const LevelSystemScreen: React.FC = () => {
   };
 
   const leaderboardUsers = [
-    { rank: 1, name: 'Luna Star 🌙', level: 98, vipTier: 12, coins: '1,906,000,000', tier: 'Master' },
-    { rank: 2, name: 'DJ Kairo 🔥', level: 82, vipTier: 10, coins: '1,297,000,000', tier: 'Diamond' },
-    { rank: 3, name: 'QueenBee 👑', level: 65, vipTier: 8, coins: '861,000,000', tier: 'Platinum' },
+    { rank: 1, name: 'Luna Star 🌙', level: 98, vipTier: 12, coins: formatCoinsCompact(1906000000), tier: 'Master' },
+    { rank: 2, name: 'DJ Kairo 🔥', level: 82, vipTier: 10, coins: formatCoinsCompact(1297000000), tier: 'Diamond' },
+    { rank: 3, name: 'QueenBee 👑', level: 65, vipTier: 8, coins: formatCoinsCompact(861000000), tier: 'Platinum' },
     { rank: 4, name: `${currentUser.displayName} (You)`, level: levelStats.level, vipTier: currentUser.vipTier, coins: formatCoinsCompact(levelStats.effectiveCoinsSpent), tier: currentLvlConfig.tier },
-    { rank: 5, name: 'Electro Dance 💃', level: 24, vipTier: 3, coins: '6,000,000', tier: 'Silver' },
+    { rank: 5, name: 'Electro Dance 💃', level: 24, vipTier: 3, coins: formatCoinsCompact(6000000), tier: 'Silver' },
   ];
 
   return (

@@ -273,6 +273,9 @@ export interface LiveStream {
   isPK: boolean;
   durationMinutes: number;
   isActive?: boolean;
+  isHostPresent?: boolean;
+  hostLeftAtMs?: number | null;
+  autoCloseAtMs?: number | null;
   sfuSessionId?: string;
   publishedTracks?: SfuPublishedTrack[];
   isVideoOn?: boolean;
@@ -281,6 +284,7 @@ export interface LiveStream {
   lastHeartbeatMs?: number;
   lastSeenAtMs?: number;
   lastSeenAt?: any;
+  _serverHeartbeatMs?: number | null;
   createdAt?: string;
   updatedAt?: string;
   videoUrl?: string;
@@ -308,7 +312,7 @@ export interface PartySeat {
   receivedCoins?: number;
 }
 
-export type PartyMusicSource = 'audius' | 'deezer' | 'itunes' | 'jamendo';
+export type PartyMusicSource = 'audius' | 'deezer' | 'itunes' | 'jamendo' | 'local';
 
 export interface PartyMusicTrack {
   id: string;
@@ -360,7 +364,13 @@ export interface PartyRoom {
   level?: 1 | 2 | 3 | 4;
   isActive?: boolean;
   isHostPresent?: boolean;
+  hostLeftAtMs?: number | null;
+  autoCloseAtMs?: number | null;
+  lastHeartbeat?: any;
+  lastHeartbeatMs?: number;
+  lastSeenAt?: any;
   lastSeenAtMs?: number;
+  _serverHeartbeatMs?: number | null;
   createdAt?: string;
   updatedAt?: string;
   totalGiftCoins?: number;
@@ -921,7 +931,8 @@ export interface AgencyApplication {
   reviewedBy?: string;
 }
 
-export type LeaderboardScope = 'global' | 'weekly';
+export type LeaderboardScope = 'hourly' | 'weekly' | 'global';
+export type LeaderboardRole = 'hosts' | 'gifters';
 export type LeaderboardMetric = 'overall' | 'gifts' | 'time';
 export type LeaderboardMonthView = 'current' | 'previous';
 
@@ -936,6 +947,7 @@ export interface LeaderboardEntry {
   vipTier: number;
   monthKey: string; // e.g. "2026-11"
   weekKey: string; // e.g. "2026-W46"
+  hourKey?: string; // e.g. "2026-11-28-H14"
   receivedGiftCoins: number;
   receivedDiamonds: number;
   giftsCount: number;
@@ -946,6 +958,15 @@ export interface LeaderboardEntry {
   weeklyGiftsCount: number;
   weeklyTimeSpentMinutes: number;
   weeklyScore: number;
+  hourlyGiftCoins?: number;
+  hourlyDiamonds?: number;
+  hourlyGiftsCount?: number;
+  sentGiftCoins?: number;
+  sentGiftsCount?: number;
+  weeklySentGiftCoins?: number;
+  weeklySentGiftsCount?: number;
+  hourlySentGiftCoins?: number;
+  hourlySentGiftsCount?: number;
   isLive?: boolean;
   isRealUser?: boolean;
   equippedBadgeIds?: UserBadgeId[];

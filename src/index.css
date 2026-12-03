@@ -110,6 +110,27 @@ html.light .glass-panel-elevated {
   box-shadow: 0 0 25px rgba(236, 72, 153, 0.4);
 }
 
+/* Custom gallery app background translucency for top-level screen containers */
+.alphamate-custom-bg-active > div > div:where(
+  [class*="bg-[#09070F]"],
+  [class*="bg-[#090612]"],
+  [class*="bg-[#0B0617]"],
+  [class*="bg-[#0E081D]"],
+  [class*="bg-[#0F0A20]"]
+) {
+  background-color: rgba(9, 7, 15, 0.34) !important;
+}
+
+html.light .alphamate-custom-bg-active > div > div:where(
+  [class*="bg-[#09070F]"],
+  [class*="bg-[#090612]"],
+  [class*="bg-[#0B0617]"],
+  [class*="bg-[#0E081D]"],
+  [class*="bg-[#0F0A20]"]
+) {
+  background-color: rgba(245, 243, 250, 0.42) !important;
+}
+
 /* =========================================================================
    GLOBAL LIGHT THEME SURFACE & CONTRAST SYSTEM (html.light)
    Ensures all screens seamlessly adapt between Dark and Light modes while

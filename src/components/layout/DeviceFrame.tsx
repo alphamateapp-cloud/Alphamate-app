@@ -1,5 +1,6 @@
 import React from 'react';
 import { useApp } from '../../context/AppContext';
+import { useTheme } from '../../context/ThemeContext';
 import { ThemeToggle } from '../common/ThemeToggle';
 import { Smartphone, Monitor, ShieldAlert, Wifi, Battery, Signal } from 'lucide-react';
 
@@ -9,6 +10,29 @@ interface DeviceFrameProps {
 
 export const DeviceFrame: React.FC<DeviceFrameProps> = ({ children }) => {
   const { deviceMode, setDeviceMode, currentScreen } = useApp();
+  const { customAppBackground, customAppBackgroundDim } = useTheme();
+  const showCustomBg =
+    Boolean(customAppBackground) &&
+    currentScreen !== 'splash' &&
+    currentScreen !== 'party_room' &&
+    currentScreen !== 'live_stream';
+
+  const customBgLayer = showCustomBg && customAppBackground ? (
+    <div
+      className="pointer-events-none absolute inset-0 z-0 overflow-hidden"
+      aria-hidden="true"
+    >
+      <img
+        src={customAppBackground}
+        alt=""
+        className="w-full h-full object-cover object-center"
+      />
+      <div
+        className="absolute inset-0 bg-[#09070F]"
+        style={{ opacity: customAppBackgroundDim }}
+      />
+    </div>
+  ) : null;
 
   // Public legal & account deletion pages (/privacy, /terms, /delete-account) render cleanly as full responsive web/mobile pages
   if (currentScreen === 'privacy_policy' || currentScreen === 'terms_conditions' || currentScreen === 'delete_account') {
@@ -62,8 +86,13 @@ export const DeviceFrame: React.FC<DeviceFrameProps> = ({ children }) => {
           </div>
         </div>
 
-        <div className="flex-1 w-full max-w-[420px] mx-auto overflow-hidden flex flex-col h-full min-h-0 relative">
-          {children}
+        <div
+          className={`flex-1 w-full max-w-[420px] mx-auto overflow-hidden flex flex-col h-full min-h-0 relative ${
+            showCustomBg ? 'alphamate-custom-bg-active' : ''
+          }`}
+        >
+          {customBgLayer}
+          <div className="relative z-10 flex-1 flex flex-col min-h-0 overflow-hidden">{children}</div>
         </div>
       </div>
     );
@@ -133,8 +162,15 @@ export const DeviceFrame: React.FC<DeviceFrameProps> = ({ children }) => {
         </div>
 
         {/* Screen Content — strictly below device status bar and above navigation bar on every device */}
-        <div className="flex-1 w-full overflow-hidden relative flex flex-col min-h-0">
-          {children}
+        <div
+          className={`flex-1 w-full overflow-hidden relative flex flex-col min-h-0 ${
+            showCustomBg ? 'alphamate-custom-bg-active' : ''
+          }`}
+        >
+          {customBgLayer}
+          <div className="relative z-10 flex-1 flex flex-col min-h-0 overflow-hidden">
+            {children}
+          </div>
         </div>
 
         {/* Bottom Touch Bar / Home Indicator (Only visible on desktop mockup) */}

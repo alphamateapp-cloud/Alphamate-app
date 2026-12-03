@@ -159,9 +159,10 @@ function createFirestoreInstance() {
   }
 }
 
-export const db = createFirestoreInstance();
 // Use durable IndexedDB persistence in Capacitor Android so the Firebase JS SDK
 // keeps the same session after native Google Sign-In returns an ID token.
+// Initialize Auth BEFORE Firestore so `auth-internal` is registered on `app`
+// before `initializeFirestore` binds its auth credentials provider.
 function createFirebaseAuth() {
   if (Capacitor.isNativePlatform()) {
     try {
@@ -175,6 +176,7 @@ function createFirebaseAuth() {
   return getAuth(app);
 }
 export const auth = createFirebaseAuth();
+export const db = createFirestoreInstance();
 export const functions = getFunctions(app, 'us-central1');
 
 export const googleProvider = new GoogleAuthProvider();
@@ -377,6 +379,11 @@ export function handleBackgroundWriteError(
   if (isTransientFirestoreNetworkError(error)) {
     const msg = error instanceof Error ? error.message : String(error);
     console.warn(`Transient Firestore background write delay (${path || 'unknown'}): ${msg}`);
+    return;
+  }
+  // Expected teardown when auth.currentUser becomes null during logout or account switching
+  if (!auth.currentUser && isPermissionDeniedError(error)) {
+    console.warn(`Firestore background write skipped after sign-out (${path || 'unknown'}).`);
     return;
   }
   handleFirestoreError(error, operationType, path);
@@ -1321,7 +1328,7 @@ export async function purgeStaleHostCardsInFirestore(
  * Strips unbounded sub-objects, large base64 photos, and cover images to stay well below 1MB.
  */
 export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?: boolean }) {
-  if (!room?.id || isLegacyErrorCardId(room.id) || isFirestoreQuotaExceeded()) return;
+  if (!room?.id || isLegacyErrorCardId(room.id) || isFirestoreQuotaExceeded() || !auth.currentUser?.uid) return;
   const path = `partyRooms/${room.id}`;
   try {
     const parsedViewers =
@@ -1384,6 +1391,11 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
             }
           : null,
       })),
+      hostLeftAtMs: null,
+      autoCloseAtMs: null,
+      lastHeartbeat: serverTimestamp(),
+      lastHeartbeatMs: Date.now(),
+      lastSeenAt: serverTimestamp(),
       lastSeenAtMs: Date.now(),
       updatedAt: new Date().toISOString(),
     };
@@ -1435,7 +1447,7 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
  * Update specific Party Room fields (moderation, seat mute/lock, metadata)
  */
 export async function updatePartyRoomFields(roomId: string, fields: Record<string, any>) {
-  if (!roomId || isFirestoreQuotaExceeded()) return;
+  if (!roomId || isFirestoreQuotaExceeded() || !auth.currentUser?.uid) return;
   const path = `partyRooms/${roomId}`;
   try {
     await updateDoc(doc(db, 'partyRooms', roomId), stripUndefinedFields({
@@ -1446,6 +1458,35 @@ export async function updatePartyRoomFields(roomId: string, fields: Record<strin
   } catch (error: any) {
     if (error?.code === 'not-found') return;
     handleBackgroundWriteError(error, OperationType.WRITE, path);
+  }
+}
+
+/**
+ * Host heartbeat for Party Rooms so crashed/disconnected hosts never leave stuck ghost cards
+ */
+export async function updatePartyRoomHeartbeat(roomId: string, activeViewers?: number) {
+  if (!roomId || isFirestoreQuotaExceeded() || !auth.currentUser?.uid) return;
+  try {
+    const nowMs = Date.now();
+    await updateDoc(doc(db, 'partyRooms', roomId), {
+      isHostPresent: true,
+      hostLeftAtMs: null,
+      autoCloseAtMs: null,
+      lastHeartbeat: serverTimestamp(),
+      lastHeartbeatMs: nowMs,
+      lastSeenAt: serverTimestamp(),
+      lastSeenAtMs: nowMs,
+      ...(typeof activeViewers === 'number' && Number.isFinite(activeViewers)
+        ? { activeViewers: Math.max(1, Math.floor(activeViewers)) }
+        : {}),
+      updatedAt: new Date(nowMs).toISOString(),
+    });
+  } catch (error: any) {
+    if (error?.code === 'not-found') return;
+    if (isFirestoreQuotaExceededError(error)) {
+      notifyFirestoreQuotaExceeded();
+      return;
+    }
   }
 }
 
@@ -1470,7 +1511,7 @@ async function deleteCollectionDocsInBatches(colRef: ReturnType<typeof collectio
  * Permanently delete Party Room and its session/legacy subcollections from Firestore when host closes room
  */
 export async function deletePartyRoomFromFirestore(roomId: string, sessionId?: string) {
-  if (!roomId) return;
+  if (!roomId || !auth.currentUser?.uid) return;
   try {
     let resolvedSessionId = typeof sessionId === 'string' && FIRESTORE_VALID_ID_RE.test(sessionId) ? sessionId : '';
     if (!resolvedSessionId && !isFirestoreQuotaExceeded()) {
@@ -1508,8 +1549,68 @@ export async function deletePartyRoomFromFirestore(roomId: string, sessionId?: s
   }
 }
 
+export const HOST_LEFT_AUTO_CLOSE_MS = 5_000;
+export const PARTY_ROOM_STALE_MS = 28_000;
+
+export function getCardServerHeartbeatMs(raw: any): number | null {
+  if (!raw) return null;
+  if (typeof raw._serverHeartbeatMs === 'number' && Number.isFinite(raw._serverHeartbeatMs)) {
+    return raw._serverHeartbeatMs;
+  }
+  if (typeof raw.lastHeartbeat?.toMillis === 'function') {
+    return raw.lastHeartbeat.toMillis();
+  }
+  if (typeof raw.lastSeenAt?.toMillis === 'function') {
+    return raw.lastSeenAt.toMillis();
+  }
+  return null;
+}
+
+export function isDiscoveryCardExpired(raw: any, staleMs: number, now: number = Date.now()): boolean {
+  if (!raw || raw.isActive === false || raw.roomStatus === 'ended') return true;
+
+  const autoCloseAtMs =
+    typeof raw.autoCloseAtMs === 'number' && Number.isFinite(raw.autoCloseAtMs) && raw.autoCloseAtMs > 0
+      ? raw.autoCloseAtMs
+      : null;
+  if (autoCloseAtMs !== null && now >= autoCloseAtMs) {
+    return true;
+  }
+
+  const hostLeftAtMs =
+    typeof raw.hostLeftAtMs === 'number' && Number.isFinite(raw.hostLeftAtMs) && raw.hostLeftAtMs > 0
+      ? raw.hostLeftAtMs
+      : null;
+  if (raw.isHostPresent === false) {
+    if (hostLeftAtMs !== null) {
+      if (now - hostLeftAtMs >= HOST_LEFT_AUTO_CLOSE_MS) return true;
+    } else if (autoCloseAtMs === null) {
+      // Legacy stuck card where host left without an auto-close timer
+      return true;
+    }
+  }
+
+  const serverHeartbeatMs = getCardServerHeartbeatMs(raw);
+  if (serverHeartbeatMs !== null) {
+    if (now - serverHeartbeatMs > staleMs) {
+      return true;
+    }
+    return false;
+  }
+
+  // Fallback for legacy documents created before serverTimestamp heartbeats existed
+  const clientTs = Number(raw.lastHeartbeatMs || raw.lastSeenAtMs || 0);
+  if (!clientTs || !Number.isFinite(clientTs)) {
+    return true;
+  }
+  if (now - clientTs > staleMs + 15_000) {
+    return true;
+  }
+  return false;
+}
+
 /**
- * Real-time Listener for Party Rooms (strictly 1 valid active card per host, error cards excluded)
+ * Real-time Listener for Party Rooms (strictly 1 valid active card per host, ghost/expired cards excluded)
  */
 export function subscribeToPartyRooms(onUpdate: (rooms: any[]) => void) {
   const path = 'partyRooms';
@@ -1520,6 +1621,7 @@ export function subscribeToPartyRooms(onUpdate: (rooms: any[]) => void) {
   return onSnapshot(
     activeRoomsQuery,
     (snapshot) => {
+      const now = Date.now();
       const byHostId = new Map<string, any>();
       const myUid = auth.currentUser?.uid || '';
 
@@ -1528,13 +1630,14 @@ export function subscribeToPartyRooms(onUpdate: (rooms: any[]) => void) {
         const id = docSnap.id;
         const hostId = String(raw?.host?.id || '').trim();
 
-        // Filter out legacy stuck/error cards or malformed documents
+        // Filter out legacy stuck/error cards, ended rooms, host-left expired rooms, or stale heartbeat rooms
         if (
           !id ||
           isLegacyErrorCardId(id) ||
           !hostId ||
           raw?.isActive !== true ||
-          raw?.roomStatus === 'ended'
+          raw?.roomStatus === 'ended' ||
+          isDiscoveryCardExpired(raw, PARTY_ROOM_STALE_MS, now)
         ) {
           if (myUid && hostId === myUid && !isFirestoreQuotaExceeded()) {
             deleteDoc(doc(db, 'partyRooms', id)).catch(() => {});
@@ -1542,6 +1645,7 @@ export function subscribeToPartyRooms(onUpdate: (rooms: any[]) => void) {
           return;
         }
 
+        const serverHeartbeatMs = getCardServerHeartbeatMs(raw);
         const normalized = {
           ...raw,
           id,
@@ -1551,6 +1655,15 @@ export function subscribeToPartyRooms(onUpdate: (rooms: any[]) => void) {
               ? Math.max(0, Math.floor(raw.activeViewers))
               : 0,
           isHostPresent: raw.isHostPresent !== false,
+          hostLeftAtMs:
+            typeof raw.hostLeftAtMs === 'number' && Number.isFinite(raw.hostLeftAtMs)
+              ? raw.hostLeftAtMs
+              : null,
+          autoCloseAtMs:
+            typeof raw.autoCloseAtMs === 'number' && Number.isFinite(raw.autoCloseAtMs)
+              ? raw.autoCloseAtMs
+              : null,
+          _serverHeartbeatMs: serverHeartbeatMs,
         };
 
         const existing = byHostId.get(hostId);
@@ -1595,8 +1708,11 @@ export async function updatePartyRoomSeat(
   currentUserId?: string,
   initialMuted: boolean = false
 ): Promise<{ success: boolean; seats?: any[]; reason?: string }> {
+  if (!roomId || !auth.currentUser?.uid) {
+    return { success: false, reason: 'AUTH_REQUIRED' };
+  }
   const roomRef = doc(db, 'partyRooms', roomId);
-  const effectiveUserId = user?.id || currentUserId || auth.currentUser?.uid || 'guest_user';
+  const effectiveUserId = user?.id || currentUserId || auth.currentUser.uid;
   try {
     return await runTransaction(db, async (transaction) => {
       const snapshot = await transaction.get(roomRef);
@@ -1749,7 +1865,7 @@ export async function togglePartySeatLockInFirestore(
 // REAL-TIME LIVE STREAMS (SOLO & PK BROADCASTS)
 // =========================================================================
 
-export const LIVE_STREAM_STALE_MS = 180_000;
+export const LIVE_STREAM_STALE_MS = 28_000;
 
 /**
  * Sync active Live Stream to Firestore ONLY with verified SFU session metadata
@@ -1793,6 +1909,9 @@ export async function syncLiveStreamToFirestore(stream: any) {
         vipTier: Number(stream.host?.vipTier ?? 0),
         isVerified: !!stream.host?.isVerified,
       },
+      isHostPresent: stream.isHostPresent !== false,
+      hostLeftAtMs: null,
+      autoCloseAtMs: null,
       lastHeartbeat: serverTimestamp(),
       lastHeartbeatMs: stream.lastHeartbeatMs || nowMs,
       lastSeenAt: serverTimestamp(),
@@ -1926,7 +2045,8 @@ export function subscribeToLiveStreams(onUpdate: (streams: any[]) => void) {
           !hostId ||
           s.isActive !== true ||
           !s.sfuSessionId ||
-          typeof s.sfuSessionId !== 'string'
+          typeof s.sfuSessionId !== 'string' ||
+          isDiscoveryCardExpired(s, LIVE_STREAM_STALE_MS, now)
         ) {
           if (myUid && hostId === myUid && !isFirestoreQuotaExceeded()) {
             deleteDoc(doc(db, 'liveStreams', s.id)).catch(() => {});
@@ -1934,23 +2054,24 @@ export function subscribeToLiveStreams(onUpdate: (streams: any[]) => void) {
           return;
         }
 
-        // Only compare server-assigned timestamp to avoid multi-device phone clock skew
-        const serverHeartbeatMs =
-          typeof s.lastHeartbeat?.toMillis === 'function'
-            ? s.lastHeartbeat.toMillis()
-            : typeof s.lastSeenAt?.toMillis === 'function'
-              ? s.lastSeenAt.toMillis()
-              : null;
-        if (typeof serverHeartbeatMs === 'number' && now - serverHeartbeatMs > LIVE_STREAM_STALE_MS) {
-          if (myUid && hostId === myUid && !isFirestoreQuotaExceeded()) {
-            deleteDoc(doc(db, 'liveStreams', s.id)).catch(() => {});
-          }
-          return;
-        }
+        const serverHeartbeatMs = getCardServerHeartbeatMs(s);
+        const normalizedStream = {
+          ...s,
+          isHostPresent: s.isHostPresent !== false,
+          hostLeftAtMs:
+            typeof s.hostLeftAtMs === 'number' && Number.isFinite(s.hostLeftAtMs)
+              ? s.hostLeftAtMs
+              : null,
+          autoCloseAtMs:
+            typeof s.autoCloseAtMs === 'number' && Number.isFinite(s.autoCloseAtMs)
+              ? s.autoCloseAtMs
+              : null,
+          _serverHeartbeatMs: serverHeartbeatMs,
+        };
 
         const existing = byHostId.get(hostId);
         if (!existing) {
-          byHostId.set(hostId, s);
+          byHostId.set(hostId, normalizedStream);
           return;
         }
 
@@ -1964,7 +2085,7 @@ export function subscribeToLiveStreams(onUpdate: (streams: any[]) => void) {
           if (myUid && hostId === myUid && existing.id !== s.id && !isFirestoreQuotaExceeded()) {
             deleteDoc(doc(db, 'liveStreams', existing.id)).catch(() => {});
           }
-          byHostId.set(hostId, s);
+          byHostId.set(hostId, normalizedStream);
         } else if (myUid && hostId === myUid && !isFirestoreQuotaExceeded()) {
           deleteDoc(doc(db, 'liveStreams', s.id)).catch(() => {});
         }
@@ -2642,6 +2763,14 @@ export function subscribeToUserNotifications(
   userId: string,
   onUpdate: (items: any[]) => void
 ) {
+  const activeUser = auth.currentUser;
+  const isOfficialAdminUser =
+    Boolean(activeUser?.emailVerified) &&
+    String(activeUser?.email || '').trim().toLowerCase() === 'alphamateapp@gmail.com';
+  if (!userId || !activeUser?.uid || (activeUser.uid !== userId && !isOfficialAdminUser)) {
+    onUpdate([]);
+    return () => {};
+  }
   const path = `users/${userId}/notifications`;
   // Query without strict orderBy('createdAtMs') so documents written by the existing Admin Panel
   // using Firestore Timestamp `createdAt` or `timestamp` are never silently excluded.
@@ -3106,6 +3235,18 @@ export async function executeSixtyFortyGiftTransaction(
         )
         .catch((err) => console.warn('Leaderboard gift update warning:', err));
     }
+
+    // Always record Gifter ranking stats (Hourly / Weekly / Monthly Gifters Leaderboard)
+    import('./leaderboardService')
+      .then((m) =>
+        m.recordLeaderboardGiftSent({
+          senderId: authUid,
+          senderName: input.senderName,
+          senderAvatar: input.senderAvatar,
+          giftCoins: totalCoins,
+        })
+      )
+      .catch((err) => console.warn('Leaderboard gifter update warning:', err));
   }
 
   return {
@@ -4205,6 +4346,161 @@ export function subscribeToAgencyHostMembers(
           return st !== 'rejected' && st !== 'pending' && st !== 'removed' && st !== 'inactive';
         });
       onUpdate(members);
+    },
+    (err) => handleSnapshotListenerError(err, OperationType.LIST, path)
+  );
+}
+
+/**
+ * Atomic Firestore transaction converting earned Diamonds (Earnings Wallet) into Gifting Coins (1:1).
+ * Persists both updated balances on `users/{uid}` and an immutable `walletTransactions` ledger entry.
+ */
+export async function exchangeDiamondsToCoinsFirestore(
+  diamondsAmount: number
+): Promise<{ nextCoins: number; nextDiamonds: number; txId: string }> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Please sign in to exchange diamonds.');
+  }
+  const amount = Math.floor(Number(diamondsAmount) || 0);
+  if (amount <= 0) {
+    throw new Error('Enter a valid diamond amount greater than 0.');
+  }
+  const txId = `ex_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const userRef = doc(db, 'users', uid);
+  const walletTxRef = doc(db, 'users', uid, 'walletTransactions', txId);
+
+  let nextCoins = 0;
+  let nextDiamonds = 0;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        throw new Error('User wallet not found.');
+      }
+      const data = snap.data() as Record<string, any>;
+      const curDiamonds = Math.max(0, Math.floor(Number(data.diamonds ?? 0) || 0));
+      const curCoins = Math.max(0, Math.floor(Number(data.coins ?? 0) || 0));
+      if (curDiamonds < amount) {
+        throw new Error(`Insufficient diamonds. Available: ${curDiamonds.toLocaleString()} 💎.`);
+      }
+      nextDiamonds = curDiamonds - amount;
+      nextCoins = curCoins + amount;
+
+      tx.update(userRef, {
+        diamonds: nextDiamonds,
+        coins: nextCoins,
+        updatedAt: nowIso,
+      });
+
+      tx.set(walletTxRef, {
+        id: txId,
+        userId: uid,
+        type: 'diamond_exchange',
+        direction: 'credit',
+        currency: 'coins',
+        walletType: 'gifting',
+        amount,
+        balanceBefore: curCoins,
+        balanceAfter: nextCoins,
+        referenceId: txId,
+        title: `Converted ${amount.toLocaleString()} Diamonds → ${amount.toLocaleString()} Coins`,
+        status: 'completed',
+        createdAt: nowIso,
+        createdAtMs: nowMs,
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}/walletTransactions/${txId}`);
+  }
+
+  return { nextCoins, nextDiamonds, txId };
+}
+
+export interface CoinPurchaseOrderInput {
+  coins: number;
+  bonusCoins?: number;
+  ratePerCoinPkr: number;
+  totalPkr: number;
+  paymentMethod: 'EasyPaisa' | 'JazzCash' | 'Bank Transfer';
+  paymentNumber: string;
+  accountHolderName: string;
+  bankName?: string;
+  transactionReference?: string;
+  userDisplayName: string;
+  userUniqueId: string;
+}
+
+export interface CoinPurchaseOrderRecord extends CoinPurchaseOrderInput {
+  id: string;
+  userId: string;
+  status: 'pending' | 'approved' | 'rejected';
+  createdAt: string;
+  createdAtMs: number;
+}
+
+/**
+ * Submit a PKR Coin Purchase Order (EasyPaisa / JazzCash / Bank Transfer at Rs. 2.50/coin).
+ */
+export async function submitCoinPurchaseOrderFirestore(
+  input: CoinPurchaseOrderInput
+): Promise<CoinPurchaseOrderRecord> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Please sign in to submit a coin purchase order.');
+  }
+  const orderId = `cpo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const record: CoinPurchaseOrderRecord = stripUndefinedFields({
+    id: orderId,
+    userId: uid,
+    userDisplayName: String(input.userDisplayName || 'Alpha Mate User').slice(0, 128),
+    userUniqueId: String(input.userUniqueId || uid).slice(0, 64),
+    coins: Math.max(1, Math.floor(Number(input.coins) || 0)),
+    bonusCoins: Math.max(0, Math.floor(Number(input.bonusCoins || 0))),
+    ratePerCoinPkr: Number(input.ratePerCoinPkr) || 2.5,
+    totalPkr: Number(input.totalPkr) || Math.round((Number(input.coins) || 0) * 2.5 * 100) / 100,
+    paymentMethod: input.paymentMethod,
+    paymentNumber: String(input.paymentNumber || '').trim().slice(0, 64),
+    accountHolderName: String(input.accountHolderName || '').trim().slice(0, 128),
+    bankName: input.bankName ? String(input.bankName).trim().slice(0, 128) : undefined,
+    transactionReference: input.transactionReference
+      ? String(input.transactionReference).trim().slice(0, 128)
+      : undefined,
+    status: 'pending',
+    createdAt: nowIso,
+    createdAtMs: nowMs,
+  }) as CoinPurchaseOrderRecord;
+
+  try {
+    await setDoc(doc(db, 'coinPurchaseOrders', orderId), record);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, `coinPurchaseOrders/${orderId}`);
+  }
+  return record;
+}
+
+/**
+ * Subscribe to the signed-in user's submitted PKR Coin Purchase Orders.
+ */
+export function subscribeToMyCoinPurchaseOrders(
+  onUpdate: (orders: CoinPurchaseOrderRecord[]) => void
+) {
+  const uid = auth.currentUser?.uid;
+  if (!uid) return () => {};
+  const path = 'coinPurchaseOrders';
+  const q = query(collection(db, path), where('userId', '==', uid), limit(50));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }) as CoinPurchaseOrderRecord)
+        .sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
+      onUpdate(items);
     },
     (err) => handleSnapshotListenerError(err, OperationType.LIST, path)
   );

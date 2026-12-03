@@ -17,6 +17,13 @@ import {
   markChatAsRead,
   deleteChatMessage,
   editChatMessage,
+  clearChatForMe,
+  getLocalChatClearedAt,
+  detectInappropriateVideoContent,
+  getMessagingBanRecord,
+  applyAutomatic24HourBan,
+  reportInappropriateChatVideo,
+  MessagingBanRecord,
   subscribeToMyGroupInvites,
   respondToGroupInvite,
   searchFirebaseUsers,
@@ -44,6 +51,7 @@ import {
   Plus,
   MessageCircle,
   ShieldCheck,
+  ShieldAlert,
   Ban,
   Trash2,
   Pencil,
@@ -56,7 +64,12 @@ import {
   UserCheck,
   Eye,
   RotateCcw,
+  Square,
+  Flag,
+  Volume2,
 } from 'lucide-react';
+import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
+import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
 import {
   GEMINI_ASSISTANT_AVATAR,
   GEMINI_ASSISTANT_CONVERSATION_ID,
@@ -78,8 +91,40 @@ type LocalMessage = ChatMessage & {
   deletedForEveryone?: boolean;
   edited?: boolean;
   pendingApproval?: boolean;
+  createdAtMs?: number;
   kind?: 'text' | 'image' | 'video' | 'audio' | 'link';
 };
+
+function isVideoAttachment(msg: LocalMessage): boolean {
+  if (msg.kind === 'video') return true;
+  const url = (msg.imageUrl || '').toLowerCase();
+  if (!url) return false;
+  if (url.startsWith('data:video')) return true;
+  return /\.(mp4|webm|mov|m4v|3gp|mkv)(\?|&|$)/i.test(url);
+}
+
+function isAudioAttachment(msg: LocalMessage): boolean {
+  if (msg.kind === 'audio') return true;
+  const url = (msg.imageUrl || '').toLowerCase();
+  if (!url) return false;
+  if (url.startsWith('data:audio')) return true;
+  return /\.(mp3|wav|ogg|m4a|aac|opus)(\?|&|$)/i.test(url) || (url.includes('voice_note_') && url.includes('.webm'));
+}
+
+function formatVoiceDuration(totalSeconds: number): string {
+  const mins = Math.floor(totalSeconds / 60);
+  const secs = totalSeconds % 60;
+  return `${mins}:${secs.toString().padStart(2, '0')}`;
+}
+
+function formatBanRemaining(bannedUntilMs: number): string {
+  const remainingMs = Math.max(0, bannedUntilMs - Date.now());
+  const totalMins = Math.ceil(remainingMs / 60000);
+  const hrs = Math.floor(totalMins / 60);
+  const mins = totalMins % 60;
+  if (hrs > 0) return `${hrs}h ${mins}m`;
+  return `${mins}m`;
+}
 
 type RequestItem = {
   id: string;
@@ -90,8 +135,6 @@ type RequestItem = {
   time: string;
   messages: LocalMessage[];
 };
-
-const EMOJIS = ['💜', '❤️', '😂', '😍', '🔥', '👑', '🎉', '🥰', '👏', '✨', '🌹', '👍'];
 
 const FALLBACK_AVATAR =
   'data:image/svg+xml;utf8,' +
@@ -197,6 +240,15 @@ export const ChatScreen: React.FC = () => {
   const [geminiReplying, setGeminiReplying] = useState(false);
   const [geminiWelcoming, setGeminiWelcoming] = useState(false);
   const [geminiError, setGeminiError] = useState<string | null>(null);
+  const [clearedAtByChat, setClearedAtByChat] = useState<Record<string, number>>({});
+  const [hiddenMessageIds, setHiddenMessageIds] = useState<Record<string, boolean>>({});
+  const [isRecordingVoice, setIsRecordingVoice] = useState(false);
+  const [voiceRecordSec, setVoiceRecordSec] = useState(0);
+  const [isSendingVoice, setIsSendingVoice] = useState(false);
+  const [myBanRecord, setMyBanRecord] = useState<MessagingBanRecord | null>(() =>
+    getMessagingBanRecord(currentUser.id)
+  );
+  const [banTick, setBanTick] = useState(0);
 
   const fileRef = useRef<HTMLInputElement>(null);
   const cameraRef = useRef<HTMLInputElement>(null);
@@ -206,6 +258,32 @@ export const ChatScreen: React.FC = () => {
   const messageInputRef = useRef<HTMLInputElement>(null);
   const geminiWelcomedUserRef = useRef<string | null>(null);
   const geminiLastFailedPromptRef = useRef<string | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const voiceChunksRef = useRef<Blob[]>([]);
+  const voiceTimerRef = useRef<number | null>(null);
+  const voiceStreamRef = useRef<MediaStream | null>(null);
+  const voiceCancelledRef = useRef<boolean>(false);
+  const voiceDurationRef = useRef<number>(0);
+
+  // Sync messaging 24-hour ban status for current user
+  useEffect(() => {
+    setMyBanRecord(getMessagingBanRecord(currentUser.id));
+    const interval = window.setInterval(() => {
+      setMyBanRecord(getMessagingBanRecord(currentUser.id));
+      setBanTick((t) => t + 1);
+    }, 30_000);
+    return () => window.clearInterval(interval);
+  }, [currentUser.id]);
+
+  // Clean up any active voice recording stream on unmount
+  useEffect(() => {
+    return () => {
+      if (voiceTimerRef.current) window.clearInterval(voiceTimerRef.current);
+      if (voiceStreamRef.current) {
+        voiceStreamRef.current.getTracks().forEach((t) => t.stop());
+      }
+    };
+  }, []);
 
   // Sync per-user persisted Gemini Inbox history when signed-in user switches
   useEffect(() => {
@@ -504,7 +582,10 @@ export const ChatScreen: React.FC = () => {
                     ? currentUser.avatar || FALLBACK_AVATAR
                     : activeConversation?.user?.avatar || FALLBACK_AVATAR,
                 text: m.deletedForEveryone ? 'This message was deleted' : m.text || '',
-                imageUrl: m.mediaUrl || undefined,
+                imageUrl: m.deletedForEveryone ? undefined : m.mediaUrl || undefined,
+                kind: (m.mediaType as LocalMessage['kind']) || undefined,
+                deletedForEveryone: !!m.deletedForEveryone,
+                createdAtMs: m.createdAt?.toMillis?.() || Number(m.createdAtMs || 0),
                 timestamp:
                   m.createdAt?.toDate?.()?.toLocaleTimeString?.([], { hour: '2-digit', minute: '2-digit' }) ||
                   'Just now',
@@ -542,21 +623,39 @@ export const ChatScreen: React.FC = () => {
         isMe: m.role === 'user',
       }));
     }
+    let rawList: LocalMessage[];
     if (isApprovedFirestoreChat) {
-      return firebaseMessages;
+      rawList = firebaseMessages;
+    } else {
+      const partnerId = activeConversation.user?.id || '';
+      if (activeIncomingRequest) {
+        rawList = activeIncomingRequest.messages;
+      } else {
+        const remoteOutgoing = activeOutgoingRequest?.messages || [];
+        const localOptimistic = partnerId ? optimisticSentByPartner[partnerId] || [] : [];
+        if (remoteOutgoing.length > 0 || localOptimistic.length > 0) {
+          const seenTexts = new Set(remoteOutgoing.map((m) => `${m.text}_${m.imageUrl || ''}`));
+          const unsyncedOptimistic = localOptimistic.filter((m) => !seenTexts.has(`${m.text}_${m.imageUrl || ''}`));
+          rawList = [...remoteOutgoing, ...unsyncedOptimistic];
+        } else {
+          rawList = (activeConversation.messages || []) as LocalMessage[];
+        }
+      }
     }
-    const partnerId = activeConversation.user?.id || '';
-    if (activeIncomingRequest) {
-      return activeIncomingRequest.messages;
-    }
-    const remoteOutgoing = activeOutgoingRequest?.messages || [];
-    const localOptimistic = partnerId ? optimisticSentByPartner[partnerId] || [] : [];
-    if (remoteOutgoing.length > 0 || localOptimistic.length > 0) {
-      const seenTexts = new Set(remoteOutgoing.map((m) => `${m.text}_${m.imageUrl || ''}`));
-      const unsyncedOptimistic = localOptimistic.filter((m) => !seenTexts.has(`${m.text}_${m.imageUrl || ''}`));
-      return [...remoteOutgoing, ...unsyncedOptimistic];
-    }
-    return (activeConversation.messages || []) as LocalMessage[];
+
+    const activeChatKey = effectiveApprovedChatId || activeConversation.id;
+    const localClearTs = Math.max(
+      clearedAtByChat[activeChatKey] || 0,
+      getLocalChatClearedAt(activeChatKey, currentUser.id)
+    );
+    return rawList.filter((m) => {
+      if (hiddenMessageIds[m.id]) return false;
+      if (localClearTs > 0) {
+        const msgMs = Number(m.createdAtMs || 0);
+        if (msgMs === 0 || msgMs <= localClearTs) return false;
+      }
+      return true;
+    });
   }, [
     activeConversation,
     isGeminiConversation,
@@ -565,10 +664,13 @@ export const ChatScreen: React.FC = () => {
     currentUser.displayName,
     currentUser.avatar,
     isApprovedFirestoreChat,
+    effectiveApprovedChatId,
     firebaseMessages,
     activeIncomingRequest,
     activeOutgoingRequest,
     optimisticSentByPartner,
+    clearedAtByChat,
+    hiddenMessageIds,
   ]);
 
   useEffect(() => {
@@ -915,11 +1017,77 @@ export const ChatScreen: React.FC = () => {
     showToast('Alpha AI chat history cleared.');
   };
 
+  const isCurrentlyBanned = Boolean(myBanRecord && myBanRecord.bannedUntilMs > Date.now());
+
+  const handleClearActiveChat = async () => {
+    if (!activeConversation) return;
+    if (isGeminiConversation) {
+      handleResetGeminiInbox();
+      return;
+    }
+    const chatKey = effectiveApprovedChatId || activeConversation.id;
+    const cutoff = await clearChatForMe(chatKey, currentUser.id);
+    setClearedAtByChat((prev) => ({ ...prev, [chatKey]: cutoff }));
+    setShowAttach(false);
+    showToast('Chat history cleared! 🧹');
+  };
+
+  const handleQuickDeleteMessage = async (msg: LocalMessage, everyone = true) => {
+    setHiddenMessageIds((prev) => ({ ...prev, [msg.id]: true }));
+    if (auth.currentUser?.uid === currentUser.id && effectiveApprovedChatId) {
+      try {
+        await deleteChatMessage(effectiveApprovedChatId, msg.id, everyone);
+        showToast(everyone ? 'Deleted for everyone! 🗑️' : 'Deleted for you 🗑️');
+      } catch (e) {
+        showToast(getFriendlyChatErrorMessage(e, 'Could not delete message.'));
+      }
+    } else {
+      if (activeConversation?.user?.id) {
+        const pid = activeConversation.user.id;
+        setOptimisticSentByPartner((prev) => ({
+          ...prev,
+          [pid]: (prev[pid] || []).filter((item) => item.id !== msg.id),
+        }));
+      }
+      showToast('Message deleted 🗑️');
+    }
+  };
+
+  const handleReportInappropriateVideo = async (msg: LocalMessage) => {
+    const offenderId = msg.senderId || activeConversation?.user?.id || 'unknown';
+    const offenderName = msg.senderName || activeConversation?.user?.displayName || 'User';
+    setHiddenMessageIds((prev) => ({ ...prev, [msg.id]: true }));
+    setMenuMessage(null);
+    await reportInappropriateChatVideo({
+      chatId: effectiveApprovedChatId || activeConversation?.id,
+      messageId: msg.id,
+      offenderUserId: offenderId,
+      offenderName,
+      videoUrl: msg.imageUrl,
+      reason: 'Inappropriate video reported in Inbox chat (Auto 24h temporary ban)',
+    });
+    if (offenderId === currentUser.id) {
+      setMyBanRecord(getMessagingBanRecord(currentUser.id));
+    }
+    showToast(`🚫 Inappropriate video removed. ${offenderName} received an automatic 24-hour temporary ban.`);
+  };
+
   const send = async (text = draft, mediaUrl?: string, kind: LocalMessage['kind'] = 'text') => {
     if (!activeConversation || (!text.trim() && !mediaUrl) || sendingRequest) return;
 
+    if (!isGeminiConversation) {
+      const activeBan = getMessagingBanRecord(currentUser.id);
+      if (activeBan && activeBan.bannedUntilMs > Date.now()) {
+        setMyBanRecord(activeBan);
+        showToast(
+          `🚫 Messaging temporarily suspended for ${formatBanRemaining(activeBan.bannedUntilMs)} due to inappropriate video violation.`
+        );
+        return;
+      }
+    }
+
     if (isGeminiConversation) {
-      const promptText = text.trim();
+      const promptText = applyChatAutoCorrect(text.trim());
       if (!promptText || geminiReplying) return;
       setDraft('');
       setReplyTo(null);
@@ -929,8 +1097,9 @@ export const ChatScreen: React.FC = () => {
     }
 
     if (editMessage) {
+      const correctedEdit = applyChatAutoCorrect(text.trim());
       if (auth.currentUser?.uid === currentUser.id && effectiveApprovedChatId) {
-        editChatMessage(effectiveApprovedChatId, editMessage.id, text).catch((e) =>
+        editChatMessage(effectiveApprovedChatId, editMessage.id, correctedEdit).catch((e) =>
           showToast(getFriendlyChatErrorMessage(e, 'Could not edit message.'))
         );
       }
@@ -939,8 +1108,9 @@ export const ChatScreen: React.FC = () => {
       return;
     }
 
+    const cleanedText = kind === 'text' ? applyChatAutoCorrect(text.trim()) : text.trim();
     const messageText =
-      text.trim() ||
+      cleanedText ||
       (kind === 'image' ? 'Photo' : kind === 'video' ? 'Video' : kind === 'audio' ? 'Voice message' : 'Shared link');
 
     setDraft('');
@@ -1007,14 +1177,16 @@ export const ChatScreen: React.FC = () => {
 
     // 3. New or Outgoing Pending 1:1 Chat Request -> store in `chatRequests` (stays in recipient's Requests until approved!)
     if (isFirebaseSignedIn && !activeConversation.isGroup && partner?.id && partner.id !== currentUser.id) {
+      const nowMs = Date.now();
       const optimisticBubble: LocalMessage = {
-        id: `opt_req_${Date.now()}`,
+        id: `opt_req_${nowMs}`,
         senderId: currentUser.id,
         senderName: currentUser.displayName,
         senderAvatar: currentUser.avatar || FALLBACK_AVATAR,
         text: messageText,
         imageUrl: mediaUrl,
-        timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        timestamp: new Date(nowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+        createdAtMs: nowMs,
         isRead: false,
         isMe: true,
         pendingApproval: true,
@@ -1065,14 +1237,16 @@ export const ChatScreen: React.FC = () => {
 
     // 4. Local group or offline fallback
     if (localGroups.some((group) => group.id === activeConversation.id)) {
+      const nowMs = Date.now();
       const newMessage: LocalMessage = {
-        id: `group_msg_${Date.now()}`,
+        id: `group_msg_${nowMs}`,
         senderId: currentUser.id,
         senderName: currentUser.displayName,
         senderAvatar: currentUser.avatar || FALLBACK_AVATAR,
         text: messageText,
         imageUrl: mediaUrl,
         timestamp: 'Just now',
+        createdAtMs: nowMs,
         isRead: false,
         isMe: true,
         kind,
@@ -1090,21 +1264,160 @@ export const ChatScreen: React.FC = () => {
     }
   };
 
+  const startVoiceRecording = async () => {
+    if (isRecordingVoice || isSendingVoice) return;
+    const activeBan = getMessagingBanRecord(currentUser.id);
+    if (activeBan && activeBan.bannedUntilMs > Date.now()) {
+      setMyBanRecord(activeBan);
+      showToast(`🚫 Voice & chat suspended for ${formatBanRemaining(activeBan.bannedUntilMs)}.`);
+      return;
+    }
+    if (!navigator.mediaDevices?.getUserMedia || typeof MediaRecorder === 'undefined') {
+      showToast('Microphone recording is not supported on this device.');
+      return;
+    }
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      voiceStreamRef.current = stream;
+      voiceChunksRef.current = [];
+      voiceCancelledRef.current = false;
+      voiceDurationRef.current = 0;
+
+      const preferredMime = MediaRecorder.isTypeSupported('audio/webm;codecs=opus')
+        ? 'audio/webm;codecs=opus'
+        : MediaRecorder.isTypeSupported('audio/mp4')
+        ? 'audio/mp4'
+        : '';
+      const recorder = preferredMime
+        ? new MediaRecorder(stream, { mimeType: preferredMime })
+        : new MediaRecorder(stream);
+
+      recorder.ondataavailable = (ev) => {
+        if (ev.data && ev.data.size > 0) voiceChunksRef.current.push(ev.data);
+      };
+
+      recorder.onstop = async () => {
+        if (voiceTimerRef.current) {
+          window.clearInterval(voiceTimerRef.current);
+          voiceTimerRef.current = null;
+        }
+        stream.getTracks().forEach((t) => t.stop());
+        voiceStreamRef.current = null;
+        setIsRecordingVoice(false);
+
+        const durationSec = Math.max(1, voiceDurationRef.current);
+        setVoiceRecordSec(0);
+
+        if (voiceCancelledRef.current || voiceChunksRef.current.length === 0) {
+          voiceChunksRef.current = [];
+          return;
+        }
+
+        const mimeType = recorder.mimeType || 'audio/webm';
+        const ext = mimeType.includes('mp4') ? 'm4a' : 'webm';
+        const blob = new Blob(voiceChunksRef.current, { type: mimeType });
+        voiceChunksRef.current = [];
+
+        setIsSendingVoice(true);
+        try {
+          const voiceFile = new File([blob], `voice_note_${Date.now()}.${ext}`, { type: mimeType });
+          let audioUrl = '';
+          if (auth.currentUser?.uid === currentUser.id && activeConversation) {
+            const bucketId =
+              effectiveApprovedChatId ||
+              (activeConversation.isGroup
+                ? activeConversation.id
+                : buildDirectChatId(currentUser.id, activeConversation.user.id));
+            try {
+              audioUrl = await uploadChatMedia(bucketId, voiceFile);
+            } catch {
+              // Fallback to compact data URL if Storage is temporarily unavailable
+              audioUrl = await new Promise<string>((resolve) => {
+                const reader = new FileReader();
+                reader.onload = () => resolve(String(reader.result || ''));
+                reader.readAsDataURL(blob);
+              });
+            }
+          } else {
+            audioUrl = await new Promise<string>((resolve) => {
+              const reader = new FileReader();
+              reader.onload = () => resolve(String(reader.result || ''));
+              reader.readAsDataURL(blob);
+            });
+          }
+
+          if (audioUrl) {
+            await send(`🎙️ Voice message (${formatVoiceDuration(durationSec)})`, audioUrl, 'audio');
+          }
+        } catch (err) {
+          showToast(getFriendlyChatErrorMessage(err, 'Could not send voice message.'));
+        } finally {
+          setIsSendingVoice(false);
+        }
+      };
+
+      mediaRecorderRef.current = recorder;
+      recorder.start(250);
+      setIsRecordingVoice(true);
+      setVoiceRecordSec(0);
+      voiceTimerRef.current = window.setInterval(() => {
+        voiceDurationRef.current += 1;
+        setVoiceRecordSec(voiceDurationRef.current);
+        if (voiceDurationRef.current >= 120) {
+          stopVoiceRecording(false);
+        }
+      }, 1000);
+    } catch {
+      showToast('Please allow microphone permission to record voice messages.');
+    }
+  };
+
+  const stopVoiceRecording = (cancel = false) => {
+    voiceCancelledRef.current = cancel;
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      mediaRecorderRef.current.stop();
+    } else {
+      setIsRecordingVoice(false);
+      setVoiceRecordSec(0);
+    }
+  };
+
   const handleFile = async (file?: File) => {
     if (!file || !activeConversation) return;
+    const activeBan = getMessagingBanRecord(currentUser.id);
+    if (activeBan && activeBan.bannedUntilMs > Date.now()) {
+      setMyBanRecord(activeBan);
+      showToast(`🚫 Media sharing suspended for ${formatBanRemaining(activeBan.bannedUntilMs)}.`);
+      setShowAttach(false);
+      return;
+    }
+
     const kind = file.type.startsWith('video/') ? 'video' : file.type.startsWith('audio/') ? 'audio' : 'image';
+
+    // Automatic Inappropriate Video Moderation with instant 24-hour temporary ban
+    if (kind === 'video' && detectInappropriateVideoContent(file.name, draft)) {
+      const banRec = await applyAutomatic24HourBan(
+        currentUser.id,
+        `Automatic 24-hour ban: Inappropriate video detected ("${file.name.slice(0, 48)}")`
+      );
+      setMyBanRecord(banRec);
+      setShowAttach(false);
+      showToast('🚫 Inappropriate video blocked! Your chat has been temporarily banned for 24 hours.');
+      return;
+    }
+
     try {
       if (auth.currentUser?.uid === currentUser.id && !activeConversation.isGroup) {
         const uploadBucketId = effectiveApprovedChatId || buildDirectChatId(currentUser.id, activeConversation.user.id);
         const url = await uploadChatMedia(uploadBucketId, file);
-        await send(file.name, url, kind);
+        await send(kind === 'video' ? `🎬 ${file.name}` : file.name, url, kind);
       } else if (auth.currentUser?.uid === currentUser.id && effectiveApprovedChatId) {
         const url = await uploadChatMedia(effectiveApprovedChatId, file);
-        await send(file.name, url, kind);
+        await send(kind === 'video' ? `🎬 ${file.name}` : file.name, url, kind);
       } else {
         const reader = new FileReader();
         reader.onload = () => {
-          void send(file.name, String(reader.result), kind);
+          void send(kind === 'video' ? `🎬 ${file.name}` : file.name, String(reader.result), kind);
         };
         reader.readAsDataURL(file);
       }
@@ -1280,6 +1593,14 @@ export const ChatScreen: React.FC = () => {
                 >
                   <Video size={19} />
                 </button>
+                <button
+                  type="button"
+                  onClick={() => void handleClearActiveChat()}
+                  className="rounded-full p-2 text-rose-300 hover:bg-rose-500/15 cursor-pointer shrink-0"
+                  title="Clear Chat"
+                >
+                  <Trash2 size={17} />
+                </button>
                 <RefreshScopeButton scope="chat" compact className="w-8 h-8 shrink-0" title="Refresh chat messages" />
                 <button
                   type="button"
@@ -1361,57 +1682,144 @@ export const ChatScreen: React.FC = () => {
             </div>
           )}
 
-          {messages.map((msg) => (
-            <div key={msg.id} className={`flex ${msg.isMe ? 'justify-end' : 'justify-start'}`}>
-              <div className={`max-w-[82%] ${msg.isMe ? 'items-end' : 'items-start'} flex flex-col`}>
-                {msg.replyTo && (
-                  <div className="mb-1 rounded-lg bg-black/30 px-3 py-1 text-[10px] text-purple-200">
-                    Replying to a message
-                  </div>
-                )}
-                <button
-                  type="button"
-                  onContextMenu={(e) => {
-                    e.preventDefault();
-                    if (!msg.pendingApproval && !isGeminiConversation) setMenuMessage(msg);
-                  }}
-                  onClick={() => {
-                    if (!msg.pendingApproval && !isGeminiConversation) setMenuMessage(msg);
-                  }}
-                  className={`rounded-2xl px-3.5 py-2.5 text-left text-[13px] leading-relaxed shadow-lg ${
-                    msg.isMe
-                      ? 'rounded-br-sm bg-gradient-to-br from-[#8B27D8] to-[#D52DAB]'
-                      : 'rounded-bl-sm border border-purple-400/15 bg-[#211332]'
-                  }`}
-                >
-                  {msg.imageUrl &&
-                    (msg.imageUrl.startsWith('data:video') ? (
-                      <video src={msg.imageUrl} controls className="mb-2 max-h-48 rounded-xl" />
-                    ) : (
-                      <img
-                        src={msg.imageUrl}
-                        alt="Attachment"
-                        referrerPolicy="no-referrer"
-                        className="mb-2 max-h-52 rounded-xl object-cover"
-                      />
-                    ))}
-                  {msg.text && <span className="break-words whitespace-pre-wrap">{msg.text}</span>}
-                  {msg.edited && <span className="ml-2 text-[9px] opacity-70">edited</span>}
-                </button>
-                <div className="mt-1 flex items-center gap-1 px-1 text-[10px] text-zinc-500">
-                  <span>{msg.timestamp}</span>
-                  {msg.isMe &&
-                    (msg.pendingApproval ? (
-                      <span className="inline-flex items-center gap-1 text-amber-300">
-                        <Clock size={11} /> Request sent
+          {messages.map((msg) => {
+            const isVideoMsg = Boolean(msg.imageUrl && isVideoAttachment(msg));
+            const isAudioMsg = Boolean(msg.imageUrl && isAudioAttachment(msg));
+            return (
+              <div key={msg.id} className={`flex ${msg.isMe ? 'justify-end' : 'justify-start'}`}>
+                <div className={`max-w-[84%] ${msg.isMe ? 'items-end' : 'items-start'} flex flex-col`}>
+                  {msg.replyTo && (
+                    <div className="mb-1 rounded-lg bg-black/30 px-3 py-1 text-[10px] text-purple-200">
+                      Replying to a message
+                    </div>
+                  )}
+                  <div
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      if (!msg.pendingApproval && !isGeminiConversation) setMenuMessage(msg);
+                    }}
+                    onClick={() => {
+                      if (!msg.pendingApproval && !isGeminiConversation && !isVideoMsg && !isAudioMsg) {
+                        setMenuMessage(msg);
+                      }
+                    }}
+                    className={`rounded-2xl px-3.5 py-2.5 text-left text-[13.5px] leading-relaxed shadow-lg ${
+                      msg.isMe
+                        ? 'rounded-br-sm bg-gradient-to-br from-[#8B27D8] to-[#D52DAB] text-white'
+                        : 'rounded-bl-sm border border-purple-400/20 bg-[#211332] text-white'
+                    }`}
+                  >
+                    {msg.imageUrl &&
+                      (isVideoMsg ? (
+                        <video
+                          src={msg.imageUrl}
+                          controls
+                          playsInline
+                          preload="metadata"
+                          className="mb-2 max-h-56 w-full rounded-xl bg-black"
+                        />
+                      ) : isAudioMsg ? (
+                        <div className="mb-1.5 flex flex-col gap-1">
+                          <div className="flex items-center gap-1.5 text-[11px] font-bold text-purple-100">
+                            <Volume2 size={14} className="text-amber-300 shrink-0" />
+                            <span>Voice Message</span>
+                          </div>
+                          <audio
+                            src={msg.imageUrl}
+                            controls
+                            preload="metadata"
+                            className="h-9 w-56 max-w-full"
+                          />
+                        </div>
+                      ) : (
+                        <img
+                          src={msg.imageUrl}
+                          alt="Attachment"
+                          referrerPolicy="no-referrer"
+                          className="mb-2 max-h-52 rounded-xl object-cover"
+                        />
+                      ))}
+                    {msg.text && (
+                      <span className="break-words whitespace-pre-wrap">
+                        {splitTextWithMentions(msg.text).map((seg, i) =>
+                          seg.isMention ? (
+                            <span key={i} className="text-cyan-200 font-bold underline decoration-cyan-300/60">
+                              {seg.text}
+                            </span>
+                          ) : (
+                            <React.Fragment key={i}>{seg.text}</React.Fragment>
+                          )
+                        )}
                       </span>
-                    ) : (
-                      <CheckCheck size={13} className={msg.isRead ? 'text-cyan-300' : 'text-zinc-400'} />
-                    ))}
+                    )}
+                    {msg.edited && <span className="ml-2 text-[9px] opacity-75">edited</span>}
+
+                    {/* Quick 1-tap Video Controls: Delete accidentally sent video OR Report inappropriate video (24h auto-ban) */}
+                    {isVideoMsg && !msg.deletedForEveryone && !isGeminiConversation && (
+                      <div className="mt-2 pt-2 border-t border-white/15 flex items-center justify-between gap-2">
+                        {msg.isMe ? (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleQuickDeleteMessage(msg, true);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full bg-rose-600/85 hover:bg-rose-500 px-2.5 py-1 text-[10px] font-bold text-white cursor-pointer"
+                          >
+                            <Trash2 size={11} />
+                            <span>Delete Video</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              void handleReportInappropriateVideo(msg);
+                            }}
+                            className="inline-flex items-center gap-1 rounded-full bg-rose-500/20 border border-rose-400/40 hover:bg-rose-500/35 px-2.5 py-1 text-[10px] font-bold text-rose-200 cursor-pointer"
+                          >
+                            <Flag size={11} />
+                            <span>Report Inappropriate (24h Ban)</span>
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setMenuMessage(msg);
+                          }}
+                          className="text-[10px] text-white/75 hover:text-white underline cursor-pointer"
+                        >
+                          Options
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                  <div className="mt-1 flex items-center gap-1.5 px-1 text-[10px] text-zinc-400">
+                    <span>{msg.timestamp}</span>
+                    {!isGeminiConversation && !msg.pendingApproval && (
+                      <button
+                        type="button"
+                        onClick={() => setMenuMessage(msg)}
+                        className="text-zinc-500 hover:text-purple-200 cursor-pointer"
+                        title="Message options"
+                      >
+                        •••
+                      </button>
+                    )}
+                    {msg.isMe &&
+                      (msg.pendingApproval ? (
+                        <span className="inline-flex items-center gap-1 text-amber-300">
+                          <Clock size={11} /> Request sent
+                        </span>
+                      ) : (
+                        <CheckCheck size={13} className={msg.isRead ? 'text-cyan-300' : 'text-zinc-400'} />
+                      ))}
+                  </div>
                 </div>
               </div>
-            </div>
-          ))}
+            );
+          })}
 
           {isGeminiConversation && (geminiReplying || geminiWelcoming) && (
             <div className="flex justify-start">
@@ -1531,9 +1939,7 @@ export const ChatScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  if (auth.currentUser?.uid === currentUser.id && effectiveApprovedChatId) {
-                    deleteChatMessage(effectiveApprovedChatId, menuMessage.id, false).catch((e) => console.error(e));
-                  }
+                  void handleQuickDeleteMessage(menuMessage, false);
                   setMenuMessage(null);
                 }}
                 className="flex w-full items-center gap-3 rounded-xl p-3 text-sm hover:bg-white/5 cursor-pointer"
@@ -1544,9 +1950,7 @@ export const ChatScreen: React.FC = () => {
                 <button
                   type="button"
                   onClick={() => {
-                    if (auth.currentUser?.uid === currentUser.id && effectiveApprovedChatId) {
-                      deleteChatMessage(effectiveApprovedChatId, menuMessage.id, true).catch((e) => console.error(e));
-                    }
+                    void handleQuickDeleteMessage(menuMessage, true);
                     setMenuMessage(null);
                   }}
                   className="flex w-full items-center gap-3 rounded-xl p-3 text-sm text-rose-300 hover:bg-white/5 cursor-pointer"
@@ -1554,52 +1958,55 @@ export const ChatScreen: React.FC = () => {
                   <Trash2 size={17} /> Delete for everyone
                 </button>
               )}
+              {!menuMessage.isMe && menuMessage.imageUrl && isVideoAttachment(menuMessage) && (
+                <button
+                  type="button"
+                  onClick={() => void handleReportInappropriateVideo(menuMessage)}
+                  className="flex w-full items-center gap-3 rounded-xl p-3 text-sm text-rose-300 hover:bg-rose-500/10 cursor-pointer"
+                >
+                  <ShieldAlert size={17} /> Report Inappropriate Video (Auto 24h Ban)
+                </button>
+              )}
             </div>
           </div>
         )}
 
         {showEmoji && (
-          <div className="shrink-0 grid grid-cols-6 gap-2 border-t border-purple-400/20 bg-[#160d25] p-3">
-            {EMOJIS.map((e) => (
-              <button
-                key={e}
-                type="button"
-                onClick={() => {
-                  setDraft((v) => v + e);
-                  messageInputRef.current?.focus();
-                }}
-                className="text-2xl cursor-pointer"
-              >
-                {e}
-              </button>
-            ))}
+          <div className="shrink-0 border-t border-purple-400/20 bg-[#140A24] p-2">
+            <EmojiPickerPopover
+              onSelect={(emoji) => {
+                setDraft((v) => v + emoji);
+                messageInputRef.current?.focus();
+              }}
+              onClose={() => setShowEmoji(false)}
+            />
           </div>
         )}
 
         {showAttach && (
-          <div className="shrink-0 grid grid-cols-4 gap-2 border-t border-purple-400/20 bg-[#160d25] p-3">
+          <div className="shrink-0 grid grid-cols-5 gap-2 border-t border-purple-400/20 bg-[#160d25] p-3">
             <button
               type="button"
               onClick={() => cameraRef.current?.click()}
-              className="flex flex-col items-center gap-1 text-xs text-purple-200 cursor-pointer"
+              className="flex flex-col items-center gap-1 text-[11px] text-purple-200 cursor-pointer"
             >
-              <Camera className="text-fuchsia-300" />
+              <Camera className="text-fuchsia-300" size={20} />
               Camera
             </button>
             <button
               type="button"
               onClick={() => fileRef.current?.click()}
-              className="flex flex-col items-center gap-1 text-xs text-purple-200 cursor-pointer"
+              className="flex flex-col items-center gap-1 text-[11px] text-purple-200 cursor-pointer"
             >
-              <ImageIcon className="text-cyan-300" />
+              <ImageIcon className="text-cyan-300" size={20} />
               Gallery
             </button>
             <button
               type="button"
               onClick={() => videoRef.current?.click()}
-              className="flex flex-col items-center gap-1 text-xs text-purple-200 cursor-pointer"
+              className="flex flex-col items-center gap-1 text-[11px] text-purple-200 cursor-pointer"
             >
-              <FileVideo className="text-pink-300" />
+              <FileVideo className="text-pink-300" size={20} />
               Video
             </button>
             <button
@@ -1609,10 +2016,18 @@ export const ChatScreen: React.FC = () => {
                 setShowAttach(false);
                 messageInputRef.current?.focus();
               }}
-              className="flex flex-col items-center gap-1 text-xs text-purple-200 cursor-pointer"
+              className="flex flex-col items-center gap-1 text-[11px] text-purple-200 cursor-pointer"
             >
-              <LinkIcon className="text-amber-300" />
+              <LinkIcon className="text-amber-300" size={20} />
               Link
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleClearActiveChat()}
+              className="flex flex-col items-center gap-1 text-[11px] text-rose-300 cursor-pointer"
+            >
+              <Trash2 className="text-rose-400" size={20} />
+              Clear Chat
             </button>
           </div>
         )}
@@ -1644,80 +2059,143 @@ export const ChatScreen: React.FC = () => {
           </div>
         )}
 
-        {/* Bottom Message Input Bar & Mobile Keypad Trigger */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            void send();
-          }}
-          onClick={() => messageInputRef.current?.focus()}
-          className="flex shrink-0 items-center gap-2 border-t border-purple-400/25 bg-[#10091d] px-3 py-2.5 pb-3"
-        >
-          {!isGeminiConversation && (
+        {/* 24-Hour Automatic Temporary Ban Banner */}
+        {!isGeminiConversation && isCurrentlyBanned && myBanRecord && (
+          <div
+            data-tick={banTick}
+            className="shrink-0 flex items-center gap-2.5 border-t border-rose-500/40 bg-rose-950/90 px-3.5 py-2.5 text-xs text-rose-100"
+          >
+            <ShieldAlert size={18} className="text-rose-400 shrink-0" />
+            <div className="min-w-0 flex-1">
+              <p className="font-bold text-rose-200">
+                24-Hour Temporary Ban Active ({formatBanRemaining(myBanRecord.bannedUntilMs)} remaining)
+              </p>
+              <p className="text-[10.5px] text-rose-200/80 truncate">
+                Sending inappropriate videos triggers an automatic 24-hour messaging ban.
+              </p>
+            </div>
+          </div>
+        )}
+
+        {/* Bottom Message Input Bar: Live Voice Recorder OR High-Contrast Auto-Correct Input */}
+        {isRecordingVoice ? (
+          <div className="flex shrink-0 items-center justify-between gap-2.5 border-t border-rose-500/40 bg-[#1B0B24] px-3 py-2.5 pb-3">
             <button
               type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setShowAttach((v) => !v);
-              }}
-              className="rounded-full bg-purple-500/15 p-2.5 text-purple-200 cursor-pointer shrink-0"
-              title="Attach media"
+              onClick={() => stopVoiceRecording(true)}
+              className="rounded-full bg-white/10 p-2.5 text-rose-300 hover:bg-rose-500/20 cursor-pointer shrink-0"
+              title="Cancel voice message"
             >
-              <Plus size={19} />
+              <Trash2 size={18} />
             </button>
-          )}
-          <button
-            type="button"
-            onClick={(e) => {
-              e.stopPropagation();
-              setShowEmoji((v) => !v);
+            <div className="flex flex-1 items-center justify-center gap-2 rounded-full bg-rose-950/70 border border-rose-500/40 px-4 py-2">
+              <span className="h-2.5 w-2.5 rounded-full bg-rose-500 animate-ping" />
+              <span className="text-xs font-bold text-rose-100">
+                Recording Voice · {formatVoiceDuration(voiceRecordSec)}
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => stopVoiceRecording(false)}
+              className="rounded-full bg-gradient-to-r from-emerald-500 to-teal-500 px-4 py-2.5 text-xs font-black text-white shadow-md cursor-pointer shrink-0 flex items-center gap-1.5"
+              title="Stop & Send voice note"
+            >
+              <Square size={12} fill="currentColor" />
+              <span>Send</span>
+            </button>
+          </div>
+        ) : (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              void send();
             }}
-            className="text-zinc-400 hover:text-purple-200 cursor-pointer shrink-0"
-            title="Emoji"
+            onClick={() => messageInputRef.current?.focus()}
+            className="flex shrink-0 items-center gap-2 border-t border-purple-400/25 bg-[#10091d] px-3 py-2.5 pb-3"
           >
-            <Smile size={20} />
-          </button>
-          <input
-            ref={messageInputRef}
-            type="text"
-            inputMode="text"
-            enterKeyHint="send"
-            autoComplete="off"
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder={
-              isGeminiConversation
-                ? 'Ask Alpha AI anything...'
-                : isApprovedFirestoreChat
-                ? `Message ${activeConversation.isGroup ? activeConversation.groupName : partner?.displayName || ''}...`
-                : activeIncomingRequest
-                ? 'Write a reply to approve & chat...'
-                : `Send message to ${partner?.displayName || 'user'}...`
-            }
-            className="h-11 min-w-0 flex-1 rounded-full border border-purple-400/30 bg-[#21152f] px-4 text-sm text-white outline-none placeholder:text-zinc-400 focus:border-fuchsia-400"
-          />
-          {!draft.trim() && isApprovedFirestoreChat && !isGeminiConversation && (
+            {!isGeminiConversation && (
+              <button
+                type="button"
+                disabled={isCurrentlyBanned}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  setShowAttach((v) => !v);
+                }}
+                className="rounded-full bg-purple-500/15 p-2.5 text-purple-200 cursor-pointer shrink-0 disabled:opacity-40"
+                title="Attach media"
+              >
+                <Plus size={19} />
+              </button>
+            )}
             <button
               type="button"
+              disabled={!isGeminiConversation && isCurrentlyBanned}
               onClick={(e) => {
                 e.stopPropagation();
-                void send('🎙️ Voice message (0:08)');
+                setShowEmoji((v) => !v);
               }}
-              className="rounded-full bg-white/10 p-2.5 text-purple-200 hover:bg-white/15 cursor-pointer shrink-0"
-              title="Send voice note"
+              className={`cursor-pointer shrink-0 disabled:opacity-40 ${
+                showEmoji ? 'text-amber-300' : 'text-zinc-300 hover:text-purple-200'
+              }`}
+              title="Emoji Picker"
             >
-              <Mic size={18} />
+              <Smile size={21} />
             </button>
-          )}
-          <button
-            type="submit"
-            disabled={!draft.trim() || sendingRequest || (isGeminiConversation && geminiReplying)}
-            aria-label="Send message"
-            className="rounded-full bg-gradient-to-r from-purple-600 to-pink-500 p-3 text-white shadow-md cursor-pointer disabled:opacity-45 shrink-0"
-          >
-            <Send size={17} />
-          </button>
-        </form>
+            <input
+              ref={messageInputRef}
+              type="text"
+              inputMode="text"
+              enterKeyHint="send"
+              autoComplete="on"
+              autoCorrect="on"
+              spellCheck={true}
+              autoCapitalize="sentences"
+              disabled={!isGeminiConversation && isCurrentlyBanned}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder={
+                !isGeminiConversation && isCurrentlyBanned
+                  ? 'Messaging suspended for 24 hours...'
+                  : isGeminiConversation
+                  ? 'Ask Alpha AI anything...'
+                  : isApprovedFirestoreChat
+                  ? `Message ${activeConversation.isGroup ? activeConversation.groupName : partner?.displayName || ''}...`
+                  : activeIncomingRequest
+                  ? 'Write a reply to approve & chat...'
+                  : `Send message to ${partner?.displayName || 'user'}...`
+              }
+              className="h-11 min-w-0 flex-1 rounded-full border border-purple-400/40 bg-[#251738] px-4 text-[14px] font-medium text-white caret-pink-400 outline-none placeholder:text-zinc-400 focus:border-fuchsia-400 disabled:opacity-50"
+            />
+            {!draft.trim() && !isGeminiConversation && (
+              <button
+                type="button"
+                disabled={isCurrentlyBanned || isSendingVoice}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void startVoiceRecording();
+                }}
+                className="rounded-full bg-purple-500/20 border border-purple-400/30 p-2.5 text-purple-100 hover:bg-purple-500/35 cursor-pointer shrink-0 disabled:opacity-40"
+                title="Record voice message"
+              >
+                <Mic size={18} />
+              </button>
+            )}
+            <button
+              type="submit"
+              disabled={
+                !draft.trim() ||
+                sendingRequest ||
+                isSendingVoice ||
+                (!isGeminiConversation && isCurrentlyBanned) ||
+                (isGeminiConversation && geminiReplying)
+              }
+              aria-label="Send message"
+              className="rounded-full bg-gradient-to-r from-purple-600 to-pink-500 p-3 text-white shadow-md cursor-pointer disabled:opacity-45 shrink-0"
+            >
+              <Send size={17} />
+            </button>
+          </form>
+        )}
 
         {toastMsg && (
           <div className="fixed bottom-20 inset-x-4 z-50 mx-auto max-w-sm rounded-2xl border border-purple-400/40 bg-[#1c1033]/95 px-4 py-2.5 text-center text-xs font-bold text-white shadow-2xl">

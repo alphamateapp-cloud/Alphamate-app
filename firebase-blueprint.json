@@ -459,6 +459,7 @@
         "vipTier": { "type": "number" },
         "monthKey": { "type": "string", "maxLength": 16 },
         "weekKey": { "type": "string", "maxLength": 16 },
+        "hourKey": { "type": "string", "maxLength": 24 },
         "receivedGiftCoins": { "type": "number" },
         "receivedDiamonds": { "type": "number" },
         "giftsCount": { "type": "number" },
@@ -469,6 +470,15 @@
         "weeklyGiftsCount": { "type": "number" },
         "weeklyTimeSpentMinutes": { "type": "number" },
         "weeklyScore": { "type": "number" },
+        "hourlyGiftCoins": { "type": "number" },
+        "hourlyDiamonds": { "type": "number" },
+        "hourlyGiftsCount": { "type": "number" },
+        "sentGiftCoins": { "type": "number" },
+        "sentGiftsCount": { "type": "number" },
+        "weeklySentGiftCoins": { "type": "number" },
+        "weeklySentGiftsCount": { "type": "number" },
+        "hourlySentGiftCoins": { "type": "number" },
+        "hourlySentGiftsCount": { "type": "number" },
         "equippedBadgeIds": { "type": "array" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedAtMs": { "type": "number" }
@@ -644,6 +654,7 @@
         "lastMessage": { "type": "string", "maxLength": 4000 },
         "lastSenderId": { "type": "string", "maxLength": 128 },
         "unreadBy": { "type": "object" },
+        "clearedAtBy": { "type": "object" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedAtMs": { "type": "number" }
@@ -982,6 +993,74 @@
         "updatedAt",
         "updatedAtMs"
       ]
+    },
+    "PartyGiftBox": {
+      "title": "PartyGiftBox",
+      "description": "Coin-funded lucky Gift Box dropped inside a Party Room for participants to claim random coin shares",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "roomId": { "type": "string", "maxLength": 128 },
+        "creatorId": { "type": "string", "maxLength": 128 },
+        "creatorName": { "type": "string", "maxLength": 64 },
+        "creatorAvatar": { "type": "string", "maxLength": 512 },
+        "totalCoins": { "type": "number" },
+        "remainingCoins": { "type": "number" },
+        "maxWinners": { "type": "number" },
+        "claimedCount": { "type": "number" },
+        "claimedByUids": { "type": "array" },
+        "claims": { "type": "array" },
+        "message": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["active", "finished"] },
+        "createdAtMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" }
+      },
+      "required": ["id", "roomId", "creatorId", "creatorName", "totalCoins", "remainingCoins", "maxWinners", "claimedCount", "claimedByUids", "claims", "status", "createdAtMs", "expiresAtMs"]
+    },
+    "CoinPurchaseOrder": {
+      "title": "CoinPurchaseOrder",
+      "description": "Direct PKR Coin Purchase order via EasyPaisa, JazzCash, or Bank Transfer at Rs. 2.50 per coin",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "userDisplayName": { "type": "string", "maxLength": 128 },
+        "userUniqueId": { "type": "string", "maxLength": 64 },
+        "coins": { "type": "number" },
+        "bonusCoins": { "type": "number" },
+        "ratePerCoinPkr": { "type": "number" },
+        "totalPkr": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["easypaisa", "jazzcash", "bank_transfer"] },
+        "paymentNumber": { "type": "string", "maxLength": 64 },
+        "accountHolderName": { "type": "string", "maxLength": 128 },
+        "bankName": { "type": "string", "maxLength": 128 },
+        "transactionReference": { "type": "string", "maxLength": 128 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "userId", "userDisplayName", "userUniqueId", "coins", "bonusCoins", "ratePerCoinPkr", "totalPkr", "paymentMethod", "paymentNumber", "accountHolderName", "status", "createdAt", "createdAtMs"]
+    },
+    "VideoModerationReport": {
+      "title": "VideoModerationReport",
+      "description": "Inappropriate chat video moderation report recording automatic 24-hour temporary bans",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "reporterId": { "type": "string", "maxLength": 128 },
+        "chatId": { "type": "string", "maxLength": 128 },
+        "messageId": { "type": "string", "maxLength": 128 },
+        "offenderUserId": { "type": "string", "maxLength": 128 },
+        "offenderName": { "type": "string", "maxLength": 128 },
+        "videoUrl": { "type": "string", "maxLength": 1200 },
+        "reason": { "type": "string", "maxLength": 300 },
+        "banHours": { "type": "number" },
+        "banExpiresAtMs": { "type": "number" },
+        "autoEnforced": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "reporterId", "offenderUserId", "reason", "banHours", "banExpiresAtMs", "autoEnforced", "createdAtMs"]
     }
   },
   "firestore": {
@@ -1132,6 +1211,18 @@
     "/liveStreams/{streamId}/heartEvents/{eventId}": {
       "schema": "HeartEvent",
       "description": "Double-tap heart events inside a live stream"
+    },
+    "/partyRooms/{roomId}/giftBoxes/{boxId}": {
+      "schema": "PartyGiftBox",
+      "description": "Coin-funded lucky Gift Boxes dropped inside a Party Room"
+    },
+    "/coinPurchaseOrders/{orderId}": {
+      "schema": "CoinPurchaseOrder",
+      "description": "Direct PKR Coin Purchase Orders submitted via EasyPaisa, JazzCash, or Bank Transfer"
+    },
+    "/videoModerationReports/{reportId}": {
+      "schema": "VideoModerationReport",
+      "description": "Inappropriate chat video moderation reports and automatic 24-hour temporary ban audit log"
     },
     "/liveStreams/{streamId}/viewers/{viewerId}": {
       "schema": "LiveViewer",

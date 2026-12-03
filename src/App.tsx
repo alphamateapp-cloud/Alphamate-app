@@ -370,7 +370,7 @@ const NativePlatformBridge: React.FC = () => {
         return;
       }
       if (activePartyRoom) {
-        closePartyRoom(false);
+        window.dispatchEvent(new CustomEvent('alphamate:party-back-request'));
         return;
       }
       if (currentScreen === 'live_stream' || activeStream) {
@@ -410,6 +410,27 @@ const NativePlatformBridge: React.FC = () => {
     closePartyRoom,
     closeLiveStream,
   ]);
+
+  // Browser / Mobile Web Back Button Guard when inside a Party Room
+  // Ensures pressing Back inside a party room opens the Leave Room prompt instead of closing/leaving the app.
+  useEffect(() => {
+    if (!activePartyRoom || Capacitor.isNativePlatform()) return;
+    try {
+      window.history.pushState({ alphamatePartyRoomGuard: activePartyRoom.id }, '');
+    } catch {}
+
+    const handlePopState = () => {
+      try {
+        window.history.pushState({ alphamatePartyRoomGuard: activePartyRoom.id }, '');
+      } catch {}
+      window.dispatchEvent(new CustomEvent('alphamate:party-back-request'));
+    };
+
+    window.addEventListener('popstate', handlePopState);
+    return () => {
+      window.removeEventListener('popstate', handlePopState);
+    };
+  }, [activePartyRoom?.id]);
 
   return null;
 };
