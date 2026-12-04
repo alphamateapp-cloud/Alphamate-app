@@ -6,6 +6,7 @@ import {
   notifyFirestoreQuotaExceeded,
 } from './firebase';
 import {
+  arrayRemove,
   arrayUnion,
   collection,
   doc,
@@ -389,6 +390,25 @@ export async function getOrCreateDirectChat(meProfile: ChatProfile, targetProfil
   }
 }
 
+/**
+ * Hide a conversation only for the currently signed-in user.
+ * Messages remain available to the other participant; the thread is hidden from this user's inbox.
+ * When a new message arrives, the sender can restore visibility by clearing hiddenFor in sendChatMessage.
+ */
+export async function removeConversationForMe(chatId: string): Promise<void> {
+  const me = uid();
+  if (!chatId || chatId === 'alphamate_gemini_assistant') {
+    throw new Error('This conversation cannot be removed.');
+  }
+  const clearedAtMs = Date.now();
+  await updateDoc(doc(db, 'chats', chatId), {
+    hiddenFor: arrayUnion(me),
+    [`unreadBy.${me}`]: 0,
+    [`clearedAtBy.${me}`]: clearedAtMs,
+    [`lastHiddenAtBy.${me}`]: clearedAtMs,
+  });
+}
+
 export async function markChatAsRead(chatId: string) {
   const me = uid();
   await updateDoc(doc(db, 'chats', chatId), {
@@ -751,6 +771,8 @@ export async function sendChatMessage(chatId: string, payload: ChatPayload, othe
     lastSenderId: me,
     updatedAt: serverTimestamp(),
     updatedAtMs: nowMs,
+    // A fresh message restores the thread in each participant's inbox after a local removal.
+    hiddenFor: arrayRemove(me, ...otherParticipantIds.filter((id) => id && id !== me)),
   };
   otherParticipantIds.forEach((otherId) => {
     if (otherId && otherId !== me) {

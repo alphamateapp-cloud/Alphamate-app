@@ -2,7 +2,7 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApp } from '../../context/AppContext';
 import { AlphaMateLogo } from '../brand/AlphaMateLogo';
-import { Search, Bell } from 'lucide-react';
+import { Search } from 'lucide-react';
 import { PWAInstallButton } from '../common/PWAInstallButton';
 import { ThemeToggle } from '../common/ThemeToggle';
 
@@ -40,7 +40,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onSearchClick, onNotificationsCl
         />
       </button>
 
-      {/* Zone 2: Action Icons (Install PWA, Theme Toggle, Search & Notification Bell) */}
+      {/* Zone 2: Action Icons (Install PWA, Theme Toggle, Search & Notification Indicator) */}
       <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
         <PWAInstallButton variant="compact" />
         {/* Global Theme Toggle */}
@@ -64,7 +64,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onSearchClick, onNotificationsCl
           title={t('nav.notifications')}
           aria-label={t('nav.notifications')}
         >
-          <Bell className="w-4 h-4" />
+          <span className="relative block h-4 w-4"><span className="absolute left-1/2 top-1/2 h-2.5 w-2.5 -translate-x-1/2 -translate-y-1/2 rounded-full bg-white/80" /></span>
           {unreadNotificationsCount > 0 && (
             <span className="absolute top-1 right-1 w-2.5 h-2.5 rounded-full bg-[#EC4899] ring-2 ring-[#F5F3FA] dark:ring-[#09070F] animate-pulse" />
           )}

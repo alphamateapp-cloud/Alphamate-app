@@ -1117,7 +1117,7 @@ service cloud.firestore {
         && (
           (request.auth.uid in resource.data.participantIds
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'lastMessage', 'lastSenderId', 'updatedAt', 'updatedAtMs', 'unreadBy', 'memberStatus', 'participantProfiles', 'clearedAtBy'
+              'lastMessage', 'lastSenderId', 'updatedAt', 'updatedAtMs', 'unreadBy', 'memberStatus', 'participantProfiles', 'clearedAtBy', 'hiddenFor'
             ]))
           || (resource.data.memberStatus[request.auth.uid] == 'invited'
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberStatus', 'updatedAt', 'updatedAtMs'])
@@ -1323,7 +1323,7 @@ service cloud.firestore {
           && isValidId(messageId)
           && isValidPartyRoomMessage(request.resource.data);
         allow update: if false;
-        allow delete: if isValidId(messageId) && (isPartyHost(roomId) || isOfficialAdmin());
+        allow delete: if isValidId(messageId) && (isPartyHost(roomId) || isPartyModerator(roomId) || isOfficialAdmin()) && resource.data.type in ['room', 'host'];
       }
 
       match /sessions/{sessionId} {
@@ -1354,7 +1354,7 @@ service cloud.firestore {
             && isValidId(messageId)
             && isValidPartyRoomMessage(request.resource.data);
           allow update: if false;
-          allow delete: if isValidId(sessionId) && isValidId(messageId) && (isPartyHost(roomId) || isOfficialAdmin());
+          allow delete: if isValidId(sessionId) && isValidId(messageId) && (isPartyHost(roomId) || isPartyModerator(roomId) || isOfficialAdmin()) && resource.data.type in ['room', 'host'];
         }
       }
 

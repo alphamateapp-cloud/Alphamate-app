@@ -42,7 +42,8 @@ import { LevelBadgeIcon } from '../components/brand/LevelBadgeIcon';
 import { VIRTUAL_GIFTS } from '../data/mockData';
 import { copyToClipboard } from '../utils/clipboard';
 import { uploadPartyRoomCover } from '../services/chatService';
-import { sendPartyRoomMessage, subscribeToPartyRoomMessages } from '../services/partyChatService';
+import { clearPartyRoomCommentHistory, sendPartyRoomMessage, subscribeToPartyRoomMessages } from '../services/partyChatService';
+import { enterPartyPictureInPicture, setPartyPictureInPictureEnabled } from '../services/partyPictureInPicture';
 import { realtimeSocket, RealtimeViewerProfile } from '../services/realtimeSocket';
 import { partyRoomDataService } from '../services/partyRoomDataService';
 import { partyMusicPlayer } from '../services/partyMusicPlayer';
@@ -79,6 +80,7 @@ import {
   Crown,
   Share2,
   X,
+  Minimize2,
   Music,
   Heart,
   Send,
@@ -2052,21 +2054,18 @@ export const PartyRoomsScreen: React.FC = () => {
     ]);
   };
 
-  const handleClearChat = () => {
+  const handleClearChat = async () => {
     if (!canModerate) {
       showToast('Only Host and Moderators can clear chat history! 🛡️');
       return;
     }
-    setChatItems([
-      {
-        id: `clear_${Date.now()}`,
-        sender: { displayName: 'System', avatar: '', isHost: false },
-        text: `🧹 Comment history was cleared by ${isHost ? 'Host' : 'Moderator'}.`,
-        type: 'system',
-        timestamp: 'Just now',
-      },
-    ]);
-    showToast('Comment history cleared! 🧹');
+    try {
+      await clearPartyRoomCommentHistory(activePartyRoom.id, activePartyRoom.sessionId);
+      setChatItems((prev) => prev.filter((item) => item.type === 'gift' || item.type === 'system' || item.isAiBot));
+      showToast('Comment history cleared for everyone in this room! 🧹');
+    } catch (error: any) {
+      showToast(error?.message || 'Unable to clear comment history. Please try again.');
+    }
   };
 
   const handleToggleFollowUser = (targetUser: User) => {
@@ -3483,6 +3482,14 @@ export const PartyRoomsScreen: React.FC = () => {
     }
   }, [activePartyRoom?.id, activePartyRoom?.isHostPresent, realViewersList.length, isHost]);
 
+  // Keep Android PiP armed only while the user is inside an active party room.
+  useEffect(() => {
+    void setPartyPictureInPictureEnabled(Boolean(activePartyRoom?.id));
+    return () => {
+      void setPartyPictureInPictureEnabled(false);
+    };
+  }, [activePartyRoom?.id]);
+
   // Subscribe to real Firestore party-room comments & gift events, hydrate Top Givers,
   // and guarantee room-wide gift animations for EVERY Host, Seated Guest & Viewer in THIS room.
   useEffect(() => {
@@ -4280,6 +4287,18 @@ export const PartyRoomsScreen: React.FC = () => {
                   </button>
                   <button
                     type="button"
+                    onClick={async () => {
+                      const entered = await enterPartyPictureInPicture();
+                      if (!entered) showToast('Picture-in-Picture is not available. Enable it in Android app settings.');
+                    }}
+                    className="w-10 h-10 rounded-full bg-[#090816]/65 backdrop-blur-md border border-white/15 hover:bg-white/15 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-all"
+                    title="Minimize Party"
+                    aria-label="Minimize Party"
+                  >
+                    <Minimize2 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
                     onClick={handleExitClick}
                     className="w-10 h-10 rounded-full bg-[#090816]/65 backdrop-blur-md border border-white/15 hover:bg-white/15 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-all"
                     title="Exit Party Room"
@@ -4870,13 +4889,10 @@ export const PartyRoomsScreen: React.FC = () => {
                   <div />
                 )}
 
-                {chatItems.length > 0 && (
+                {chatItems.length > 0 && canModerate && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setChatItems([]);
-                      showToast('Chat cleared! 🧹');
-                    }}
+                    onClick={handleClearChat}
                     className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-black/50 hover:bg-rose-500/30 border border-white/15 text-[9.5px] font-bold text-zinc-300 hover:text-white cursor-pointer transition-colors"
                     title="Clear Room Chat"
                   >

@@ -1,5 +1,8 @@
 package com.alphamate.liveparty;
 
+import android.app.PictureInPictureParams;
+import android.content.SharedPreferences;
+import android.util.Rational;
 import android.graphics.Color;
 import android.media.AudioManager;
 import android.os.Build;
@@ -35,6 +38,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(AgoraPartyPlugin.class);
         registerPlugin(SystemInsetsPlugin.class);
         registerPlugin(DeviceSecurityPlugin.class);
+        registerPlugin(PartyPictureInPicturePlugin.class);
         super.onCreate(savedInstanceState);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         configureSafeAreaSystemBars();
@@ -59,6 +63,26 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         configureSafeAreaSystemBars();
+    }
+
+    /**
+     * When the user presses Home or switches to another app during an active party,
+     * enter Android PiP instead of leaving the room's WebView as a normal background task.
+     */
+    @Override
+    public void onUserLeaveHint() {
+        super.onUserLeaveHint();
+        try {
+            SharedPreferences prefs = getSharedPreferences("AlphaMatePiP", MODE_PRIVATE);
+            if (prefs.getBoolean("enabled", false) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                PictureInPictureParams params = new PictureInPictureParams.Builder()
+                    .setAspectRatio(new Rational(9, 16))
+                    .build();
+                enterPictureInPictureMode(params);
+            }
+        } catch (Exception ignored) {
+            // PiP is optional and must never interrupt leaving the app.
+        }
     }
 
     /**

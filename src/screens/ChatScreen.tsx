@@ -18,6 +18,7 @@ import {
   deleteChatMessage,
   editChatMessage,
   clearChatForMe,
+  removeConversationForMe,
   getLocalChatClearedAt,
   detectInappropriateVideoContent,
   getMessagingBanRecord,
@@ -229,6 +230,8 @@ export const ChatScreen: React.FC = () => {
   const [showAttach, setShowAttach] = useState(false);
   const [callState, setCallState] = useState<'idle' | 'voice' | 'video'>('idle');
   const [localGroups, setLocalGroups] = useState<Conversation[]>([]);
+  const [conversationAction, setConversationAction] = useState<Conversation | null>(null);
+  const conversationPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [firebaseChats, setFirebaseChats] = useState<Conversation[]>([]);
   const [firebaseMessages, setFirebaseMessages] = useState<LocalMessage[]>([]);
   const [foundUsers, setFoundUsers] = useState<User[]>([]);
@@ -442,9 +445,17 @@ export const ChatScreen: React.FC = () => {
         )
       );
 
-      unsubscribeChats = subscribeToMyChats((items) =>
+      unsubscribeChats = subscribeToMyChats((items) => {
+        setClearedAtByChat((prev) => {
+          const next = { ...prev };
+          items.forEach((item: any) => {
+            const clearedAt = Number(item.clearedAtBy?.[currentUser.id] || 0);
+            if (clearedAt > 0) next[item.id] = Math.max(next[item.id] || 0, clearedAt);
+          });
+          return next;
+        });
         setFirebaseChats(
-          items.map((item: any) => {
+          items.filter((item: any) => !(item.hiddenFor || []).includes(currentUser.id)).map((item: any) => {
             const otherId = (item.participantIds || []).find((id: string) => id !== currentUser.id);
             const profile = item.participantProfiles?.[otherId] || {};
             const directoryFallback = directoryUsers.find((u) => u.id === otherId);
@@ -482,8 +493,8 @@ export const ChatScreen: React.FC = () => {
               messages: [],
             } as Conversation;
           })
-        )
-      );
+        );
+      });
       unsubscribeGroupInvites = subscribeToMyGroupInvites(setGroupInvites);
       setChatPresence(true).catch(() => {});
     } catch (error) {
@@ -2507,7 +2518,29 @@ export const ChatScreen: React.FC = () => {
               <button
                 key={c.id}
                 type="button"
-                onClick={() => openConversation(c)}
+                onClick={() => {
+                  if (conversationAction?.id === c.id) {
+                    setConversationAction(null);
+                    return;
+                  }
+                  openConversation(c);
+                }}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  if (c.id !== GEMINI_ASSISTANT_CONVERSATION_ID) setConversationAction(c);
+                }}
+                onTouchStart={() => {
+                  if (c.id === GEMINI_ASSISTANT_CONVERSATION_ID) return;
+                  conversationPressTimer.current = setTimeout(() => setConversationAction(c), 550);
+                }}
+                onTouchEnd={() => {
+                  if (conversationPressTimer.current) clearTimeout(conversationPressTimer.current);
+                  conversationPressTimer.current = null;
+                }}
+                onTouchMove={() => {
+                  if (conversationPressTimer.current) clearTimeout(conversationPressTimer.current);
+                  conversationPressTimer.current = null;
+                }}
                 className="flex w-full items-center gap-3 border-b border-purple-400/10 px-2 py-3.5 text-left hover:bg-white/[0.03] cursor-pointer"
               >
                 <div className="relative shrink-0">
@@ -2567,6 +2600,37 @@ export const ChatScreen: React.FC = () => {
       {toastMsg && (
         <div className="fixed bottom-20 inset-x-4 z-50 mx-auto max-w-sm rounded-2xl border border-purple-400/40 bg-[#1c1033]/95 px-4 py-2.5 text-center text-xs font-bold text-white shadow-2xl">
           {toastMsg}
+        </div>
+      )}
+
+      {conversationAction && (
+        <div className="fixed inset-0 z-[120] flex items-end justify-center bg-black/60 p-4" onClick={() => setConversationAction(null)}>
+          <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#171022] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
+            <div className="mb-3 text-sm font-bold text-white">Chat options</div>
+            <button
+              type="button"
+              className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-rose-300 hover:bg-rose-500/10"
+              onClick={async () => {
+                const selected = conversationAction;
+                setConversationAction(null);
+                if (!selected) return;
+                if (!window.confirm(`Remove chat with ${selected.isGroup ? selected.groupName : selected.user?.displayName || 'this user'} from your inbox?`)) return;
+                try {
+                  if (selected.id.startsWith('local_')) {
+                    setLocalGroups((prev) => prev.filter((item) => item.id !== selected.id));
+                  } else {
+                    await removeConversationForMe(selected.id);
+                  }
+                  if (activeConversation?.id === selected.id) openConversation(null);
+                } catch (error: any) {
+                  window.alert(error?.message || 'Unable to remove this chat. Please try again.');
+                }
+              }}
+            >
+              <Trash2 size={17} /> Delete / Remove Chat
+            </button>
+            <button type="button" className="mt-1 w-full rounded-xl px-3 py-2 text-sm text-zinc-300 hover:bg-white/5" onClick={() => setConversationAction(null)}>Cancel</button>
+          </div>
         </div>
       )}
 

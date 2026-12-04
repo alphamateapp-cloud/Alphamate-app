@@ -6814,7 +6814,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       realtimeSocket.removePartyRoom(normalizedRoom.id);
       console.error('Failed to create party room:', err);
       let msg = 'Unable to save Party Room to database.';
-      if (err instanceof Error && err.message) {
+      const firestoreCode = String(err?.code || '').toLowerCase();
+      if (
+        firestoreCode === 'permission-denied' ||
+        /missing or insufficient permissions/i.test(String(err?.message || ''))
+      ) {
+        msg =
+          'Firebase permission denied while creating the Party Room. Please verify that the latest firestore.rules are deployed to the same Firebase project and named Firestore database used by this app. Also check users/' +
+          firebaseUid +
+          ' for an active party restriction (partyDisabled / partySuspended / partyRestricted). No moderation restriction has been bypassed.';
+      } else if (err instanceof Error && err.message) {
         try {
           const parsed = JSON.parse(err.message);
           msg = parsed.error || err.message;

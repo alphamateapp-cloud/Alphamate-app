@@ -9,7 +9,7 @@ import {
   OperationType,
 } from './firebase';
 import { sanitizeAvatarString } from '../utils/imageCompressor';
-import { addDoc, collection, doc, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc } from 'firebase/firestore';
+import { addDoc, collection, deleteDoc, doc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore';
 
 export type PartyRoomMessage = {
   id: string;
@@ -199,5 +199,36 @@ export async function sendPartyRoomMessage(
   } catch (error: any) {
     if (error?.code === 'not-found') return;
     handleBackgroundWriteError(error, OperationType.CREATE, docPath);
+  }
+}
+
+
+/**
+ * Permanently clears the current party-session comment history for everyone in the room.
+ * Caller must be the host or an authorized moderator; Firestore rules must enforce the same role check.
+ * Gift/system records are retained to avoid deleting gift accounting/animation history.
+ */
+export async function clearPartyRoomCommentHistory(roomId: string, sessionId?: string): Promise<void> {
+  const currentUid = auth.currentUser?.uid;
+  if (!currentUid) throw new Error('Please sign in to manage room comments.');
+  if (!roomId) throw new Error('Party room not found.');
+
+  const roomRef = doc(db, 'partyRooms', roomId);
+  const roomSnap = await import('firebase/firestore').then(({ getDoc }) => getDoc(roomRef));
+  if (!roomSnap.exists()) throw new Error('Party room is no longer available.');
+  const room = roomSnap.data() as any;
+  const isHost = room.host?.id === currentUid || room.hostId === currentUid || room.ownerId === currentUid;
+  const isModerator = Array.isArray(room.moderatorIds) && room.moderatorIds.includes(currentUid);
+  if (!isHost && !isModerator) throw new Error('Only the host or an authorized moderator can clear comments.');
+
+  const { colRef } = getMessagesCollectionRef(roomId, sessionId);
+  // Drain the entire live session in pages. A single limit(450) silently left older
+  // comments behind in busy rooms, making "Clear Chat" look incomplete to viewers.
+  while (true) {
+    const snapshot = await getDocs(query(colRef, where('type', 'in', ['room', 'host']), limit(450)));
+    if (snapshot.empty) break;
+    const batch = writeBatch(db);
+    snapshot.docs.forEach((item) => batch.delete(item.ref));
+    await batch.commit();
   }
 }

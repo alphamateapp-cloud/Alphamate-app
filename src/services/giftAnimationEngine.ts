@@ -645,7 +645,7 @@ function sortUnifiedGifts(list: UnifiedGiftConfig[]): UnifiedGiftConfig[] {
 }
 
 /**
- * Idempotent background Firestore sync for the official 10 Alpha Mate animated gifts.
+ * Idempotent background Firestore sync for the official Alpha Mate animated gift catalog.
  * - Runs automatically when Official Admin (`alphamateapp@gmail.com`) is authenticated —
  *   no need to open the Admin Panel.
  * - Writes ONLY missing 10-gift docs (or upgrades pre-v2 static stubs matching those 10 IDs).
@@ -667,7 +667,7 @@ export async function syncAlphaMate10GiftsToFirestoreIfAdmin(
   const toWrite = ALPHA_MATE_10_ANIMATED_GIFTS.filter((packGift) => {
     const existing = existingMap.get(packGift.id);
     if (!existing) return true;
-    // Upgrade pre-v2 or static-only stub matching one of the 10 official IDs so its WEBM plays
+    // Upgrade pre-v2 or static-only stub matching one of the official catalog IDs so its WEBM plays
     if ((existing.schemaVersion ?? 1) < UNIFIED_GIFT_SCHEMA_VERSION || existing.giftKind !== 'animated') {
       return existing.status === 'published';
     }
@@ -694,8 +694,8 @@ export async function syncAlphaMate10GiftsToFirestoreIfAdmin(
       {
         initialized: true,
         schemaVersion: UNIFIED_GIFT_SCHEMA_VERSION,
-        alphaMate10PackImportedAt: new Date().toISOString(),
-        alphaMate10PackCount: ALPHA_MATE_10_ANIMATED_GIFTS.length,
+        alphaMateAnimatedPackImportedAt: new Date().toISOString(),
+        alphaMateAnimatedPackCount: ALPHA_MATE_10_ANIMATED_GIFTS.length,
         updatedAt: new Date().toISOString(),
       },
       { merge: true }
@@ -704,7 +704,7 @@ export async function syncAlphaMate10GiftsToFirestoreIfAdmin(
     alphaMate10SyncAttemptedForUid = currentUser.uid;
     return { syncedCount: toWrite.length, skipped: false };
   } catch (error) {
-    console.warn('[UnifiedGiftCatalog] Auto-sync of 10 animated gifts skipped:', error);
+    console.warn('[UnifiedGiftCatalog] Auto-sync of official animated gifts skipped:', error);
     return { syncedCount: 0, skipped: true };
   } finally {
     alphaMate10SyncInFlight = false;
@@ -715,8 +715,8 @@ export async function syncAlphaMate10GiftsToFirestoreIfAdmin(
  * SINGLE UNIFIED REAL-TIME GIFT CATALOG SUBSCRIPTION (`/gifts` canonical collection).
  * - Subscribes to EVERY document in `/gifts` (both static and animated) without filtering out
  *   pre-v2 docs missing `priority`, guaranteeing 100% visibility in Admin Catalog.
- * - Always merges the official 10 Alpha Mate animated gifts (`ALPHA_MATE_10_ANIMATED_GIFTS`)
- *   so all 10 PNG thumbnails & WEBM animations work immediately in Live & Party rooms
+ * - Always merges the official Alpha Mate animated gift catalog (`ALPHA_MATE_10_ANIMATED_GIFTS`, including 18 newly added gifts)
+ *   so all official PNG thumbnails & WEBM animations work immediately in Live & Party rooms
  *   without depending on the Admin panel, while preserving every existing gift.
  * - Performs a one-time read-only discovery check against deprecated `/advancedGifts` so any
  *   unmigrated animated gifts remain visible until Admin runs one-click schema unification.
@@ -752,7 +752,7 @@ export function subscribeToUnifiedGiftCatalog(
     if (disposed) return;
     const merged = new Map<string, UnifiedGiftConfig>();
 
-    // 1. Seed the official 10 Alpha Mate animated gifts first so all 10 PNG thumbnails & WEBM
+    // 1. Seed the official Alpha Mate animated gift catalog first so all 10 PNG thumbnails & WEBM
     //    animations are immediately live for every room participant (independent of Admin Panel).
     for (const packGift of ALPHA_MATE_10_ANIMATED_GIFTS) {
       merged.set(packGift.id, packGift);
@@ -775,7 +775,7 @@ export function subscribeToUnifiedGiftCatalog(
         ((docItem.schemaVersion ?? 1) < UNIFIED_GIFT_SCHEMA_VERSION || docItem.giftKind !== 'animated') &&
         docItem.status === 'published'
       ) {
-        // Existing pre-v2 static stub matching one of the 10 official IDs: upgrade with real WEBM + PNG
+        // Existing pre-v2 static stub matching one of the official catalog IDs: upgrade with real WEBM + PNG
         merged.set(id, {
           ...officialPackMatch,
           name: docItem.name || officialPackMatch.name,
