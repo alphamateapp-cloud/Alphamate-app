@@ -219,7 +219,12 @@ export async function clearPartyRoomCommentHistory(roomId: string, sessionId?: s
   const room = roomSnap.data() as any;
   const isHost = room.host?.id === currentUid || room.hostId === currentUid || room.ownerId === currentUid;
   const isModerator = Array.isArray(room.moderatorIds) && room.moderatorIds.includes(currentUid);
-  if (!isHost && !isModerator) throw new Error('Only the host or an authorized moderator can clear comments.');
+  const isOfficialAdmin =
+    auth.currentUser?.email?.toLowerCase() === 'alphamateapp@gmail.com' &&
+    auth.currentUser?.emailVerified === true;
+  if (!isHost && !isModerator && !isOfficialAdmin) {
+    throw new Error('Only the host or an authorized moderator can clear comments.');
+  }
 
   const { colRef } = getMessagesCollectionRef(roomId, sessionId);
   // Drain the entire live session in pages. A single limit(450) silently left older

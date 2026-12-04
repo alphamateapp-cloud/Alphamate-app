@@ -106,7 +106,7 @@ export const GiftCacheBadge: React.FC<GiftCacheBadgeProps> = React.memo(({
     return (
       <span
         title="Saved on device for instant lag-free playback"
-        className="absolute bottom-1 right-1 w-4 h-4 rounded-full bg-emerald-500/90 text-white flex items-center justify-center pointer-events-none"
+        className="absolute bottom-1 right-1 z-10 w-4 h-4 rounded-full bg-emerald-500/90 text-white flex items-center justify-center pointer-events-none"
       >
         <Check className="w-2.5 h-2.5 stroke-[3]" />
       </span>
@@ -121,7 +121,7 @@ export const GiftCacheBadge: React.FC<GiftCacheBadgeProps> = React.memo(({
         e.stopPropagation();
         void downloadGiftToLocalCache(gift);
       }}
-      className="absolute bottom-1 right-1 w-4 h-4 rounded-full bg-black/70 hover:bg-purple-600 border border-white/25 text-zinc-200 hover:text-white flex items-center justify-center cursor-pointer"
+      className="absolute bottom-1 right-1 z-10 w-4 h-4 rounded-full bg-black/70 hover:bg-purple-600 border border-white/25 text-zinc-200 hover:text-white flex items-center justify-center cursor-pointer"
     >
       {downloading ? (
         <Loader2 className="w-2.5 h-2.5 animate-spin text-amber-300" />

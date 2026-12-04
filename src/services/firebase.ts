@@ -1402,15 +1402,28 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
     };
 
     const sanitizedPayload = stripUndefinedFields(sanitizedRoom);
+    const executeWrite = () =>
+      options?.overwrite
+        ? setDoc(doc(db, 'partyRooms', room.id), sanitizedPayload)
+        : setDoc(doc(db, 'partyRooms', room.id), sanitizedPayload, { merge: true });
+
     // Issue a SINGLE Firestore write so we never double-queue writes on slow connections.
     // Firestore SDK automatically queues & flushes this write if the connection briefly lags.
-    const writePromise = options?.overwrite
-      ? setDoc(doc(db, 'partyRooms', room.id), sanitizedPayload)
-      : setDoc(doc(db, 'partyRooms', room.id), sanitizedPayload, { merge: true });
+    let writePromise = executeWrite();
 
     try {
       await withFirestoreTimeout(writePromise, 10000, 'Party Room sync');
-    } catch (err) {
+    } catch (err: any) {
+      if (err?.code === 'permission-denied' && auth.currentUser) {
+        try {
+          await auth.currentUser.getIdToken(true);
+          writePromise = executeWrite();
+          await withFirestoreTimeout(writePromise, 10000, 'Party Room sync retry');
+          return;
+        } catch (retryErr) {
+          err = retryErr;
+        }
+      }
       if (isTransientFirestoreNetworkError(err)) {
         // Keep the queued SDK write alive in the background and report only real delayed errors
         // (e.g. permission-denied or quota) without blocking the host from launching the room.

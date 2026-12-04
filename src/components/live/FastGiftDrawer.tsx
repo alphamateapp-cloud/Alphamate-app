@@ -26,10 +26,8 @@ const FastGiftCard: React.FC<FastGiftCardProps> = React.memo(
     const isEpic = showTierBadges && !isTestGift && cost >= 1999 && !isMythic;
 
     return (
-      <button
-        type="button"
-        onClick={() => onSelect(gift)}
-        className={`relative rounded-2xl p-2 flex flex-col items-center justify-center text-center cursor-pointer select-none ${
+      <div
+        className={`relative rounded-2xl select-none ${
           isSelected
             ? 'bg-[#2C164F] border-2 border-[#EC4899]'
             : isTestGift
@@ -38,41 +36,47 @@ const FastGiftCard: React.FC<FastGiftCardProps> = React.memo(
         }`}
         style={{ contain: 'layout style' }}
       >
-        {isTestGift && (
-          <span className="absolute -top-1.5 -right-1 px-1.5 rounded bg-cyan-600 text-[7px] font-black text-white">
-            TEST
+        <button
+          type="button"
+          onClick={() => onSelect(gift)}
+          className="w-full h-full rounded-2xl p-2 flex flex-col items-center justify-center text-center cursor-pointer"
+        >
+          {isTestGift && (
+            <span className="absolute -top-1.5 -right-1 px-1.5 rounded bg-cyan-600 text-[7px] font-black text-white">
+              TEST
+            </span>
+          )}
+          {!isTestGift && isAdvanced && (
+            <span className="absolute -top-1.5 -left-1 px-1 rounded bg-emerald-600 text-[6.5px] font-black text-white uppercase">
+              {gift.advancedConfig?.format}
+            </span>
+          )}
+          {isMythic && (
+            <span className="absolute -top-1.5 -right-1 px-1 rounded bg-red-600 text-[7px] font-black text-white">
+              MYTHIC
+            </span>
+          )}
+          {isEpic && (
+            <span className="absolute -top-1.5 -right-1 px-1 rounded bg-purple-600 text-[7px] font-black text-white">
+              VIP
+            </span>
+          )}
+          <GiftIconImage
+            gift={gift}
+            className="w-10 h-10 object-contain mb-1"
+            emojiClassName="text-2xl mb-1"
+          />
+          <span className="text-[10px] font-bold text-white truncate w-full">{gift.name}</span>
+          <span className="text-[10px] text-amber-400 font-semibold mt-0.5 tabular-nums">
+            {cost.toLocaleString()}
           </span>
-        )}
-        {!isTestGift && isAdvanced && (
-          <span className="absolute -top-1.5 -left-1 px-1 rounded bg-emerald-600 text-[6.5px] font-black text-white uppercase">
-            {gift.advancedConfig?.format}
-          </span>
-        )}
-        {isMythic && (
-          <span className="absolute -top-1.5 -right-1 px-1 rounded bg-red-600 text-[7px] font-black text-white">
-            MYTHIC
-          </span>
-        )}
-        {isEpic && (
-          <span className="absolute -top-1.5 -right-1 px-1 rounded bg-purple-600 text-[7px] font-black text-white">
-            VIP
-          </span>
-        )}
-        <GiftIconImage
-          gift={gift}
-          className="w-10 h-10 object-contain mb-1"
-          emojiClassName="text-2xl mb-1"
-        />
-        <span className="text-[10px] font-bold text-white truncate w-full">{gift.name}</span>
-        <span className="text-[10px] text-amber-400 font-semibold mt-0.5 tabular-nums">
-          {cost.toLocaleString()}
-        </span>
+        </button>
         <GiftCacheBadge
           gift={gift}
           cachedOverride={isCached}
           downloadingOverride={isDownloading}
         />
-      </button>
+      </div>
     );
   }
 );

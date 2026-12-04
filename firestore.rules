@@ -123,7 +123,8 @@ service cloud.firestore {
     }
 
     function isCurrentUserAllowedForLive() {
-      return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+      return isOfficialAdmin()
+        || !exists(/databases/$(database)/documents/users/$(request.auth.uid))
         || (
           !isUserDocHardBlocked(get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
           && !(
@@ -136,7 +137,8 @@ service cloud.firestore {
     }
 
     function isCurrentUserAllowedForParty() {
-      return !exists(/databases/$(database)/documents/users/$(request.auth.uid))
+      return isOfficialAdmin()
+        || !exists(/databases/$(database)/documents/users/$(request.auth.uid))
         || (
           !isUserDocHardBlocked(get(/databases/$(database)/documents/users/$(request.auth.uid)).data)
           && !(
@@ -1097,7 +1099,9 @@ service cloud.firestore {
             && request.resource.data.status in ['accepted', 'rejected', 'blocked']
             && (!('chatId' in request.resource.data) || isNonEmptyString(request.resource.data.chatId, 1, 128)))
         );
-      allow delete: if false;
+      allow delete: if isSignedIn()
+        && isValidId(requestId)
+        && resource.data.senderId == request.auth.uid;
     }
 
     match /chats/{chatId} {
@@ -1117,7 +1121,7 @@ service cloud.firestore {
         && (
           (request.auth.uid in resource.data.participantIds
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'lastMessage', 'lastSenderId', 'updatedAt', 'updatedAtMs', 'unreadBy', 'memberStatus', 'participantProfiles', 'clearedAtBy', 'hiddenFor'
+              'lastMessage', 'lastSenderId', 'updatedAt', 'updatedAtMs', 'unreadBy', 'memberStatus', 'participantProfiles', 'clearedAtBy', 'hiddenFor', 'lastHiddenAtBy', 'deletedBy'
             ]))
           || (resource.data.memberStatus[request.auth.uid] == 'invited'
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberStatus', 'updatedAt', 'updatedAtMs'])
@@ -1197,12 +1201,46 @@ service cloud.firestore {
           roomId == ('party_host_' + request.auth.uid)
           || (
             exists(/databases/$(database)/documents/partyRooms/$(roomId))
-            && 'host' in get(/databases/$(database)/documents/partyRooms/$(roomId)).data
-            && get(/databases/$(database)/documents/partyRooms/$(roomId)).data.host is map
-            && 'id' in get(/databases/$(database)/documents/partyRooms/$(roomId)).data.host
-            && get(/databases/$(database)/documents/partyRooms/$(roomId)).data.host.id == request.auth.uid
+            && (
+              (
+                'host' in get(/databases/$(database)/documents/partyRooms/$(roomId)).data
+                && get(/databases/$(database)/documents/partyRooms/$(roomId)).data.host is map
+                && 'id' in get(/databases/$(database)/documents/partyRooms/$(roomId)).data.host
+                && get(/databases/$(database)/documents/partyRooms/$(roomId)).data.host.id == request.auth.uid
+              )
+              || (
+                'hostId' in get(/databases/$(database)/documents/partyRooms/$(roomId)).data
+                && get(/databases/$(database)/documents/partyRooms/$(roomId)).data.hostId == request.auth.uid
+              )
+              || (
+                'ownerId' in get(/databases/$(database)/documents/partyRooms/$(roomId)).data
+                && get(/databases/$(database)/documents/partyRooms/$(roomId)).data.ownerId == request.auth.uid
+              )
+            )
           )
         );
+    }
+
+    function isPartyModerator(roomId) {
+      return isSignedIn()
+        && isValidId(roomId)
+        && exists(/databases/$(database)/documents/partyRooms/$(roomId))
+        && 'moderatorIds' in get(/databases/$(database)/documents/partyRooms/$(roomId)).data
+        && get(/databases/$(database)/documents/partyRooms/$(roomId)).data.moderatorIds is list
+        && request.auth.uid in get(/databases/$(database)/documents/partyRooms/$(roomId)).data.moderatorIds;
+    }
+
+    function isValidPartyRoomMessageEdit() {
+      return isSignedIn()
+        && resource.data.senderId == request.auth.uid
+        && resource.data.type in ['room', 'host']
+        && request.resource.data.senderId == resource.data.senderId
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'edited', 'editedAtMs'])
+        && request.resource.data.text is string
+        && request.resource.data.text.size() >= 1
+        && request.resource.data.text.size() <= 2000
+        && (!('edited' in request.resource.data) || request.resource.data.edited == true)
+        && (!('editedAtMs' in request.resource.data) || request.resource.data.editedAtMs is number);
     }
 
     function isValidPartyHeartStat(data) {
@@ -1259,11 +1297,16 @@ service cloud.firestore {
       allow list: if isSignedIn() || ('isActive' in resource.data && resource.data.isActive == true);
       allow create: if isSignedIn()
         && isValidId(roomId)
-        && 'host' in request.resource.data
-        && request.resource.data.host is map
-        && 'id' in request.resource.data.host
-        && request.resource.data.host.id == request.auth.uid
-        && isCurrentUserAllowedForParty();
+        && (
+          isOfficialAdmin()
+          || (
+            'host' in request.resource.data
+            && request.resource.data.host is map
+            && 'id' in request.resource.data.host
+            && request.resource.data.host.id == request.auth.uid
+            && isCurrentUserAllowedForParty()
+          )
+        );
       allow update: if isSignedIn() && isValidId(roomId) && (
         isOfficialAdmin()
         || (
@@ -1291,7 +1334,7 @@ service cloud.firestore {
         )
         || (
           isCurrentUserAllowedForParty()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seats', 'updatedAt', 'activeViewers', 'totalGiftCoins', 'lastSeenAtMs'])
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seats', 'updatedAt', 'activeViewers', 'totalGiftCoins', 'lastSeenAt', 'lastSeenAtMs'])
         )
       );
       allow delete: if isSignedIn() && isValidId(roomId) && (
@@ -1322,8 +1365,18 @@ service cloud.firestore {
           && isValidId(roomId)
           && isValidId(messageId)
           && isValidPartyRoomMessage(request.resource.data);
-        allow update: if false;
-        allow delete: if isValidId(messageId) && (isPartyHost(roomId) || isPartyModerator(roomId) || isOfficialAdmin()) && resource.data.type in ['room', 'host'];
+        allow update: if isValidId(roomId)
+          && isValidId(messageId)
+          && isValidPartyRoomMessageEdit();
+        allow delete: if isSignedIn()
+          && isValidId(roomId)
+          && isValidId(messageId)
+          && (
+            isPartyHost(roomId)
+            || isOfficialAdmin()
+            || (isPartyModerator(roomId) && resource.data.type in ['room', 'host'])
+            || (resource.data.senderId == request.auth.uid && resource.data.type in ['room', 'host'])
+          );
       }
 
       match /sessions/{sessionId} {
@@ -1353,8 +1406,20 @@ service cloud.firestore {
             && isValidId(sessionId)
             && isValidId(messageId)
             && isValidPartyRoomMessage(request.resource.data);
-          allow update: if false;
-          allow delete: if isValidId(sessionId) && isValidId(messageId) && (isPartyHost(roomId) || isPartyModerator(roomId) || isOfficialAdmin()) && resource.data.type in ['room', 'host'];
+          allow update: if isValidId(roomId)
+            && isValidId(sessionId)
+            && isValidId(messageId)
+            && isValidPartyRoomMessageEdit();
+          allow delete: if isSignedIn()
+            && isValidId(roomId)
+            && isValidId(sessionId)
+            && isValidId(messageId)
+            && (
+              isPartyHost(roomId)
+              || isOfficialAdmin()
+              || (isPartyModerator(roomId) && resource.data.type in ['room', 'host'])
+              || (resource.data.senderId == request.auth.uid && resource.data.type in ['room', 'host'])
+            );
         }
       }
 
@@ -1660,30 +1725,30 @@ service cloud.firestore {
         && data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10
         && data.giftKind in ['static', 'animated']
         && isNonEmptyString(data.name, 1, 100)
-        && (!('description' in data) || (data.description is string && data.description.size() <= 500))
+        && (!('description' in data) || (data.description is string && data.description.size() <= 1000))
         && isNonEmptyString(data.category, 1, 64)
         && data.coins is number && data.coins >= 1 && data.coins <= 10000000
         && (!('costInCoins' in data) || (data.costInCoins is number && data.costInCoins >= 1 && data.costInCoins <= 10000000))
         && (!('price' in data) || (data.price is number && data.price >= 1 && data.price <= 10000000))
         && (!('tier' in data) || data.tier in ['common', 'rare', 'epic', 'legendary', 'mythic'])
-        && (!('icon' in data) || (data.icon is string && data.icon.size() <= 32))
-        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 2048))
-        && (!('previewImageUrl' in data) || (data.previewImageUrl is string && data.previewImageUrl.size() <= 2048))
-        && (!('iconUrl' in data) || (data.iconUrl is string && data.iconUrl.size() <= 2048))
-        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 2048))
+        && (!('icon' in data) || (data.icon is string && data.icon.size() <= 64))
+        && (!('thumbnailUrl' in data) || (data.thumbnailUrl is string && data.thumbnailUrl.size() <= 4096))
+        && (!('previewImageUrl' in data) || (data.previewImageUrl is string && data.previewImageUrl.size() <= 4096))
+        && (!('iconUrl' in data) || (data.iconUrl is string && data.iconUrl.size() <= 4096))
+        && (!('imageUrl' in data) || (data.imageUrl is string && data.imageUrl.size() <= 4096))
         && (
           (data.giftKind == 'static' && data.format in ['static', 'png'])
           || (data.giftKind == 'animated' && data.format in ['webm', 'svga', 'mov', 'mp4', 'svg', 'gif'])
         )
         && (!('animationFormat' in data) || data.animationFormat in ['static', 'png', 'webm', 'svga', 'mov', 'mp4', 'svg', 'gif'])
         && (!('animationType' in data) || data.animationType in ['sparkle', 'heart', 'car', 'rocket', 'crown', 'dragon', 'yacht', 'ring'])
-        && (!('originalFileUrl' in data) || (data.originalFileUrl is string && data.originalFileUrl.size() <= 2048))
-        && (!('optimizedFileUrl' in data) || (data.optimizedFileUrl is string && data.optimizedFileUrl.size() <= 2048))
-        && (!('animationUrl' in data) || (data.animationUrl is string && data.animationUrl.size() <= 2048))
-        && (data.giftKind == 'static' || ('animationUrl' in data && isNonEmptyString(data.animationUrl, 1, 2048)))
-        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 2048))
-        && (!('webmUrl' in data) || (data.webmUrl is string && data.webmUrl.size() <= 2048))
-        && (!('svgaUrl' in data) || (data.svgaUrl is string && data.svgaUrl.size() <= 2048))
+        && (!('originalFileUrl' in data) || (data.originalFileUrl is string && data.originalFileUrl.size() <= 4096))
+        && (!('optimizedFileUrl' in data) || (data.optimizedFileUrl is string && data.optimizedFileUrl.size() <= 4096))
+        && (!('animationUrl' in data) || (data.animationUrl is string && data.animationUrl.size() <= 4096))
+        && (data.giftKind == 'static' || ('animationUrl' in data && isNonEmptyString(data.animationUrl, 1, 4096)))
+        && (!('videoUrl' in data) || (data.videoUrl is string && data.videoUrl.size() <= 4096))
+        && (!('webmUrl' in data) || (data.webmUrl is string && data.webmUrl.size() <= 4096))
+        && (!('svgaUrl' in data) || (data.svgaUrl is string && data.svgaUrl.size() <= 4096))
         && data.displayMode in ['transparent', 'semi_transparent', 'overlay_background']
         && data.transparencyStatus in ['alpha_verified', 'alpha_limited_gif', 'opaque_no_alpha', 'unknown']
         && data.opacity is number && data.opacity >= 10 && data.opacity <= 100
@@ -1692,8 +1757,8 @@ service cloud.firestore {
         && data.playbackSpeed is number && data.playbackSpeed >= 0.5 && data.playbackSpeed <= 2.0
         && data.position in ['center', 'top', 'bottom', 'fullscreen']
         && data.scale is number && data.scale >= 0.4 && data.scale <= 1.5
-        && data.priority is number && data.priority >= 1 && data.priority <= 100
-        && (!('order' in data) || (data.order is number && data.order >= 1 && data.order <= 100))
+        && data.priority is number && data.priority >= 1 && data.priority <= 1000
+        && (!('order' in data) || (data.order is number && data.order >= 1 && data.order <= 1000))
         && (!('enableParticles' in data) || data.enableParticles is bool)
         && (!('enableSound' in data) || data.enableSound is bool)
         && (!('edgeFeather' in data) || data.edgeFeather is bool)

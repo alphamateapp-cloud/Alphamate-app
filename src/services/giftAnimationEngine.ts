@@ -824,64 +824,129 @@ export function subscribeToUnifiedGiftCatalog(
     }
   };
 
-  // Canonical `/gifts` real-time listener
-  const unsubscribeCatalog = onSnapshot(
-    collection(db, UNIFIED_GIFTS_COLLECTION),
-    (snapshot) => {
-      const next = new Map<string, UnifiedGiftConfig>();
-      snapshot.forEach((docSnap) => {
-        const data = docSnap.data();
-        if (!data) return;
-        next.set(docSnap.id, normalizeUnifiedGiftDoc(docSnap.id, data as Record<string, any>, 'gifts'));
-      });
-      canonicalById = next;
-      catalogReady = true;
-      emit();
-    },
-    (error) => {
-      console.warn('[UnifiedGiftCatalog] /gifts listener warning:', error?.message || error);
-      onError?.(error instanceof Error ? error : new Error(String(error)));
-      emit();
-    }
-  );
+  // Emit built-in official gifts immediately so UI never blocks before auth completes
+  emit();
 
-  // Trigger silent Firestore persistence as soon as Official Admin authenticates (even if Admin Panel is never opened)
+  let unsubscribeCatalog: (() => void) | null = null;
+  let unsubscribeMeta: (() => void) | null = null;
+  let activeUid: string | null = null;
+  let retriedAfterTokenRefresh = false;
+
+  const detachFirestoreListeners = () => {
+    unsubscribeCatalog?.();
+    unsubscribeCatalog = null;
+    unsubscribeMeta?.();
+    unsubscribeMeta = null;
+  };
+
+  const attachFirestoreListeners = () => {
+    if (disposed || !auth.currentUser) return;
+    detachFirestoreListeners();
+
+    // Canonical `/gifts` real-time listener
+    unsubscribeCatalog = onSnapshot(
+      collection(db, UNIFIED_GIFTS_COLLECTION),
+      (snapshot) => {
+        if (disposed) return;
+        const next = new Map<string, UnifiedGiftConfig>();
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data();
+          if (!data) return;
+          next.set(docSnap.id, normalizeUnifiedGiftDoc(docSnap.id, data as Record<string, any>, 'gifts'));
+        });
+        canonicalById = next;
+        catalogReady = true;
+        emit();
+      },
+      (error) => {
+        if (disposed) return;
+        const code = (error as any)?.code;
+        if (code === 'permission-denied') {
+          const currentUser = auth.currentUser;
+          if (!currentUser) {
+            detachFirestoreListeners();
+            return;
+          }
+          if (!retriedAfterTokenRefresh) {
+            retriedAfterTokenRefresh = true;
+            currentUser
+              .getIdToken(true)
+              .then(() => {
+                if (!disposed && auth.currentUser) {
+                  attachFirestoreListeners();
+                }
+              })
+              .catch(() => {
+                if (!disposed) emit();
+              });
+            return;
+          }
+        }
+        console.warn('[UnifiedGiftCatalog] /gifts listener warning:', error?.message || error);
+        onError?.(error instanceof Error ? error : new Error(String(error)));
+        emit();
+      }
+    );
+
+    // Catalog meta seed marker listener
+    unsubscribeMeta = onSnapshot(
+      doc(db, 'gift_catalog_meta', 'default_seed'),
+      (snapshot) => {
+        if (disposed) return;
+        explicitlyInitialized = snapshot.exists() && snapshot.data()?.initialized === true;
+        emit();
+      },
+      () => {
+        // Optional meta document; ignore when missing or restricted
+      }
+    );
+
+    // One-time read-only discovery of any unmigrated legacy `/advancedGifts` documents
+    getDocs(collection(db, LEGACY_ADVANCED_GIFTS_COLLECTION))
+      .then((snap) => {
+        if (disposed || snap.empty) return;
+        const nextLegacy = new Map<string, UnifiedGiftConfig>();
+        snap.forEach((docSnap) => {
+          const data = docSnap.data();
+          if (!data) return;
+          nextLegacy.set(
+            docSnap.id,
+            normalizeUnifiedGiftDoc(docSnap.id, data as Record<string, any>, 'advancedGifts')
+          );
+        });
+        legacyById = nextLegacy;
+        emit();
+      })
+      .catch(() => {
+        // Legacy collection empty or unavailable — safe to ignore
+      });
+  };
+
+  // Attach Firestore gift catalog listeners only once Firebase Auth is ready,
+  // and trigger silent official-pack persistence for Official Admin.
   const unsubscribeAuthSync = auth.onAuthStateChanged((user) => {
-    if (disposed || !catalogReady || !user) return;
-    scheduleAdminPackSync();
+    if (disposed) return;
+    if (!user) {
+      activeUid = null;
+      retriedAfterTokenRefresh = false;
+      detachFirestoreListeners();
+      emit();
+      return;
+    }
+    if (activeUid !== user.uid || !unsubscribeCatalog) {
+      activeUid = user.uid;
+      retriedAfterTokenRefresh = false;
+      attachFirestoreListeners();
+    }
+    if (catalogReady) {
+      scheduleAdminPackSync();
+    }
   });
 
-  // Catalog meta seed marker listener
-  const unsubscribeMeta = onSnapshot(
-    doc(db, 'gift_catalog_meta', 'default_seed'),
-    (snapshot) => {
-      explicitlyInitialized = snapshot.exists() && snapshot.data()?.initialized === true;
-      emit();
-    },
-    () => {
-      // Optional meta document; ignore when missing
-    }
-  );
-
-  // One-time read-only discovery of any unmigrated legacy `/advancedGifts` documents
-  getDocs(collection(db, LEGACY_ADVANCED_GIFTS_COLLECTION))
-    .then((snap) => {
-      if (disposed || snap.empty) return;
-      const nextLegacy = new Map<string, UnifiedGiftConfig>();
-      snap.forEach((docSnap) => {
-        const data = docSnap.data();
-        if (!data) return;
-        nextLegacy.set(
-          docSnap.id,
-          normalizeUnifiedGiftDoc(docSnap.id, data as Record<string, any>, 'advancedGifts')
-        );
-      });
-      legacyById = nextLegacy;
-      emit();
-    })
-    .catch(() => {
-      // Legacy collection empty or unavailable — safe to ignore
-    });
+  if (auth.currentUser) {
+    activeUid = auth.currentUser.uid;
+    attachFirestoreListeners();
+  }
 
   return () => {
     disposed = true;
@@ -889,9 +954,8 @@ export function subscribeToUnifiedGiftCatalog(
       clearTimeout(deferredAdminSyncTimer);
       deferredAdminSyncTimer = undefined;
     }
-    unsubscribeCatalog();
+    detachFirestoreListeners();
     unsubscribeAuthSync();
-    unsubscribeMeta();
   };
 }
 

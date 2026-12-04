@@ -231,6 +231,8 @@ export const ChatScreen: React.FC = () => {
   const [callState, setCallState] = useState<'idle' | 'voice' | 'video'>('idle');
   const [localGroups, setLocalGroups] = useState<Conversation[]>([]);
   const [conversationAction, setConversationAction] = useState<Conversation | null>(null);
+  const [confirmingRemoveConv, setConfirmingRemoveConv] = useState(false);
+  const [removingConv, setRemovingConv] = useState(false);
   const conversationPressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [firebaseChats, setFirebaseChats] = useState<Conversation[]>([]);
   const [firebaseMessages, setFirebaseMessages] = useState<LocalMessage[]>([]);
@@ -2604,32 +2606,85 @@ export const ChatScreen: React.FC = () => {
       )}
 
       {conversationAction && (
-        <div className="fixed inset-0 z-[120] flex items-end justify-center bg-black/60 p-4" onClick={() => setConversationAction(null)}>
+        <div
+          className="fixed inset-0 z-[120] flex items-end justify-center bg-black/60 p-4"
+          onClick={() => {
+            if (removingConv) return;
+            setConfirmingRemoveConv(false);
+            setConversationAction(null);
+          }}
+        >
           <div className="w-full max-w-md rounded-2xl border border-white/10 bg-[#171022] p-4 shadow-2xl" onClick={(e) => e.stopPropagation()}>
-            <div className="mb-3 text-sm font-bold text-white">Chat options</div>
-            <button
-              type="button"
-              className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-rose-300 hover:bg-rose-500/10"
-              onClick={async () => {
-                const selected = conversationAction;
-                setConversationAction(null);
-                if (!selected) return;
-                if (!window.confirm(`Remove chat with ${selected.isGroup ? selected.groupName : selected.user?.displayName || 'this user'} from your inbox?`)) return;
-                try {
-                  if (selected.id.startsWith('local_')) {
-                    setLocalGroups((prev) => prev.filter((item) => item.id !== selected.id));
-                  } else {
-                    await removeConversationForMe(selected.id);
-                  }
-                  if (activeConversation?.id === selected.id) openConversation(null);
-                } catch (error: any) {
-                  window.alert(error?.message || 'Unable to remove this chat. Please try again.');
-                }
-              }}
-            >
-              <Trash2 size={17} /> Delete / Remove Chat
-            </button>
-            <button type="button" className="mt-1 w-full rounded-xl px-3 py-2 text-sm text-zinc-300 hover:bg-white/5" onClick={() => setConversationAction(null)}>Cancel</button>
+            {!confirmingRemoveConv ? (
+              <>
+                <div className="mb-3 text-sm font-bold text-white">Chat options</div>
+                <button
+                  type="button"
+                  className="flex w-full items-center gap-3 rounded-xl px-3 py-3 text-left text-rose-300 hover:bg-rose-500/10"
+                  onClick={() => setConfirmingRemoveConv(true)}
+                >
+                  <Trash2 size={17} /> Delete / Remove Chat
+                </button>
+                <button
+                  type="button"
+                  className="mt-1 w-full rounded-xl px-3 py-2 text-sm text-zinc-300 hover:bg-white/5"
+                  onClick={() => {
+                    setConfirmingRemoveConv(false);
+                    setConversationAction(null);
+                  }}
+                >
+                  Cancel
+                </button>
+              </>
+            ) : (
+              <>
+                <div className="mb-1.5 text-sm font-bold text-white">Remove conversation?</div>
+                <p className="mb-4 text-xs leading-relaxed text-zinc-400">
+                  Remove chat with{' '}
+                  <span className="font-semibold text-white">
+                    {conversationAction.isGroup ? conversationAction.groupName : conversationAction.user?.displayName || 'this user'}
+                  </span>{' '}
+                  and its history from your inbox?
+                </p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    disabled={removingConv}
+                    className="flex-1 rounded-xl border border-white/10 bg-white/5 px-3 py-2.5 text-xs font-semibold text-zinc-200 hover:bg-white/10 disabled:opacity-50"
+                    onClick={() => setConfirmingRemoveConv(false)}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={removingConv}
+                    className="flex-1 rounded-xl bg-rose-600 px-3 py-2.5 text-xs font-bold text-white hover:bg-rose-500 disabled:opacity-50"
+                    onClick={async () => {
+                      const selected = conversationAction;
+                      if (!selected || removingConv) return;
+                      setRemovingConv(true);
+                      try {
+                        if (selected.id.startsWith('local_')) {
+                          setLocalGroups((prev) => prev.filter((item) => item.id !== selected.id));
+                        } else {
+                          await removeConversationForMe(selected.id);
+                          setFirebaseChats((prev) => prev.filter((item) => item.id !== selected.id));
+                        }
+                        setConfirmingRemoveConv(false);
+                        setConversationAction(null);
+                        showToast('Chat removed from your inbox.');
+                      } catch (error: any) {
+                        showToast(getFriendlyChatErrorMessage(error, 'Unable to remove this chat. Please try again.'));
+                      } finally {
+                        setRemovingConv(false);
+                      }
+                    }}
+                  >
+                    {removingConv ? 'Removing...' : 'Delete Chat'}
+                  </button>
+                </div>
+              </>
+            )}
           </div>
         </div>
       )}
