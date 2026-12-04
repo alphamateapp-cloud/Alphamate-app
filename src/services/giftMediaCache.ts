@@ -1,5 +1,7 @@
+import { Capacitor } from '@capacitor/core';
 import { Gift } from '../types';
 import { smartNetworkService } from './smartNetworkService';
+import { normalizeDeployedAssetRuntimeUrl } from './giftAnimationEngine';
 
 /**
  * Persistent On-Device Gift Media Cache (IndexedDB + In-Memory Blob URL Registry).
@@ -64,11 +66,31 @@ function notifyListeners(): void {
   }
 }
 
+function isBundledLocalAssetUrl(url: string): boolean {
+  return /^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(url.trim());
+}
+
+function isInvalidMediaMimeType(mimeType: string | undefined | null): boolean {
+  const clean = String(mimeType || '').toLowerCase().trim();
+  if (!clean) return false;
+  return (
+    clean.startsWith('text/html') ||
+    clean.startsWith('text/plain') ||
+    clean.startsWith('application/json') ||
+    clean.startsWith('application/xhtml')
+  );
+}
+
 function isCacheableUrl(url: string | undefined | null): url is string {
   if (!url || typeof url !== 'string') return false;
-  const trimmed = url.trim();
+  const trimmed = normalizeDeployedAssetRuntimeUrl(url.trim());
   if (!trimmed) return false;
   if (trimmed.startsWith('blob:') || trimmed.startsWith('data:')) return false;
+  // On native Android/iOS Capacitor, `/assets/...` files are ALREADY stored locally inside the APK.
+  // Streaming them directly avoids 10MB RAM/IndexedDB cloning and OOM stalls.
+  if (Capacitor.isNativePlatform() && isBundledLocalAssetUrl(trimmed)) {
+    return false;
+  }
   return (
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://') ||
@@ -134,7 +156,13 @@ export async function hydrateGiftMediaCacheIndex(): Promise<void> {
           const cursor = req.result;
           if (cursor) {
             const rec = cursor.value as CachedMediaRecord;
-            if (rec?.url && rec?.blob instanceof Blob && rec.blob.size > 0) {
+            const validBlob =
+              rec?.url &&
+              rec?.blob instanceof Blob &&
+              rec.blob.size > 0 &&
+              !isInvalidMediaMimeType(rec.mimeType) &&
+              !isInvalidMediaMimeType(rec.blob.type);
+            if (validBlob) {
               cachedUrls.add(rec.url);
               sizeByUrl.set(rec.url, rec.sizeBytes || rec.blob.size);
               if (!memoryObjectUrls.has(rec.url)) {
@@ -171,7 +199,13 @@ async function readRecordFromDb(url: string): Promise<CachedMediaRecord | null> 
       const req = tx.objectStore(STORE_NAME).get(url);
       req.onsuccess = () => {
         const rec = req.result as CachedMediaRecord | undefined;
-        if (rec && rec.blob instanceof Blob && rec.blob.size > 0) {
+        if (
+          rec &&
+          rec.blob instanceof Blob &&
+          rec.blob.size > 0 &&
+          !isInvalidMediaMimeType(rec.mimeType) &&
+          !isInvalidMediaMimeType(rec.blob.type)
+        ) {
           resolve(rec);
         } else {
           resolve(null);
@@ -247,9 +281,10 @@ export async function resolveCachedGiftMediaUrl(
  * Downloads a single remote media URL into persistent IndexedDB cache and returns its Blob URL.
  */
 export async function downloadMediaUrlToCache(
-  remoteUrl: string,
+  rawRemoteUrl: string,
   giftId = 'gift'
 ): Promise<string | null> {
+  const remoteUrl = normalizeDeployedAssetRuntimeUrl(rawRemoteUrl);
   if (!isCacheableUrl(remoteUrl)) return null;
 
   const existingMem = memoryObjectUrls.get(remoteUrl);
@@ -294,10 +329,16 @@ export async function downloadMediaUrlToCache(
             })
           );
           if (response.ok) {
+            const headerContentType = response.headers.get('content-type') || '';
+            if (isInvalidMediaMimeType(headerContentType)) {
+              // Never cache SPA HTML fallback pages or JSON errors as media blobs
+              break;
+            }
             const downloaded = await response.blob();
-            if (downloaded && downloaded.size > 0) {
+            const resolvedMime = downloaded?.type || headerContentType || 'application/octet-stream';
+            if (downloaded && downloaded.size > 0 && !isInvalidMediaMimeType(resolvedMime)) {
               blob = downloaded;
-              contentType = downloaded.type || response.headers.get('content-type') || 'application/octet-stream';
+              contentType = resolvedMime;
               break;
             }
           }
@@ -349,9 +390,11 @@ export function getGiftPrimaryAnimationUrl(gift: Gift): string {
   const cfg = gift.advancedConfig;
   if (!cfg) return '';
   if (cfg.optimizedFileUrl && cfg.conversionStatus === 'completed') {
-    return cfg.optimizedFileUrl;
+    return normalizeDeployedAssetRuntimeUrl(cfg.optimizedFileUrl);
   }
-  return cfg.animationUrl || cfg.optimizedFileUrl || cfg.originalFileUrl || '';
+  return normalizeDeployedAssetRuntimeUrl(
+    cfg.animationUrl || cfg.optimizedFileUrl || cfg.originalFileUrl || ''
+  );
 }
 
 /**

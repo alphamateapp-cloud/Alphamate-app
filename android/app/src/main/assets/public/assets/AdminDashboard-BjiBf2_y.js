@@ -1,9 +1,10 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { Bt as Image, C as Trash2, J as Search, Lt as Layers, N as Smartphone, On as CircleCheck, Qt as FlaskConical, Sn as Clock, U as ShieldAlert, V as ShieldCheck, Vn as Building2, X as Save, Z as RotateCcw, _n as Cpu, an as Eye, ar as require_react, at as Play, c as VolumeX, et as RefreshCw, f as Users, ir as Activity, it as Plus, j as Sparkles, l as Volume2, mn as Database, n as X, o as WandSparkles, on as EyeOff, t as Zap, tn as Film, tt as Radio, un as DollarSign, v as Upload, wt as Maximize2, x as TriangleAlert } from "./vendor-icons-MMNcn8JO.js";
-import { ct as UPLOADED_TEST_WEBM_URL, dt as detectDeviceGiftCapabilities, ft as probeAdminLocalGiftFile, lt as advancedGiftConfigToGift, mt as uploadAdminGiftFile, n as useApp, ot as DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG, st as SAMPLE_TRANSPARENT_SVG_URL, ut as convertAdminGiftToWebm, vt as safeImageSrc } from "./AppContext-C_Ni0Ft8.js";
-import { M as AlphaMateLogo } from "./index-Dz28P-_-.js";
-import { D as adminProcessAccountDeletionRequest, Tn as recordAdminModerationAction, kt as subscribeToAccountDeletionRequests } from "./leaderboardService-C8-V9OA5.js";
-import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-CrJ8U8fV.js";
+import { ct as safeImageSrc, n as useApp } from "./AppContext-CuhsMlaZ.js";
+import { j as AlphaMateLogo } from "./index-HqTU09Oj.js";
+import { c as adminProcessAccountDeletionRequest, dt as subscribeToAccountDeletionRequests, sn as recordAdminModerationAction } from "./firebase-D7J115FA.js";
+import { _ as uploadAdminGiftFile, a as advancedGiftConfigToGift, c as detectDeviceGiftCapabilities, d as probeAdminLocalGiftFile, i as UPLOADED_TEST_WEBM_URL, n as DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG, o as convertAdminGiftToWebm, r as SAMPLE_TRANSPARENT_SVG_URL } from "./giftAnimationEngine-DMb9U35p.js";
+import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-DTdjlG-j.js";
 import { r as require_jsx_runtime } from "./vendor-motion-atvQFIgH.js";
 // src/components/admin/AdvancedGiftManager.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);

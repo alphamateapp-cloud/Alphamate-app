@@ -1,7 +1,7 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { At as Lock, F as SlidersVertical, Fn as Check, Jt as Gift, Rn as Car, T as Tag, ar as require_react, hn as Crown, it as Plus, j as Sparkles, l as Volume2, n as X, tr as ArrowLeft } from "./vendor-icons-MMNcn8JO.js";
-import { n as useApp } from "./AppContext-C_Ni0Ft8.js";
-import { D as VIP_TIER_CONFIGS, O as VipAvatarFrame } from "./index-Dz28P-_-.js";
+import { n as useApp } from "./AppContext-CuhsMlaZ.js";
+import { D as VipAvatarFrame, E as VIP_TIER_CONFIGS } from "./index-HqTU09Oj.js";
 import { n as playStoreAudio } from "./storeAudio-3aSVjyw0.js";
 import { r as require_jsx_runtime } from "./vendor-motion-atvQFIgH.js";
 // src/screens/StoreScreen.tsx

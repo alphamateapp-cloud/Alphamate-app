@@ -1,11 +1,11 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { B as Shield, Ct as MessageCircle, Fn as Check, J as Search, Jt as Gift, Mn as ChevronRight, Qn as ArrowUp, V as ShieldCheck, _ as UserCheck, ar as require_react, bt as MicOff, f as Users, g as UserPlus, hn as Crown, j as Sparkles, m as UserX, n as X, nr as ArrowDown, qn as Ban, sn as ExternalLink, vn as Copy, yt as Mic } from "./vendor-icons-MMNcn8JO.js";
-import { K as realtimeSocket, j as fetchUserFollowCounts, vt as safeImageSrc } from "./AppContext-C_Ni0Ft8.js";
+import { K as realtimeSocket, ct as safeImageSrc, j as fetchUserFollowCounts } from "./AppContext-CuhsMlaZ.js";
 import { $ as doc, B as orderBy, K as setDoc, L as limit, Q as collection, W as query, it as serverTimestamp, j as addDoc, nt as increment, z as onSnapshot } from "./vendor-firebase-C0sFCUbC.js";
-import { Dn as resolveUserGreenTickVerified, En as resolveUserBlueTickVerified, Gt as subscribeToPublicUserProfile, J as handleFirestoreError, P as db, et as isFirestoreQuotaExceeded, k as auth, lt as notifyFirestoreQuotaExceeded, tt as isFirestoreQuotaExceededError, w as OperationType } from "./leaderboardService-C8-V9OA5.js";
+import { Dt as subscribeToPublicUserProfile, F as isFirestoreQuotaExceeded, G as notifyFirestoreQuotaExceeded, I as isFirestoreQuotaExceededError, a as OperationType, cn as resolveUserBlueTickVerified, h as db, k as handleFirestoreError, ln as resolveUserGreenTickVerified, u as auth } from "./firebase-D7J115FA.js";
 import { r as require_jsx_runtime } from "./vendor-motion-atvQFIgH.js";
-import { C as subscribeGiftMediaCache, O as VipAvatarFrame, _ as getGiftPrimaryAnimationUrl, g as getGiftMediaCacheSnapshot, k as LevelBadgeIcon, n as VerificationTicks, w as copyToClipboard } from "./index-Dz28P-_-.js";
-import { n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-D2JvkYCA.js";
+import { C as copyToClipboard, D as VipAvatarFrame, O as LevelBadgeIcon, S as subscribeGiftMediaCache, g as getGiftPrimaryAnimationUrl, h as getGiftMediaCacheSnapshot, n as VerificationTicks } from "./index-HqTU09Oj.js";
+import { n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-DZNYRnM6.js";
 // src/components/live/UserActionSheetModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

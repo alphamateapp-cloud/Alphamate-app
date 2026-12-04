@@ -75,6 +75,7 @@ import { sendLiveHeart, subscribeToLiveHeartCount, subscribeToLiveHeartEvents } 
 import { DEFAULT_AVATAR_URL, getHdImageUrl, safeImageSrc } from '../utils/imageHd';
 import { audioManager } from '../services/audioManager';
 import { hydrateGiftMediaCacheIndex } from '../services/giftMediaCache';
+import { resolveGiftWithOfficialCatalog } from '../services/giftAnimationEngine';
 import {
   GEMINI_ASSISTANT_AVATAR,
   GEMINI_ASSISTANT_NAME,
@@ -759,12 +760,10 @@ export const LiveStreamScreen: React.FC = () => {
         if (sig.gift && !seenLiveGiftEventIdsRef.current.has(wsEventId)) {
           seenLiveGiftEventIdsRef.current.add(wsEventId);
           const incomingGift = sig.gift as Gift;
-          const resolvedGift =
-            publishedCatalogGiftsRef.current.find(
-              (g) =>
-                (incomingGift?.id && g.id === incomingGift.id) ||
-                (incomingGift?.name && g.name.toLowerCase() === incomingGift.name.toLowerCase())
-            ) || incomingGift;
+          const resolvedGift = resolveGiftWithOfficialCatalog(
+            { gift: incomingGift },
+            publishedCatalogGiftsRef.current
+          );
           enqueueLiveGiftAnimation({
             id: wsEventId,
             gift: resolvedGift,
@@ -1353,20 +1352,15 @@ export const LiveStreamScreen: React.FC = () => {
               return;
             }
             seenLiveGiftEventIdsRef.current.add(eventKey);
-            const resolvedGift: Gift =
-              publishedCatalogGiftsRef.current.find(
-                (g) =>
-                  (rc.giftId && g.id === rc.giftId) ||
-                  (rc.giftName && g.name.toLowerCase() === String(rc.giftName).toLowerCase())
-              ) || {
-                id: String(rc.giftId || eventKey),
-                name: String(rc.giftName || 'Gift'),
-                icon: String(rc.giftIcon || '🎁'),
+            const resolvedGift: Gift = resolveGiftWithOfficialCatalog(
+              {
+                id: rc.giftId ? String(rc.giftId) : undefined,
+                name: rc.giftName ? String(rc.giftName) : undefined,
+                icon: rc.giftIcon ? String(rc.giftIcon) : undefined,
                 coins: Math.max(1, Number(rc.giftCoins) || 100),
-                costInCoins: Math.max(1, Number(rc.giftCoins) || 100),
-                animationType: 'sparkle',
-                description: '',
-              };
+              },
+              publishedCatalogGiftsRef.current
+            );
             enqueueLiveGiftAnimation({
               id: eventKey,
               gift: resolvedGift,
@@ -1686,12 +1680,17 @@ export const LiveStreamScreen: React.FC = () => {
     const giftEventId = `live_gift_${now}_${Math.random().toString(36).slice(2, 7)}`;
     seenLiveGiftEventIdsRef.current.add(giftEventId);
 
+    const hydratedGiftToSend = resolveGiftWithOfficialCatalog(
+      { gift: giftToSend },
+      publishedCatalogGiftsRef.current
+    );
+
     // Broadcast live combo event over room WebSocket so Host & Viewers in THIS stream see it immediately
     realtimeSocket.sendRoomSignal('live', activeStream.id, {
       type: 'gift_combo',
       eventId: giftEventId,
       streamId: activeStream.id,
-      gift: giftToSend,
+      gift: hydratedGiftToSend,
       senderName: currentUser.displayName,
       senderAvatar: currentUser.avatar,
       senderVipTier: currentUser.vipTier ?? 0,
@@ -1704,7 +1703,7 @@ export const LiveStreamScreen: React.FC = () => {
     // Trigger Scoped Gift Banner / Animation strictly for this streamId via priority queue
     enqueueLiveGiftAnimation({
       id: giftEventId,
-      gift: giftToSend,
+      gift: hydratedGiftToSend,
       senderName: currentUser.displayName,
       senderAvatar: currentUser.avatar,
       senderVipTier: currentUser.vipTier ?? 0,

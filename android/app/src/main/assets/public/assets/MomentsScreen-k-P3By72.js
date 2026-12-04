@@ -1,10 +1,10 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { C as Trash2, Ct as MessageCircle, Fn as Check, Ft as Link2, G as Share2, I as Slash, Jt as Gift, M as Smile, Pn as ChevronDown, Q as Reply, Un as Bookmark, Ut as Heart, an as Eye, ar as require_react, at as Play, cn as EllipsisVertical, dt as Pause, en as Flag, hn as Crown, it as Plus, j as Sparkles, jn as ChevronUp, ln as Download, mt as Music, n as X, q as Send, u as Video, ut as PenLine, x as TriangleAlert, zn as Camera } from "./vendor-icons-MMNcn8JO.js";
-import { $ as subscribeToReelComments, J as addReelComment, X as incrementReelViews, Y as incrementReelShares, _t as getThumbnailImageUrl, ht as DEFAULT_AVATAR_URL, n as useApp, vt as safeImageSrc } from "./AppContext-C_Ni0Ft8.js";
-import { E as StoryViewerModal, T as CreateStoryModal, n as VerificationTicks, s as formatGiftNumber, w as copyToClipboard } from "./index-Dz28P-_-.js";
-import { n as useSmartNetworkMode } from "./smartNetworkService-DeSlzr5_.js";
-import { k as auth } from "./leaderboardService-C8-V9OA5.js";
-import { i as GiftAnimationOverlay, n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-D2JvkYCA.js";
+import { $ as subscribeToReelComments, J as addReelComment, X as incrementReelViews, Y as incrementReelShares, at as DEFAULT_AVATAR_URL, ct as safeImageSrc, n as useApp, st as getThumbnailImageUrl } from "./AppContext-CuhsMlaZ.js";
+import { C as copyToClipboard, T as StoryViewerModal, n as VerificationTicks, s as formatGiftNumber, w as CreateStoryModal } from "./index-HqTU09Oj.js";
+import { x as useSmartNetworkMode } from "./giftAnimationEngine-DMb9U35p.js";
+import { u as auth } from "./firebase-D7J115FA.js";
+import { i as GiftAnimationOverlay, n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-DZNYRnM6.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-C2wT2GzY.js";
 import { r as require_jsx_runtime } from "./vendor-motion-atvQFIgH.js";
 // src/screens/MomentsScreen.tsx

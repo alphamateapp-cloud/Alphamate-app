@@ -1,8 +1,10 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { ar as require_react, c as VolumeX, j as Sparkles, l as Volume2 } from "./vendor-icons-MMNcn8JO.js";
+import { o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 import { t as require_svga_min } from "./vendor-svga-BQr-DHsV.js";
-import { it as audioManager, pt as resolvePlayableGiftUrl, vt as safeImageSrc } from "./AppContext-C_Ni0Ft8.js";
-import { S as resolveCachedGiftMediaUrl, h as getCachedGiftMediaUrlSync, p as downloadMediaUrlToCache, u as cacheMediaUrlAfterPlayback } from "./index-Dz28P-_-.js";
+import { p as resolvePlayableGiftUrl } from "./giftAnimationEngine-DMb9U35p.js";
+import { m as getCachedGiftMediaUrlSync, u as cacheMediaUrlAfterPlayback, x as resolveCachedGiftMediaUrl } from "./index-HqTU09Oj.js";
+import { ct as safeImageSrc, it as audioManager } from "./AppContext-CuhsMlaZ.js";
 import { r as require_jsx_runtime } from "./vendor-motion-atvQFIgH.js";
 // src/components/live/UniversalGiftPlayer.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
@@ -149,6 +151,7 @@ var UniversalGiftPlayer = ({ event, layer, overrideConfig, forceMuted = false, v
 	onProgressRef.current = onProgress;
 	const [phase, setPhase] = (0, import_react.useState)("enter");
 	const [isMediaReady, setIsMediaReady] = (0, import_react.useState)(false);
+	const [videoDecodeFailed, setVideoDecodeFailed] = (0, import_react.useState)(false);
 	const [videoAspect, setVideoAspect] = (0, import_react.useState)(null);
 	const [isSfxMuted, setIsSfxMuted] = (0, import_react.useState)(() => audioManager.getIsMuted());
 	(0, import_react.useEffect)(() => {
@@ -197,13 +200,19 @@ var UniversalGiftPlayer = ({ event, layer, overrideConfig, forceMuted = false, v
 	const lastVideoTimeRef = (0, import_react.useRef)(0);
 	const stallRecoveryAttemptsRef = (0, import_react.useRef)(0);
 	const stallPollIntervalRef = (0, import_react.useRef)(void 0);
+	const isLocalBundledAsset = /^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(remoteMediaUrl.trim());
 	const [resolvedPlayableUrl, setResolvedPlayableUrl] = (0, import_react.useState)(() => {
 		if (!remoteMediaUrl) return "";
-		return getCachedGiftMediaUrlSync(remoteMediaUrl) || "";
+		if (Capacitor.isNativePlatform() && isLocalBundledAsset) return remoteMediaUrl;
+		return getCachedGiftMediaUrlSync(remoteMediaUrl) || remoteMediaUrl;
 	});
 	(0, import_react.useEffect)(() => {
 		if (!event?.id || !remoteMediaUrl) {
 			setResolvedPlayableUrl("");
+			return;
+		}
+		if (Capacitor.isNativePlatform() && isLocalBundledAsset) {
+			setResolvedPlayableUrl(remoteMediaUrl);
 			return;
 		}
 		const cachedSync = getCachedGiftMediaUrlSync(remoteMediaUrl);
@@ -221,23 +230,16 @@ var UniversalGiftPlayer = ({ event, layer, overrideConfig, forceMuted = false, v
 		(async () => {
 			const targetGiftId = event.gift.id || config?.id || "gift";
 			try {
-				const idbResult = await resolveCachedGiftMediaUrl(remoteMediaUrl, {
+				const idbResult = await Promise.race([resolveCachedGiftMediaUrl(remoteMediaUrl, {
 					giftId: targetGiftId,
 					autoCache: false
-				});
+				}), new Promise((resolve) => window.setTimeout(() => resolve(null), 250))]);
 				if (cancelled) return;
-				if (idbResult.fromCache && idbResult.playableUrl) {
+				if (idbResult && idbResult.fromCache && idbResult.playableUrl) {
 					setResolvedPlayableUrl(idbResult.playableUrl);
 					return;
 				}
-				const downloadPromise = downloadMediaUrlToCache(remoteMediaUrl, targetGiftId);
-				const raceTimeout = new Promise((resolve) => {
-					window.setTimeout(() => resolve(null), 6500);
-				});
-				const localBlobUrl = await Promise.race([downloadPromise, raceTimeout]);
-				if (cancelled) return;
-				if (localBlobUrl) setResolvedPlayableUrl(localBlobUrl);
-				else setResolvedPlayableUrl(remoteMediaUrl);
+				setResolvedPlayableUrl(remoteMediaUrl);
 			} catch {
 				if (!cancelled) setResolvedPlayableUrl(remoteMediaUrl);
 			}
@@ -248,7 +250,8 @@ var UniversalGiftPlayer = ({ event, layer, overrideConfig, forceMuted = false, v
 	}, [
 		event?.id,
 		remoteMediaUrl,
-		isVideoFormat
+		isVideoFormat,
+		isLocalBundledAsset
 	]);
 	const mediaUrl = resolvedPlayableUrl;
 	const isNativeTransparentAsset = isSvgaFormat || effectiveFormat === "svg" || config?.transparencyStatus === "alpha_verified";
@@ -481,6 +484,7 @@ var UniversalGiftPlayer = ({ event, layer, overrideConfig, forceMuted = false, v
 		lastProgressAtRef.current = now;
 		lastVideoTimeRef.current = 0;
 		stallRecoveryAttemptsRef.current = 0;
+		setVideoDecodeFailed(false);
 		setIsMediaReady(!isVideoFormat && !isSvgaFormat);
 		setVideoAspect(config.analysis?.width && config.analysis?.height ? config.analysis.width > config.analysis.height ? "landscape" : "portrait" : null);
 		setPhase("enter");
@@ -660,6 +664,24 @@ var UniversalGiftPlayer = ({ event, layer, overrideConfig, forceMuted = false, v
 			}
 		}, `${event.id}_${mediaUrl}`);
 		if (isVideoFormat) {
+			if (videoDecodeFailed) {
+				const fallbackArt = notificationGiftThumb;
+				return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "relative w-full h-full flex items-center justify-center pointer-events-none select-none overflow-hidden",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "absolute w-72 h-72 rounded-full blur-3xl opacity-65 animate-pulse",
+						style: { background: "radial-gradient(circle, rgba(251,191,36,0.75) 0%, rgba(236,72,153,0.55) 48%, rgba(121,40,202,0) 75%)" }
+					}), fallbackArt ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+						src: fallbackArt,
+						alt: event.gift.name,
+						className: "relative z-10 w-[72vw] max-w-[320px] max-h-[58vh] object-contain drop-shadow-[0_0_38px_rgba(251,191,36,0.8)] animate-bounce",
+						style: { animationDuration: "2.4s" }
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+						className: "relative z-10 text-8xl drop-shadow-[0_0_30px_rgba(251,191,36,0.85)] animate-bounce",
+						children: event.gift.icon || "🎁"
+					})]
+				});
+			}
 			if (!mediaUrl) return null;
 			return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 				ref: videoRef,
@@ -728,6 +750,8 @@ var UniversalGiftPlayer = ({ event, layer, overrideConfig, forceMuted = false, v
 					}
 				},
 				onCanPlay: (e) => {
+					lastProgressAtRef.current = Date.now();
+					setIsMediaReady(true);
 					const vid = e.currentTarget;
 					if (vid.paused && !vid.ended) vid.play().catch(() => {
 						vid.muted = true;
@@ -745,6 +769,25 @@ var UniversalGiftPlayer = ({ event, layer, overrideConfig, forceMuted = false, v
 				onError: () => {
 					if (mediaUrl.startsWith("blob:") && remoteMediaUrl && mediaUrl !== remoteMediaUrl) {
 						setResolvedPlayableUrl(remoteMediaUrl);
+						return;
+					}
+					if (notificationGiftThumb || event.gift.icon) {
+						if (stallPollIntervalRef.current !== void 0) {
+							window.clearInterval(stallPollIntervalRef.current);
+							stallPollIntervalRef.current = void 0;
+						}
+						setVideoDecodeFailed(true);
+						setIsMediaReady(true);
+						triggerGiftAudioForEvent(false);
+						if (!previewLoopOverride && ownsCompletionLifecycle) {
+							const fallbackMs = 5e3;
+							onDurationDetectedRef.current?.(event.id, fallbackMs);
+							emitProgressHeartbeat(event.id, 0, fallbackMs, true);
+							if (endTimerRef.current !== void 0) window.clearTimeout(endTimerRef.current);
+							endTimerRef.current = window.setTimeout(() => {
+								finishPlayback(event.id, true);
+							}, fallbackMs);
+						}
 						return;
 					}
 					if (!previewLoopOverride && ownsCompletionLifecycle) finishPlayback(event.id, false);

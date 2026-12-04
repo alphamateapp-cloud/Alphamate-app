@@ -476,16 +476,23 @@ export function hasFirebasePasswordProvider(fbUser: FirebaseUser | null | undefi
 /**
  * Sign In with Google Popup (with automatic Redirect fallback if popups are blocked)
  */
-function isGoogleSignInCancelledError(error: any): boolean {
+export function isGoogleSignInCancelledError(error: any): boolean {
   const msg = String(error?.message || '').toLowerCase();
   const code = String(error?.code || '').toLowerCase();
   return (
+    code === 'auth/popup-closed-by-user' ||
+    code === 'auth/cancelled-popup-request' ||
+    code === 'auth/user-cancelled' ||
+    msg.includes('popup-closed-by-user') ||
+    msg.includes('cancelled-popup-request') ||
     msg.includes('cancel') ||
     code.includes('cancel') ||
     code === '16' ||
     code === '12501'
   );
 }
+
+let activeGoogleSignInPromise: Promise<FirebaseUser | null> | null = null;
 
 function isPluginNotImplementedError(error: any): boolean {
   const msg = String(error?.message || '').toLowerCase();
@@ -512,7 +519,12 @@ async function withAuthTimeout<T>(promise: Promise<T>, timeoutMs: number, errorM
   }
 }
 
-export async function signInWithGoogle(options?: { forceAccountPicker?: boolean }) {
+export async function signInWithGoogle(options?: { forceAccountPicker?: boolean }): Promise<FirebaseUser | null> {
+  if (activeGoogleSignInPromise) {
+    return activeGoogleSignInPromise;
+  }
+
+  const runSignIn = async (): Promise<FirebaseUser | null> => {
   try {
     if (Capacitor.isNativePlatform()) {
       let idToken: string | undefined;
@@ -629,6 +641,10 @@ export async function signInWithGoogle(options?: { forceAccountPicker?: boolean 
     return result.user;
   } catch (error: any) {
     const code = error?.code || '';
+    if (isGoogleSignInCancelledError(error)) {
+      // User dismissed or superseded the Google sign-in popup — treat as a clean cancellation.
+      return null;
+    }
     if (
       !Capacitor.isNativePlatform() &&
       (code === 'auth/popup-blocked' ||
@@ -647,6 +663,12 @@ export async function signInWithGoogle(options?: { forceAccountPicker?: boolean 
     });
     throw error;
   }
+  };
+
+  activeGoogleSignInPromise = runSignIn().finally(() => {
+    activeGoogleSignInPromise = null;
+  });
+  return activeGoogleSignInPromise;
 }
 
 /**

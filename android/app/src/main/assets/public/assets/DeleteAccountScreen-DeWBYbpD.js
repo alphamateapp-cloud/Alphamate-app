@@ -1,7 +1,7 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { C as Trash2, Dn as CirclePause, Dt as MailCheck, Fn as Check, On as CircleCheck, Ot as LogOut, Rt as KeyRound, Sn as Clock, U as ShieldAlert, V as ShieldCheck, Z as RotateCcw, ar as require_react, kt as LogIn, sn as ExternalLink, tr as ArrowLeft, vn as Copy, x as TriangleAlert } from "./vendor-icons-MMNcn8JO.js";
-import { ht as DEFAULT_AVATAR_URL, n as useApp, vt as safeImageSrc } from "./AppContext-C_Ni0Ft8.js";
-import { M as AlphaMateLogo } from "./index-Dz28P-_-.js";
+import { at as DEFAULT_AVATAR_URL, ct as safeImageSrc, n as useApp } from "./AppContext-CuhsMlaZ.js";
+import { j as AlphaMateLogo } from "./index-HqTU09Oj.js";
 import { r as require_jsx_runtime } from "./vendor-motion-atvQFIgH.js";
 // src/screens/DeleteAccountScreen.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);

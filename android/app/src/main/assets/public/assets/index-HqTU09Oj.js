@@ -1,12 +1,13 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/RegisterScreen-BzDe-AZZ.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-icons-MMNcn8JO.js","assets/AppContext-C_Ni0Ft8.js","assets/smartNetworkService-DeSlzr5_.js","assets/vendor-firebase-C0sFCUbC.js","assets/vendor-capacitor-BGfyiHk1.js","assets/leaderboardService-C8-V9OA5.js","assets/vendor-motion-atvQFIgH.js","assets/LegalConsentCheckboxes-DyfLjvOc.js","assets/SignInScreen-D9obfsQa.js","assets/LiveStreamScreen-COKzn8VQ.js","assets/chatTextHelper-C2wT2GzY.js","assets/liveHeartService-CauuwrNO.js","assets/GiftBoxMedia-D2JvkYCA.js","assets/UniversalGiftPlayer-CrJ8U8fV.js","assets/vendor-svga-BQr-DHsV.js","assets/geminiChatService-7okxSZpW.js","assets/PKBattleScreen-CqvuILWt.js","assets/PartyRoomsScreen-CZOCEzTq.js","assets/ChatScreen-C7tXYSve.js","assets/VideoUploadScreen-Ba5XJOyB.js","assets/storeAudio-3aSVjyw0.js","assets/UserProfileScreen-BMdzEIPP.js","assets/WalletScreen-COha18JD.js","assets/LevelSystemScreen-lJzN7XSU.js","assets/NotificationsScreen-DqrOFjkF.js","assets/SearchScreen-vtGOQiT_.js","assets/SettingsScreen-B4r6iE2h.js","assets/MomentsScreen-BRIevSJE.js","assets/StoreScreen-BjwuZXRj.js","assets/AdminDashboard-D1ZVN-6G.js","assets/AgencyManagementScreen-CKu4S9I3.js","assets/PrivacyPolicyScreen-LuJvOYLo.js","assets/TermsConditionsScreen-pp5fkc6h.js","assets/DeleteAccountScreen-FtxYZRwg.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/RegisterScreen-BWqLDhiH.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-icons-MMNcn8JO.js","assets/AppContext-CuhsMlaZ.js","assets/giftAnimationEngine-DMb9U35p.js","assets/vendor-firebase-C0sFCUbC.js","assets/vendor-capacitor-BGfyiHk1.js","assets/firebase-D7J115FA.js","assets/leaderboardService-Bxvf-9kv.js","assets/vendor-motion-atvQFIgH.js","assets/LegalConsentCheckboxes-CUp85-1N.js","assets/SignInScreen-TaeHsmtB.js","assets/LiveStreamScreen-C_syUzAd.js","assets/chatTextHelper-C2wT2GzY.js","assets/liveHeartService-D6uS0Tqp.js","assets/GiftBoxMedia-DZNYRnM6.js","assets/UniversalGiftPlayer-DTdjlG-j.js","assets/vendor-svga-BQr-DHsV.js","assets/geminiChatService-7okxSZpW.js","assets/PKBattleScreen-B-1S2lvj.js","assets/PartyRoomsScreen-DSlE7hzK.js","assets/ChatScreen-BLke8gyF.js","assets/VideoUploadScreen-qHVUHcSI.js","assets/storeAudio-3aSVjyw0.js","assets/UserProfileScreen-CTh6813j.js","assets/WalletScreen-DRBIN06S.js","assets/LevelSystemScreen-v2fNPqy3.js","assets/NotificationsScreen-Dn6raR8k.js","assets/SearchScreen-D2Y8Aoli.js","assets/SettingsScreen-QN4t5QT5.js","assets/MomentsScreen-k-P3By72.js","assets/StoreScreen-pC9Q-zlP.js","assets/AdminDashboard-BjiBf2_y.js","assets/AgencyManagementScreen-CBGoClqF.js","assets/PrivacyPolicyScreen-BregapeY.js","assets/TermsConditionsScreen-D2VXYV57.js","assets/DeleteAccountScreen-DeWBYbpD.js"])))=>i.map(i=>d[i]);
 import { a as __toESM, r as __exportAll } from "./rolldown-runtime-DQp2zzRu.js";
 import { t as require_client } from "./vendor-react-uZvFpvW9.js";
 import { $n as ArrowUpRight, $t as Flame, A as SquarePlus, An as CircleAlert, At as Lock, B as Shield, Bn as Calendar, Bt as Image$1, C as Trash2, Cn as Clapperboard, Ct as MessageCircle, D as Sun, Dn as CirclePause, E as Swords, Et as Mail, Fn as Check, Gn as Battery, Gt as Hash, H as ShieldBan, J as Search, Jn as BadgeCheck, Jt as Gift, Kn as BatteryWarning, Mn as ChevronRight, Mt as LoaderCircle, N as Smartphone, Nn as ChevronLeft, On as CircleCheck, Ot as LogOut, R as Signal, Sn as Clock, St as MessageSquareText, Tt as MapPin, U as ShieldAlert, Ut as Heart, V as ShieldCheck, Vt as House, W as Share, Wn as Bell, X as Save, Yn as Award, Z as RotateCcw, Zn as AtSign, _ as UserCheck, _t as Monitor, an as Eye, ar as require_react, at as Play, b as Trophy, bn as Cloud, er as ArrowRight, et as RefreshCw, f as Users, g as UserPlus, gt as Moon, hn as Crown, i as WifiOff, in as FileCheck, it as Plus, j as Sparkles, kn as CircleCheckBig, kt as LogIn, ln as Download, mt as Music, n as X, nn as FileText, nr as ArrowDown, on as EyeOff, p as User, q as Send, qt as Globe, r as Wifi, sn as ExternalLink, t as Zap, tn as Film, tr as ArrowLeft, tt as Radio, u as Video, un as DollarSign, v as Upload, vn as Copy, x as TriangleAlert, xt as MessageSquare, yn as Coins, yt as Mic, z as ShoppingBag, zn as Camera } from "./vendor-icons-MMNcn8JO.js";
-import { B as isOfficialAdminNotificationType, F as getCachedUserProfileSnippet, I as BADGE_BY_ID, L as subscribeToUserBadgeStats, N as cacheUserProfileSnippet, Q as subscribeToCreatorReels, R as NOTIFICATION_CATEGORY_META, V as pushService, _t as getThumbnailImageUrl, et as buildWhatsAppUrl, ht as DEFAULT_AVATAR_URL, it as audioManager, j as fetchUserFollowCounts, n as useApp, pt as resolvePlayableGiftUrl, rt as virtualGiftDatabase, t as AppProvider, tt as openExternalWhatsApp, vt as safeImageSrc } from "./AppContext-C_Ni0Ft8.js";
+import { B as isOfficialAdminNotificationType, F as getCachedUserProfileSnippet, I as BADGE_BY_ID, L as subscribeToUserBadgeStats, N as cacheUserProfileSnippet, Q as subscribeToCreatorReels, R as NOTIFICATION_CATEGORY_META, V as pushService, at as DEFAULT_AVATAR_URL, ct as safeImageSrc, et as buildWhatsAppUrl, it as audioManager, j as fetchUserFollowCounts, n as useApp, rt as virtualGiftDatabase, st as getThumbnailImageUrl, t as AppProvider, tt as openExternalWhatsApp } from "./AppContext-CuhsMlaZ.js";
 import { n as AnimatePresence, r as require_jsx_runtime, t as motion } from "./vendor-motion-atvQFIgH.js";
 import { a as __vitePreload, l as registerPlugin, n as Style, o as Capacitor, r as App$1, t as StatusBar } from "./vendor-capacitor-BGfyiHk1.js";
-import { Dn as resolveUserGreenTickVerified, En as resolveUserBlueTickVerified, Gt as subscribeToPublicUserProfile, It as subscribeToFirestoreQuotaExceeded, W as getCanonicalLiveStreamId, Zt as syncUserProfileToFirestore, a as formatDurationMinutes, b as FIRESTORE_DATABASE_ID, bn as formatRemainingTime, c as formatWeekLabel, d as getCountdownUntilWeekReset, f as getCurrentHourKey, hn as getTierGroupForLevel, k as auth, kn as compressImage, l as getCountdownUntilHourReset, nn as updatePartyRoomFields, o as formatHourLabel, r as buildMergedLeaderboardList, s as formatMonthLabel, tn as updateLiveStreamFields, u as getCountdownUntilMonthReset, x as FIRESTORE_PROJECT_ID, yn as formatAdminDateTime } from "./leaderboardService-C8-V9OA5.js";
-import { t as smartNetworkService } from "./smartNetworkService-DeSlzr5_.js";
+import { Dt as subscribeToPublicUserProfile, Lt as updateLiveStreamFields, Nt as syncUserProfileToFirestore, Rt as updatePartyRoomFields, T as getCanonicalLiveStreamId, Zt as getTierGroupForLevel, cn as resolveUserBlueTickVerified, dn as compressImage, ln as resolveUserGreenTickVerified, n as FIRESTORE_PROJECT_ID, nn as formatRemainingTime, t as FIRESTORE_DATABASE_ID, tn as formatAdminDateTime, u as auth, vt as subscribeToFirestoreQuotaExceeded } from "./firebase-D7J115FA.js";
+import { b as smartNetworkService, p as resolvePlayableGiftUrl, u as normalizeDeployedAssetRuntimeUrl } from "./giftAnimationEngine-DMb9U35p.js";
+import { a as formatDurationMinutes, c as formatWeekLabel, d as getCountdownUntilWeekReset, f as getCurrentHourKey, l as getCountdownUntilHourReset, o as formatHourLabel, r as buildMergedLeaderboardList, s as formatMonthLabel, u as getCountdownUntilMonthReset } from "./leaderboardService-Bxvf-9kv.js";
 // \0vite/modulepreload-polyfill.js
 (function polyfill() {
 	const relList = document.createElement("link").relList;
@@ -10433,11 +10434,20 @@ function notifyListeners() {
 	if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(flush);
 	else setTimeout(flush, 16);
 }
+function isBundledLocalAssetUrl(url) {
+	return /^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(url.trim());
+}
+function isInvalidMediaMimeType(mimeType) {
+	const clean = String(mimeType || "").toLowerCase().trim();
+	if (!clean) return false;
+	return clean.startsWith("text/html") || clean.startsWith("text/plain") || clean.startsWith("application/json") || clean.startsWith("application/xhtml");
+}
 function isCacheableUrl(url) {
 	if (!url || typeof url !== "string") return false;
-	const trimmed = url.trim();
+	const trimmed = normalizeDeployedAssetRuntimeUrl(url.trim());
 	if (!trimmed) return false;
 	if (trimmed.startsWith("blob:") || trimmed.startsWith("data:")) return false;
+	if (Capacitor.isNativePlatform() && isBundledLocalAssetUrl(trimmed)) return false;
 	return trimmed.startsWith("https://") || trimmed.startsWith("http://") || trimmed.startsWith("/");
 }
 function openCacheDb() {
@@ -10490,7 +10500,7 @@ async function hydrateGiftMediaCacheIndex() {
 					const cursor = req.result;
 					if (cursor) {
 						const rec = cursor.value;
-						if (rec?.url && rec?.blob instanceof Blob && rec.blob.size > 0) {
+						if (rec?.url && rec?.blob instanceof Blob && rec.blob.size > 0 && !isInvalidMediaMimeType(rec.mimeType) && !isInvalidMediaMimeType(rec.blob.type)) {
 							cachedUrls.add(rec.url);
 							sizeByUrl.set(rec.url, rec.sizeBytes || rec.blob.size);
 							if (!memoryObjectUrls.has(rec.url)) try {
@@ -10518,7 +10528,7 @@ async function readRecordFromDb(url) {
 			const req = db.transaction(STORE_NAME, "readonly").objectStore(STORE_NAME).get(url);
 			req.onsuccess = () => {
 				const rec = req.result;
-				if (rec && rec.blob instanceof Blob && rec.blob.size > 0) resolve(rec);
+				if (rec && rec.blob instanceof Blob && rec.blob.size > 0 && !isInvalidMediaMimeType(rec.mimeType) && !isInvalidMediaMimeType(rec.blob.type)) resolve(rec);
 				else resolve(null);
 			};
 			req.onerror = () => resolve(null);
@@ -10584,7 +10594,8 @@ async function resolveCachedGiftMediaUrl(remoteUrl, options) {
 /**
 * Downloads a single remote media URL into persistent IndexedDB cache and returns its Blob URL.
 */
-async function downloadMediaUrlToCache(remoteUrl, giftId = "gift") {
+async function downloadMediaUrlToCache(rawRemoteUrl, giftId = "gift") {
+	const remoteUrl = normalizeDeployedAssetRuntimeUrl(rawRemoteUrl);
 	if (!isCacheableUrl(remoteUrl)) return null;
 	const existingMem = memoryObjectUrls.get(remoteUrl);
 	if (existingMem) return existingMem;
@@ -10616,10 +10627,13 @@ async function downloadMediaUrlToCache(remoteUrl, giftId = "gift") {
 						signal: controller?.signal
 					}).catch(() => fetch(remoteUrl, { signal: controller?.signal }));
 					if (response.ok) {
+						const headerContentType = response.headers.get("content-type") || "";
+						if (isInvalidMediaMimeType(headerContentType)) break;
 						const downloaded = await response.blob();
-						if (downloaded && downloaded.size > 0) {
+						const resolvedMime = downloaded?.type || headerContentType || "application/octet-stream";
+						if (downloaded && downloaded.size > 0 && !isInvalidMediaMimeType(resolvedMime)) {
 							blob = downloaded;
-							contentType = downloaded.type || response.headers.get("content-type") || "application/octet-stream";
+							contentType = resolvedMime;
 							break;
 						}
 					}
@@ -10659,8 +10673,8 @@ async function downloadMediaUrlToCache(remoteUrl, giftId = "gift") {
 function getGiftPrimaryAnimationUrl(gift) {
 	const cfg = gift.advancedConfig;
 	if (!cfg) return "";
-	if (cfg.optimizedFileUrl && cfg.conversionStatus === "completed") return cfg.optimizedFileUrl;
-	return cfg.animationUrl || cfg.optimizedFileUrl || cfg.originalFileUrl || "";
+	if (cfg.optimizedFileUrl && cfg.conversionStatus === "completed") return normalizeDeployedAssetRuntimeUrl(cfg.optimizedFileUrl);
+	return normalizeDeployedAssetRuntimeUrl(cfg.animationUrl || cfg.optimizedFileUrl || cfg.originalFileUrl || "");
 }
 /**
 * Downloads a gift's animation asset (and PNG thumbnail if present) into local device cache.
@@ -15519,26 +15533,26 @@ var ModerationGuard = ({ children, scope = "app", onRestrictedClose }) => {
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_jsx_runtime.Fragment, { children });
 };
 // src/App.tsx
-var RegisterScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./RegisterScreen-BzDe-AZZ.js").then((m) => ({ default: m.RegisterScreen })), __vite__mapDeps([0,1,2,3,4,5,6,7,8,9])));
-var SignInScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SignInScreen-D9obfsQa.js").then((m) => ({ default: m.SignInScreen })), __vite__mapDeps([10,1,2,3,4,5,6,7,8,9])));
-var LiveStreamScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LiveStreamScreen-COKzn8VQ.js").then((m) => ({ default: m.LiveStreamScreen })), __vite__mapDeps([11,1,2,3,4,5,6,7,8,12,13,14,15,16,17])));
-var PKBattleScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PKBattleScreen-CqvuILWt.js").then((m) => ({ default: m.PKBattleScreen })), __vite__mapDeps([18,1,2,3,4,5,6,7,8])));
-var PartyRoomsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PartyRoomsScreen-CZOCEzTq.js").then((m) => ({ default: m.PartyRoomsScreen })), __vite__mapDeps([19,1,2,3,4,5,6,7,8,13,14,15,16,17,12])));
-var ChatScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./ChatScreen-C7tXYSve.js").then((m) => ({ default: m.ChatScreen })), __vite__mapDeps([20,1,2,3,4,5,6,7,8,12,17])));
-var VideoUploadScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./VideoUploadScreen-Ba5XJOyB.js").then((m) => ({ default: m.VideoUploadScreen })), __vite__mapDeps([21,1,2,3,4,5,6,7,8,22])));
-var UserProfileScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./UserProfileScreen-BMdzEIPP.js").then((m) => ({ default: m.UserProfileScreen })), __vite__mapDeps([23,1,2,3,4,5,6,7,8])));
-var WalletScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./WalletScreen-COha18JD.js").then((m) => ({ default: m.WalletScreen })), __vite__mapDeps([24,1,2,3,4,5,6,7,8])));
-var LevelSystemScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LevelSystemScreen-lJzN7XSU.js").then((m) => ({ default: m.LevelSystemScreen })), __vite__mapDeps([25,1,2,3,4,5,6,7,8])));
-var NotificationsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./NotificationsScreen-DqrOFjkF.js").then((m) => ({ default: m.NotificationsScreen })), __vite__mapDeps([26,1,2,3,4,5,6,7,8])));
-var SearchScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SearchScreen-vtGOQiT_.js").then((m) => ({ default: m.SearchScreen })), __vite__mapDeps([27,1,2,3,4,5,6,7,8])));
-var SettingsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SettingsScreen-B4r6iE2h.js").then((m) => ({ default: m.SettingsScreen })), __vite__mapDeps([28,1,2,3,4,5,6,7,8])));
-var MomentsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./MomentsScreen-BRIevSJE.js").then((m) => ({ default: m.MomentsScreen })), __vite__mapDeps([29,1,2,3,4,5,6,7,8,14,15,16,12])));
-var StoreScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./StoreScreen-BjwuZXRj.js").then((m) => ({ default: m.StoreScreen })), __vite__mapDeps([30,1,2,3,4,5,6,7,8,22])));
-var AdminDashboard = (0, import_react.lazy)(() => __vitePreload(() => import("./AdminDashboard-D1ZVN-6G.js").then((m) => ({ default: m.AdminDashboard })), __vite__mapDeps([31,1,2,3,4,5,6,7,8,15,16])));
-var AgencyManagementScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./AgencyManagementScreen-CKu4S9I3.js").then((m) => ({ default: m.AgencyManagementScreen })), __vite__mapDeps([32,1,2,3,4,5,6,7,8])));
-var PrivacyPolicyScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PrivacyPolicyScreen-LuJvOYLo.js").then((m) => ({ default: m.PrivacyPolicyScreen })), __vite__mapDeps([33,1,2,3,4,5,6,7,8])));
-var TermsConditionsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./TermsConditionsScreen-pp5fkc6h.js").then((m) => ({ default: m.TermsConditionsScreen })), __vite__mapDeps([34,1,2,3,4,5,6,7,8])));
-var DeleteAccountScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./DeleteAccountScreen-FtxYZRwg.js").then((m) => ({ default: m.DeleteAccountScreen })), __vite__mapDeps([35,1,2,3,4,5,6,7,8])));
+var RegisterScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./RegisterScreen-BWqLDhiH.js").then((m) => ({ default: m.RegisterScreen })), __vite__mapDeps([0,1,2,3,4,5,6,7,8,9,10])));
+var SignInScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SignInScreen-TaeHsmtB.js").then((m) => ({ default: m.SignInScreen })), __vite__mapDeps([11,1,2,3,4,5,6,7,8,9,10])));
+var LiveStreamScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LiveStreamScreen-C_syUzAd.js").then((m) => ({ default: m.LiveStreamScreen })), __vite__mapDeps([12,1,2,3,4,5,6,7,8,9,13,14,15,16,17,18])));
+var PKBattleScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PKBattleScreen-B-1S2lvj.js").then((m) => ({ default: m.PKBattleScreen })), __vite__mapDeps([19,1,2,3,4,5,6,7,8,9])));
+var PartyRoomsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PartyRoomsScreen-DSlE7hzK.js").then((m) => ({ default: m.PartyRoomsScreen })), __vite__mapDeps([20,1,2,3,4,5,6,7,8,9,14,15,16,17,18,13])));
+var ChatScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./ChatScreen-BLke8gyF.js").then((m) => ({ default: m.ChatScreen })), __vite__mapDeps([21,1,2,3,4,5,6,7,8,9,13,18])));
+var VideoUploadScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./VideoUploadScreen-qHVUHcSI.js").then((m) => ({ default: m.VideoUploadScreen })), __vite__mapDeps([22,1,2,3,4,5,6,7,8,9,23])));
+var UserProfileScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./UserProfileScreen-CTh6813j.js").then((m) => ({ default: m.UserProfileScreen })), __vite__mapDeps([24,1,2,3,4,5,6,7,8,9])));
+var WalletScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./WalletScreen-DRBIN06S.js").then((m) => ({ default: m.WalletScreen })), __vite__mapDeps([25,1,2,3,4,5,6,7,8,9])));
+var LevelSystemScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LevelSystemScreen-v2fNPqy3.js").then((m) => ({ default: m.LevelSystemScreen })), __vite__mapDeps([26,1,2,3,4,5,6,7,8,9])));
+var NotificationsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./NotificationsScreen-Dn6raR8k.js").then((m) => ({ default: m.NotificationsScreen })), __vite__mapDeps([27,1,2,3,4,5,6,7,8,9])));
+var SearchScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SearchScreen-D2Y8Aoli.js").then((m) => ({ default: m.SearchScreen })), __vite__mapDeps([28,1,2,3,4,5,6,7,8,9])));
+var SettingsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SettingsScreen-QN4t5QT5.js").then((m) => ({ default: m.SettingsScreen })), __vite__mapDeps([29,1,2,3,4,5,6,7,8,9])));
+var MomentsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./MomentsScreen-k-P3By72.js").then((m) => ({ default: m.MomentsScreen })), __vite__mapDeps([30,1,2,3,4,5,6,7,8,9,15,16,17,13])));
+var StoreScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./StoreScreen-pC9Q-zlP.js").then((m) => ({ default: m.StoreScreen })), __vite__mapDeps([31,1,2,3,4,5,6,7,8,9,23])));
+var AdminDashboard = (0, import_react.lazy)(() => __vitePreload(() => import("./AdminDashboard-BjiBf2_y.js").then((m) => ({ default: m.AdminDashboard })), __vite__mapDeps([32,1,2,3,4,5,6,7,8,9,16,17])));
+var AgencyManagementScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./AgencyManagementScreen-CBGoClqF.js").then((m) => ({ default: m.AgencyManagementScreen })), __vite__mapDeps([33,1,2,3,4,5,6,7,8,9])));
+var PrivacyPolicyScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PrivacyPolicyScreen-BregapeY.js").then((m) => ({ default: m.PrivacyPolicyScreen })), __vite__mapDeps([34,1,2,3,4,5,6,7,8,9])));
+var TermsConditionsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./TermsConditionsScreen-D2VXYV57.js").then((m) => ({ default: m.TermsConditionsScreen })), __vite__mapDeps([35,1,2,3,4,5,6,7,8,9])));
+var DeleteAccountScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./DeleteAccountScreen-DeWBYbpD.js").then((m) => ({ default: m.DeleteAccountScreen })), __vite__mapDeps([36,1,2,3,4,5,6,7,8,9])));
 var AccountRecoveryScreen = (0, import_react.lazy)(() => __vitePreload(() => Promise.resolve().then(() => AccountRecoveryScreen_exports).then((m) => ({ default: m.AccountRecoveryScreen })), void 0));
 /**
 * Keeps native platform integrations (screen wake lock, FCM push setup, Android StatusBar & hardware back button)
@@ -15546,7 +15560,7 @@ var AccountRecoveryScreen = (0, import_react.lazy)(() => __vitePreload(() => Pro
 */
 var NativePlatformBridge = () => {
 	const { theme } = useTheme();
-	const { currentScreen, setCurrentScreen, setActiveTab, deviceMode, partyRooms, activePartyRoom, openPartyRoom, activeStream, closePartyRoom, closeLiveStream, navigateBack, currentUser, publishedCatalogGifts } = useApp();
+	const { currentScreen, setCurrentScreen, setActiveTab, deviceMode, partyRooms, activePartyRoom, openPartyRoom, activeStream, activeConversation, openConversation, closePartyRoom, closeLiveStream, navigateBack, currentUser, publishedCatalogGifts } = useApp();
 	const [pendingDeepLinkPartyId, setPendingDeepLinkPartyId] = (0, import_react.useState)(() => {
 		if (typeof window === "undefined") return null;
 		return extractPartyRoomIdFromUrl(window.location.href);
@@ -15704,6 +15718,14 @@ var NativePlatformBridge = () => {
 				setCurrentScreen("home");
 				return;
 			}
+			if (activeConversation || currentScreen === "chat_conversation") {
+				openConversation(null);
+				return;
+			}
+			if (activePartyRoom && currentScreen === "chat") {
+				setCurrentScreen("party_room");
+				return;
+			}
 			if (activePartyRoom) {
 				window.dispatchEvent(new CustomEvent("alphamate:party-back-request"));
 				return;
@@ -15734,11 +15756,13 @@ var NativePlatformBridge = () => {
 		setCurrentScreen,
 		activePartyRoom,
 		activeStream,
+		activeConversation,
+		openConversation,
 		closePartyRoom,
 		closeLiveStream
 	]);
 	(0, import_react.useEffect)(() => {
-		if (!activePartyRoom || Capacitor.isNativePlatform()) return;
+		if (!activePartyRoom || activeConversation !== null || currentScreen === "chat_conversation" || currentScreen === "chat" || Capacitor.isNativePlatform()) return;
 		try {
 			window.history.pushState({ alphamatePartyRoomGuard: activePartyRoom.id }, "");
 		} catch {}
@@ -15752,7 +15776,11 @@ var NativePlatformBridge = () => {
 		return () => {
 			window.removeEventListener("popstate", handlePopState);
 		};
-	}, [activePartyRoom?.id]);
+	}, [
+		activePartyRoom?.id,
+		activeConversation,
+		currentScreen
+	]);
 	return null;
 };
 var ScreenRouteFallback = () => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -15792,9 +15820,23 @@ var AppContent = () => {
 		fallback: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ScreenRouteFallback, {}),
 		children: fullScreenElement
 	});
-	if (currentScreen === "party_room" || activePartyRoom !== null) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Suspense, {
-		fallback: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ScreenRouteFallback, {}),
-		children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PartyRoomsScreen, {})
+	const isPrivateInboxActive = currentScreen === "chat_conversation" || activeConversation !== null || activePartyRoom !== null && currentScreen === "chat";
+	if (currentScreen === "party_room" || activePartyRoom !== null) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "relative w-full h-full flex flex-col overflow-hidden",
+		children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+			className: isPrivateInboxActive ? "hidden" : "w-full h-full flex flex-col overflow-hidden",
+			"aria-hidden": isPrivateInboxActive,
+			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Suspense, {
+				fallback: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ScreenRouteFallback, {}),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(PartyRoomsScreen, {})
+			})
+		}), isPrivateInboxActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+			className: "w-full h-full flex flex-col overflow-hidden",
+			children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Suspense, {
+				fallback: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ScreenRouteFallback, {}),
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ChatScreen, {})
+			})
+		})]
 	});
 	if (currentScreen === "chat_conversation" || activeConversation !== null) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_react.Suspense, {
 		fallback: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ScreenRouteFallback, {}),
@@ -16063,4 +16105,4 @@ function initServiceWorker() {
 // src/main.tsx
 initServiceWorker();
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}));
-export { PWAInstallButton as A, useTheme as B, subscribeGiftMediaCache as C, VIP_TIER_CONFIGS as D, StoryViewerModal as E, buildSocialShareUrls as F, SUPPORTED_LANGUAGES as H, isNativeShareSupported as I, triggerNativePartyShare as L, AlphaMateLogo as M, ThemeToggle as N, VipAvatarFrame as O, buildPartyRoomDeepLink as P, PullToRefresh as R, resolveCachedGiftMediaUrl as S, CreateStoryModal as T, useTranslation as U, getLanguageOption as V, getGiftPrimaryAnimationUrl as _, COIN_RATE_PKR as a, isGiftAnimationCached as b, formatPkr as c, downloadAllGiftsToLocalCache as d, downloadGiftToLocalCache as f, getGiftMediaCacheSnapshot as g, getCachedGiftMediaUrlSync as h, ProfileBadgeShowcase as i, usePWAInstall as j, LevelBadgeIcon as k, UserBadgeStrip as l, formatCacheBytes as m, VerificationTicks as n, calculateCoinPricePkr as o, downloadMediaUrlToCache as p, VerificationTicksInfoModal as r, formatGiftNumber as s, VerificationBadge as t, cacheMediaUrlAfterPlayback as u, giftMediaCache_exports as v, copyToClipboard as w, isGiftAnimationDownloading as x, hydrateGiftMediaCacheIndex as y, RefreshScopeButton as z };
+export { usePWAInstall as A, getLanguageOption as B, copyToClipboard as C, VipAvatarFrame as D, VIP_TIER_CONFIGS as E, isNativeShareSupported as F, useTranslation as H, triggerNativePartyShare as I, PullToRefresh as L, ThemeToggle as M, buildPartyRoomDeepLink as N, LevelBadgeIcon as O, buildSocialShareUrls as P, RefreshScopeButton as R, subscribeGiftMediaCache as S, StoryViewerModal as T, SUPPORTED_LANGUAGES as V, giftMediaCache_exports as _, COIN_RATE_PKR as a, isGiftAnimationDownloading as b, formatPkr as c, downloadAllGiftsToLocalCache as d, downloadGiftToLocalCache as f, getGiftPrimaryAnimationUrl as g, getGiftMediaCacheSnapshot as h, ProfileBadgeShowcase as i, AlphaMateLogo as j, PWAInstallButton as k, UserBadgeStrip as l, getCachedGiftMediaUrlSync as m, VerificationTicks as n, calculateCoinPricePkr as o, formatCacheBytes as p, VerificationTicksInfoModal as r, formatGiftNumber as s, VerificationBadge as t, cacheMediaUrlAfterPlayback as u, hydrateGiftMediaCacheIndex as v, CreateStoryModal as w, resolveCachedGiftMediaUrl as x, isGiftAnimationCached as y, useTheme as z };

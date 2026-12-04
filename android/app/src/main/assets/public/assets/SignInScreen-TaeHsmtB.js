@@ -1,9 +1,9 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { An as CircleAlert, At as Lock, Et as Mail, Mn as ChevronRight, On as CircleCheck, Sn as Clock, an as Eye, ar as require_react, f as Users, j as Sparkles, on as EyeOff, tr as ArrowLeft } from "./vendor-icons-MMNcn8JO.js";
-import { n as useApp } from "./AppContext-C_Ni0Ft8.js";
-import { M as AlphaMateLogo } from "./index-Dz28P-_-.js";
-import { t as LegalConsentCheckboxes } from "./LegalConsentCheckboxes-DyfLjvOc.js";
-import { yt as sendPasswordReset } from "./leaderboardService-C8-V9OA5.js";
+import { n as useApp } from "./AppContext-CuhsMlaZ.js";
+import { j as AlphaMateLogo } from "./index-HqTU09Oj.js";
+import { t as LegalConsentCheckboxes } from "./LegalConsentCheckboxes-CUp85-1N.js";
+import { tt as sendPasswordReset } from "./firebase-D7J115FA.js";
 import { r as require_jsx_runtime } from "./vendor-motion-atvQFIgH.js";
 // src/screens/SignInScreen.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
@@ -191,6 +191,10 @@ var SignInScreen = () => {
 			setIsSubmitting(false);
 			if (res.redirectPending) {
 				setStatusMessage("Opening Google Sign-In...");
+				return;
+			}
+			if (res.cancelled) {
+				setStatusMessage("Google sign-in was cancelled. Tap Continue with Google to try again.");
 				return;
 			}
 			if (!res.success) setErrorMessage(formatFirebaseLoginError(res.error));

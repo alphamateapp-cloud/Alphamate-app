@@ -57,6 +57,7 @@ import {
   auth,
   db,
   signInWithGoogle,
+  isGoogleSignInCancelledError,
   consumeGoogleRedirectResult,
   signInWithEmail,
   signInWithFirebaseCustomToken,
@@ -274,7 +275,7 @@ interface AppContextType {
   isEmailVerified: boolean;
   loginWithFirebaseGoogle: (options?: {
     skipRedirect?: boolean;
-  }) => Promise<{ success: boolean; user?: User; error?: string; redirectPending?: boolean }>;
+  }) => Promise<{ success: boolean; user?: User; error?: string; redirectPending?: boolean; cancelled?: boolean }>;
   loginWithFirebaseEmail: (
     email: string,
     pass: string
@@ -4819,7 +4820,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return {
           success: false,
           redirectPending,
-          error: redirectPending ? 'Redirecting to Google Sign-In...' : 'Sign-in cancelled',
+          cancelled: !redirectPending,
+          error: redirectPending
+            ? 'Redirecting to Google Sign-In...'
+            : 'Google sign-in was cancelled. Tap Continue with Google to try again.',
         };
       }
 
@@ -4888,8 +4892,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
       return { success: true, user: userObj };
     } catch (error: any) {
+      if (isGoogleSignInCancelledError(error)) {
+        return {
+          success: false,
+          cancelled: true,
+          error: 'Google sign-in was cancelled. Tap Continue with Google to try again.',
+        };
+      }
       console.error('Firebase Google Auth error:', error);
-      return { success: false, error: error.message || 'Google sign-in failed' };
+      return { success: false, error: error?.message || 'Google sign-in failed' };
     }
   };
 
@@ -6910,6 +6921,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveConversation(conv);
     if (conv) {
       setCurrentScreen('chat_conversation');
+    } else if (activePartyRoom) {
+      setCurrentScreen('party_room');
+    } else if (activeStream) {
+      setCurrentScreen('live_stream');
     } else {
       setActiveTabState('chat');
       setCurrentScreen('chat');
@@ -6980,6 +6995,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       requestStatus: 'new_request',
       messages: [],
     };
+    setViewingPublicUser(null);
     setActiveConversation(convToOpen);
     setCurrentScreen('chat_conversation');
   };

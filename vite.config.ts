@@ -113,7 +113,7 @@ export default defineConfig(() => {
             '**/AdminDashboard*',
           ],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/__/, /^\/uploads\/gifts\//],
+          navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/__/, /^\/uploads\/gifts\//, /^\/assets\//],
           runtimeCaching: [
             // Never cache real-time voice/video tokens, auth OTPs, uploads, or live rooms API
             {

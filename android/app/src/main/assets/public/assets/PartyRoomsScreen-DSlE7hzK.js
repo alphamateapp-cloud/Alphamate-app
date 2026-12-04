@@ -1,15 +1,15 @@
 const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/vendor-firebase-C0sFCUbC.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $ as Repeat, $t as Flame, At as Lock, Bt as Image$1, C as Trash2, Ct as MessageCircle, E as Swords, Et as Mail, Fn as Check, Ft as Link2, G as Share2, Hn as Bot, It as LayoutGrid, Jt as Gift, L as SkipForward, M as Smile, Mn as ChevronRight, N as Smartphone, Nt as ListMusic, O as Star, On as CircleCheck, Ot as LogOut, Pn as ChevronDown, Q as Reply, S as TrendingUp, Sn as Clock, Ut as Heart, V as ShieldCheck, Wt as Headphones, Xn as AudioLines, Xt as FolderOpen, Yt as Gamepad2, Z as RotateCcw, a as Waves, ar as require_react, at as Play, b as Trophy, bt as MicOff, c as VolumeX, dn as Disc3, dt as Pause, et as RefreshCw, f as Users, fn as Dices, ft as Palette, hn as Crown, ht as Music2, it as Plus, j as Sparkles, jn as ChevronUp, jt as LockOpen, k as Square, l as Volume2, m as UserX, mt as Music, n as X, o as WandSparkles, q as Send, rt as Power, sn as ExternalLink, t as Zap, tt as Radio, v as Upload, vn as Copy, vt as Minimize2, xt as MessageSquare, yn as Coins, yt as Mic } from "./vendor-icons-MMNcn8JO.js";
-import { A as uploadPartyRoomCover, G as audioFilter, H as agoraPartyEngine, K as realtimeSocket, W as VOICE_FILTER_PRESETS, gt as getHdImageUrl, ht as DEFAULT_AVATAR_URL, it as audioManager, n as useApp, nt as VIRTUAL_GIFTS, vt as safeImageSrc } from "./AppContext-C_Ni0Ft8.js";
-import { D as VIP_TIER_CONFIGS, F as buildSocialShareUrls, I as isNativeShareSupported, L as triggerNativePartyShare, O as VipAvatarFrame, P as buildPartyRoomDeepLink, R as PullToRefresh, f as downloadGiftToLocalCache, k as LevelBadgeIcon, s as formatGiftNumber, w as copyToClipboard, y as hydrateGiftMediaCacheIndex } from "./index-Dz28P-_-.js";
-import { An as sanitizeAvatarString, G as getCanonicalPartyRoomId, P as db, Qt as togglePartySeatLockInFirestore, S as HOST_LEFT_AUTO_CLOSE_MS, Y as handleSnapshotListenerError, cn as calculateGiftProgression, et as isFirestoreQuotaExceeded, k as auth, lt as notifyFirestoreQuotaExceeded, nn as updatePartyRoomFields, q as handleBackgroundWriteError, rn as updatePartyRoomHeartbeat, tt as isFirestoreQuotaExceededError, w as OperationType } from "./leaderboardService-C8-V9OA5.js";
+import { A as uploadPartyRoomCover, G as audioFilter, H as agoraPartyEngine, K as realtimeSocket, W as VOICE_FILTER_PRESETS, at as DEFAULT_AVATAR_URL, ct as safeImageSrc, it as audioManager, n as useApp, nt as VIRTUAL_GIFTS, ot as getHdImageUrl } from "./AppContext-CuhsMlaZ.js";
+import { C as copyToClipboard, D as VipAvatarFrame, E as VIP_TIER_CONFIGS, F as isNativeShareSupported, I as triggerNativePartyShare, L as PullToRefresh, N as buildPartyRoomDeepLink, O as LevelBadgeIcon, P as buildSocialShareUrls, f as downloadGiftToLocalCache, s as formatGiftNumber, v as hydrateGiftMediaCacheIndex } from "./index-HqTU09Oj.js";
+import { A as handleSnapshotListenerError, E as getCanonicalPartyRoomId, F as isFirestoreQuotaExceeded, G as notifyFirestoreQuotaExceeded, I as isFirestoreQuotaExceededError, O as handleBackgroundWriteError, Pt as togglePartySeatLockInFirestore, Rt as updatePartyRoomFields, Wt as calculateGiftProgression, a as OperationType, fn as sanitizeAvatarString, h as db, r as HOST_LEFT_AUTO_CLOSE_MS, u as auth, zt as updatePartyRoomHeartbeat } from "./firebase-D7J115FA.js";
 import { $ as doc, B as orderBy, G as runTransaction, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, Q as collection, W as query, Y as writeBatch, it as serverTimestamp, j as addDoc, q as updateDoc, z as onSnapshot } from "./vendor-firebase-C0sFCUbC.js";
 import { r as require_jsx_runtime } from "./vendor-motion-atvQFIgH.js";
 import { a as __vitePreload, l as registerPlugin, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
-import "./smartNetworkService-DeSlzr5_.js";
-import { a as FastGiftDrawer, i as partyRoomDataService, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-CauuwrNO.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-D2JvkYCA.js";
+import { f as resolveGiftWithOfficialCatalog } from "./giftAnimationEngine-DMb9U35p.js";
+import { a as FastGiftDrawer, i as partyRoomDataService, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-D6uS0Tqp.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-DZNYRnM6.js";
 import "./geminiChatService-7okxSZpW.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-C2wT2GzY.js";
 // src/components/party/PartyRoomAtmosphere.tsx
@@ -8777,7 +8777,7 @@ var PartyRoomsScreen = () => {
 					if (sig.gift && !seenPartyGiftEventIdsRef.current.has(wsEventId)) {
 						seenPartyGiftEventIdsRef.current.add(wsEventId);
 						const incomingGift = sig.gift;
-						const resolvedGift = publishedCatalogGiftsRef.current.find((g) => incomingGift?.id && g.id === incomingGift.id || incomingGift?.name && g.name.toLowerCase() === incomingGift.name.toLowerCase()) || incomingGift;
+						const resolvedGift = resolveGiftWithOfficialCatalog({ gift: incomingGift }, publishedCatalogGiftsRef.current);
 						enqueuePartyGiftAnimation({
 							id: wsEventId,
 							gift: resolvedGift,
@@ -9297,15 +9297,12 @@ var PartyRoomsScreen = () => {
 					return;
 				}
 				seenPartyGiftEventIdsRef.current.add(msgEventId);
-				const resolvedGift = publishedCatalogGiftsRef.current.find((g) => message.giftId && g.id === message.giftId || message.giftName && g.name.toLowerCase() === String(message.giftName).toLowerCase()) || {
-					id: String(message.giftId || msgEventId),
-					name: String(message.giftName || "Gift"),
-					icon: String(message.giftIcon || "🎁"),
-					coins: Math.max(1, Number(message.giftCoins) || 100),
-					costInCoins: Math.max(1, Number(message.giftCoins) || 100),
-					animationType: "sparkle",
-					description: ""
-				};
+				const resolvedGift = resolveGiftWithOfficialCatalog({
+					id: message.giftId ? String(message.giftId) : void 0,
+					name: message.giftName ? String(message.giftName) : void 0,
+					icon: message.giftIcon ? String(message.giftIcon) : void 0,
+					coins: Math.max(1, Number(message.giftCoins) || 100)
+				}, publishedCatalogGiftsRef.current);
 				enqueuePartyGiftAnimation({
 					id: msgEventId,
 					gift: resolvedGift,
@@ -9502,9 +9499,10 @@ var PartyRoomsScreen = () => {
 		const giftEventId = `gift_${now}_${Math.random().toString(36).slice(2, 7)}`;
 		seenPartyGiftEventIdsRef.current.add(giftEventId);
 		spawnHeart();
+		const hydratedGiftToSend = resolveGiftWithOfficialCatalog({ gift: selectedGift }, publishedCatalogGiftsRef.current);
 		partyRoomDataService.enqueueGiftSignal(activePartyRoom.id, {
 			eventId: giftEventId,
-			gift: selectedGift,
+			gift: hydratedGiftToSend,
 			senderName: currentUser.displayName,
 			senderAvatar: currentUser.avatar,
 			senderVipTier: currentUser.vipTier ?? 0,
@@ -9515,7 +9513,7 @@ var PartyRoomsScreen = () => {
 		});
 		enqueuePartyGiftAnimation({
 			id: giftEventId,
-			gift: selectedGift,
+			gift: hydratedGiftToSend,
 			senderName: currentUser.displayName,
 			senderAvatar: currentUser.avatar,
 			senderVipTier: currentUser.vipTier ?? 0,

@@ -119,6 +119,8 @@ const NativePlatformBridge: React.FC = () => {
     activePartyRoom,
     openPartyRoom,
     activeStream,
+    activeConversation,
+    openConversation,
     closePartyRoom,
     closeLiveStream,
     navigateBack,
@@ -369,6 +371,14 @@ const NativePlatformBridge: React.FC = () => {
         setCurrentScreen('home');
         return;
       }
+      if (activeConversation || currentScreen === 'chat_conversation') {
+        openConversation(null);
+        return;
+      }
+      if (activePartyRoom && currentScreen === 'chat') {
+        setCurrentScreen('party_room');
+        return;
+      }
       if (activePartyRoom) {
         window.dispatchEvent(new CustomEvent('alphamate:party-back-request'));
         return;
@@ -407,14 +417,25 @@ const NativePlatformBridge: React.FC = () => {
     setCurrentScreen,
     activePartyRoom,
     activeStream,
+    activeConversation,
+    openConversation,
     closePartyRoom,
     closeLiveStream,
   ]);
 
   // Browser / Mobile Web Back Button Guard when inside a Party Room
   // Ensures pressing Back inside a party room opens the Leave Room prompt instead of closing/leaving the app.
+  // Suspended whenever the user has opened a private Inbox chat so Back closes the chat cleanly.
   useEffect(() => {
-    if (!activePartyRoom || Capacitor.isNativePlatform()) return;
+    if (
+      !activePartyRoom ||
+      activeConversation !== null ||
+      currentScreen === 'chat_conversation' ||
+      currentScreen === 'chat' ||
+      Capacitor.isNativePlatform()
+    ) {
+      return;
+    }
     try {
       window.history.pushState({ alphamatePartyRoomGuard: activePartyRoom.id }, '');
     } catch {}
@@ -430,7 +451,7 @@ const NativePlatformBridge: React.FC = () => {
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [activePartyRoom?.id]);
+  }, [activePartyRoom?.id, activeConversation, currentScreen]);
 
   return null;
 };
@@ -505,12 +526,32 @@ const AppContent: React.FC = () => {
     return <Suspense fallback={<ScreenRouteFallback />}>{fullScreenElement}</Suspense>;
   }
 
-  // Inside party room full screen
+  const isPrivateInboxActive =
+    currentScreen === 'chat_conversation' ||
+    activeConversation !== null ||
+    (activePartyRoom !== null && currentScreen === 'chat');
+
+  // Inside party room full screen (keeps PartyRoomsScreen mounted while hidden during private Inbox chat
+  // so Agora voice stays live and private Inbox messages NEVER go into Party Room comments)
   if (currentScreen === 'party_room' || activePartyRoom !== null) {
     return (
-      <Suspense fallback={<ScreenRouteFallback />}>
-        <PartyRoomsScreen />
-      </Suspense>
+      <div className="relative w-full h-full flex flex-col overflow-hidden">
+        <div
+          className={isPrivateInboxActive ? 'hidden' : 'w-full h-full flex flex-col overflow-hidden'}
+          aria-hidden={isPrivateInboxActive}
+        >
+          <Suspense fallback={<ScreenRouteFallback />}>
+            <PartyRoomsScreen />
+          </Suspense>
+        </div>
+        {isPrivateInboxActive && (
+          <div className="w-full h-full flex flex-col overflow-hidden">
+            <Suspense fallback={<ScreenRouteFallback />}>
+              <ChatScreen />
+            </Suspense>
+          </div>
+        )}
+      </div>
     );
   }
 

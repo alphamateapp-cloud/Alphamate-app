@@ -1,4 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import * as SVGAModule from 'svgaplayerweb';
 import {
   AdvancedGiftConfig,
@@ -10,7 +11,6 @@ import {
 import { resolvePlayableGiftUrl } from '../../services/giftAnimationEngine';
 import {
   cacheMediaUrlAfterPlayback,
-  downloadMediaUrlToCache,
   getCachedGiftMediaUrlSync,
   resolveCachedGiftMediaUrl,
 } from '../../services/giftMediaCache';
@@ -271,6 +271,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
 
   const [phase, setPhase] = useState<'enter' | 'visible' | 'exit'>('enter');
   const [isMediaReady, setIsMediaReady] = useState(false);
+  const [videoDecodeFailed, setVideoDecodeFailed] = useState(false);
   const [videoAspect, setVideoAspect] = useState<'portrait' | 'landscape' | null>(null);
   const [isSfxMuted, setIsSfxMuted] = useState(() => audioManager.getIsMuted());
 
@@ -327,21 +328,29 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   const stallRecoveryAttemptsRef = useRef<number>(0);
   const stallPollIntervalRef = useRef<number | undefined>(undefined);
 
-  // Zero-Stutter Local-Blob-First Playback Pipeline:
-  // 1. Synchronous memory Blob URL -> instant (<5ms), zero network traffic.
-  // 2. IndexedDB persistent cache lookup (<15ms) -> instant local Blob URL.
-  // 3. Uncached video -> pre-downloads full binary into a local Blob URL (up to 6.5s race)
-  //    so once playback begins it plays 100% from RAM/disk at 60fps with ZERO buffering even if
-  //    internet drops mid-animation. Falls back seamlessly to streaming on ultra-slow 2G while
-  //    completing the cache download in background for instant 2nd/3rd plays.
+  const isLocalBundledAsset = /^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(
+    remoteMediaUrl.trim()
+  );
+
+  // Instant Cross-Platform Playback Pipeline (Android APK + Web):
+  // 1. Native Android/iOS Capacitor bundled `/assets/...` -> stream directly from APK storage (0ms, zero RAM bloat).
+  // 2. Synchronous memory Blob URL -> instant (<5ms) on Web.
+  // 3. Fast IndexedDB lookup (250ms budget) -> if cached, play local Blob; otherwise stream `remoteMediaUrl`
+  //    immediately so the <video> mounts & plays right away without any 6.5s invisible blackout, and cache
+  //    silently in background once playback finishes.
   const [resolvedPlayableUrl, setResolvedPlayableUrl] = useState<string>(() => {
     if (!remoteMediaUrl) return '';
-    return getCachedGiftMediaUrlSync(remoteMediaUrl) || '';
+    if (Capacitor.isNativePlatform() && isLocalBundledAsset) return remoteMediaUrl;
+    return getCachedGiftMediaUrlSync(remoteMediaUrl) || remoteMediaUrl;
   });
 
   useEffect(() => {
     if (!event?.id || !remoteMediaUrl) {
       setResolvedPlayableUrl('');
+      return;
+    }
+    if (Capacitor.isNativePlatform() && isLocalBundledAsset) {
+      setResolvedPlayableUrl(remoteMediaUrl);
       return;
     }
     const cachedSync = getCachedGiftMediaUrlSync(remoteMediaUrl);
@@ -361,32 +370,20 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     (async () => {
       const targetGiftId = event.gift.id || config?.id || 'gift';
       try {
-        // Step 1: Check persistent IndexedDB cache first (<15ms, 0 network bytes)
-        const idbResult = await resolveCachedGiftMediaUrl(remoteMediaUrl, {
-          giftId: targetGiftId,
-          autoCache: false,
-        });
+        const idbRace = Promise.race([
+          resolveCachedGiftMediaUrl(remoteMediaUrl, {
+            giftId: targetGiftId,
+            autoCache: false,
+          }),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 250)),
+        ]);
+        const idbResult = await idbRace;
         if (cancelled) return;
-        if (idbResult.fromCache && idbResult.playableUrl) {
+        if (idbResult && idbResult.fromCache && idbResult.playableUrl) {
           setResolvedPlayableUrl(idbResult.playableUrl);
           return;
         }
-
-        // Step 2: Pre-buffer entire animation into a local Blob URL (up to 6.5s race)
-        // so playback never stalls mid-way on fluctuating mobile internet.
-        const downloadPromise = downloadMediaUrlToCache(remoteMediaUrl, targetGiftId);
-        const raceTimeout = new Promise<null>((resolve) => {
-          window.setTimeout(() => resolve(null), 6500);
-        });
-        const localBlobUrl = await Promise.race([downloadPromise, raceTimeout]);
-        if (cancelled) return;
-
-        if (localBlobUrl) {
-          setResolvedPlayableUrl(localBlobUrl);
-        } else {
-          // Ultra-slow network fallback: begin progressive playback while download finishes in background
-          setResolvedPlayableUrl(remoteMediaUrl);
-        }
+        setResolvedPlayableUrl(remoteMediaUrl);
       } catch {
         if (!cancelled) {
           setResolvedPlayableUrl(remoteMediaUrl);
@@ -397,7 +394,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [event?.id, remoteMediaUrl, isVideoFormat]);
+  }, [event?.id, remoteMediaUrl, isVideoFormat, isLocalBundledAsset]);
 
   const mediaUrl = resolvedPlayableUrl;
 
@@ -743,6 +740,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     lastProgressAtRef.current = now;
     lastVideoTimeRef.current = 0;
     stallRecoveryAttemptsRef.current = 0;
+    setVideoDecodeFailed(false);
     setIsMediaReady(!isVideoFormat && !isSvgaFormat);
     setVideoAspect(
       config.analysis?.width && config.analysis?.height
@@ -1052,6 +1050,32 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     }
 
     if (isVideoFormat) {
+      if (videoDecodeFailed) {
+        const fallbackArt = notificationGiftThumb;
+        return (
+          <div className="relative w-full h-full flex items-center justify-center pointer-events-none select-none overflow-hidden">
+            <div
+              className="absolute w-72 h-72 rounded-full blur-3xl opacity-65 animate-pulse"
+              style={{
+                background:
+                  'radial-gradient(circle, rgba(251,191,36,0.75) 0%, rgba(236,72,153,0.55) 48%, rgba(121,40,202,0) 75%)',
+              }}
+            />
+            {fallbackArt ? (
+              <img
+                src={fallbackArt}
+                alt={event.gift.name}
+                className="relative z-10 w-[72vw] max-w-[320px] max-h-[58vh] object-contain drop-shadow-[0_0_38px_rgba(251,191,36,0.8)] animate-bounce"
+                style={{ animationDuration: '2.4s' }}
+              />
+            ) : (
+              <span className="relative z-10 text-8xl drop-shadow-[0_0_30px_rgba(251,191,36,0.85)] animate-bounce">
+                {event.gift.icon || '🎁'}
+              </span>
+            )}
+          </div>
+        );
+      }
       if (!mediaUrl) {
         return null;
       }
@@ -1173,6 +1197,8 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
             }
           }}
           onCanPlay={(e) => {
+            lastProgressAtRef.current = Date.now();
+            setIsMediaReady(true);
             const vid = e.currentTarget;
             if (vid.paused && !vid.ended) {
               vid.play().catch(() => {
@@ -1196,9 +1222,32 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
             }
           }}
           onError={() => {
-            // If a local Blob URL ever failed to decode, fall back once to remoteMediaUrl before dismissing
+            // If a local Blob URL ever failed to decode, fall back once to remoteMediaUrl
             if (mediaUrl.startsWith('blob:') && remoteMediaUrl && mediaUrl !== remoteMediaUrl) {
               setResolvedPlayableUrl(remoteMediaUrl);
+              return;
+            }
+            // If video format is unsupported or file is unavailable on this device, play the full-screen
+            // animated artwork showcase + SFX instead of silently dismissing to notification-only!
+            if (notificationGiftThumb || event.gift.icon) {
+              if (stallPollIntervalRef.current !== undefined) {
+                window.clearInterval(stallPollIntervalRef.current);
+                stallPollIntervalRef.current = undefined;
+              }
+              setVideoDecodeFailed(true);
+              setIsMediaReady(true);
+              triggerGiftAudioForEvent(false);
+              if (!previewLoopOverride && ownsCompletionLifecycle) {
+                const fallbackMs = 5000;
+                onDurationDetectedRef.current?.(event.id, fallbackMs);
+                emitProgressHeartbeat(event.id, 0, fallbackMs, true);
+                if (endTimerRef.current !== undefined) {
+                  window.clearTimeout(endTimerRef.current);
+                }
+                endTimerRef.current = window.setTimeout(() => {
+                  finishPlayback(event.id, true);
+                }, fallbackMs);
+              }
               return;
             }
             if (!previewLoopOverride && ownsCompletionLifecycle) {

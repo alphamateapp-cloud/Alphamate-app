@@ -1,0 +1,2014 @@
+import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
+import { ar as require_react } from "./vendor-icons-MMNcn8JO.js";
+import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, Q as collection, Y as writeBatch, z as onSnapshot } from "./vendor-firebase-C0sFCUbC.js";
+import { a as OperationType, h as db, k as handleFirestoreError, u as auth } from "./firebase-D7J115FA.js";
+// src/services/smartNetworkService.ts
+var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
+var POLICIES = {
+	fast: {
+		tier: "fast",
+		isOffline: false,
+		imageMaxWidth: 1080,
+		imageQuality: 85,
+		thumbnailWidth: 420,
+		thumbnailQuality: 78,
+		autoplayVideos: true,
+		activeVideoPreload: "auto",
+		nextVideoPreload: "auto",
+		allowBackgroundGiftPrewarm: true,
+		maxUncachedGiftAudioPreloads: 4,
+		liveVideoMaxBitrateKbps: 1500,
+		liveVideoScaleDownBy: 1,
+		liveVideoMaxFramerate: 30,
+		voicePriorityMode: "high",
+		agoraAudioProfile: "music_standard",
+		backgroundPollMultiplier: 1
+	},
+	normal_4g: {
+		tier: "normal_4g",
+		isOffline: false,
+		imageMaxWidth: 720,
+		imageQuality: 75,
+		thumbnailWidth: 320,
+		thumbnailQuality: 70,
+		autoplayVideos: true,
+		activeVideoPreload: "auto",
+		nextVideoPreload: "metadata",
+		allowBackgroundGiftPrewarm: false,
+		maxUncachedGiftAudioPreloads: 2,
+		liveVideoMaxBitrateKbps: 850,
+		liveVideoScaleDownBy: 1,
+		liveVideoMaxFramerate: 24,
+		voicePriorityMode: "balanced",
+		agoraAudioProfile: "speech_standard",
+		backgroundPollMultiplier: 1.5
+	},
+	weak_4g: {
+		tier: "weak_4g",
+		isOffline: false,
+		imageMaxWidth: 480,
+		imageQuality: 65,
+		thumbnailWidth: 240,
+		thumbnailQuality: 60,
+		autoplayVideos: true,
+		activeVideoPreload: "metadata",
+		nextVideoPreload: "none",
+		allowBackgroundGiftPrewarm: false,
+		maxUncachedGiftAudioPreloads: 0,
+		liveVideoMaxBitrateKbps: 400,
+		liveVideoScaleDownBy: 1.5,
+		liveVideoMaxFramerate: 18,
+		voicePriorityMode: "low_bandwidth",
+		agoraAudioProfile: "speech_low_quality",
+		backgroundPollMultiplier: 2.2
+	},
+	very_weak: {
+		tier: "very_weak",
+		isOffline: false,
+		imageMaxWidth: 320,
+		imageQuality: 50,
+		thumbnailWidth: 180,
+		thumbnailQuality: 48,
+		autoplayVideos: false,
+		activeVideoPreload: "none",
+		nextVideoPreload: "none",
+		allowBackgroundGiftPrewarm: false,
+		maxUncachedGiftAudioPreloads: 0,
+		liveVideoMaxBitrateKbps: 180,
+		liveVideoScaleDownBy: 2,
+		liveVideoMaxFramerate: 12,
+		voicePriorityMode: "ultra_low_bandwidth",
+		agoraAudioProfile: "speech_low_quality",
+		backgroundPollMultiplier: 3
+	},
+	offline: {
+		tier: "offline",
+		isOffline: true,
+		imageMaxWidth: 320,
+		imageQuality: 50,
+		thumbnailWidth: 180,
+		thumbnailQuality: 48,
+		autoplayVideos: false,
+		activeVideoPreload: "none",
+		nextVideoPreload: "none",
+		allowBackgroundGiftPrewarm: false,
+		maxUncachedGiftAudioPreloads: 0,
+		liveVideoMaxBitrateKbps: 0,
+		liveVideoScaleDownBy: 2,
+		liveVideoMaxFramerate: 0,
+		voicePriorityMode: "ultra_low_bandwidth",
+		agoraAudioProfile: "speech_low_quality",
+		backgroundPollMultiplier: 4
+	}
+};
+var SmartNetworkService = class {
+	constructor() {
+		this.measuredRttMs = null;
+		this.measuredThroughputKbps = null;
+		this.packetLossPct = null;
+		this.agoraWorstQuality = 0;
+		this.consecutiveNetworkFailures = 0;
+		this.lastMeasurementAtMs = 0;
+		this.currentTier = "normal_4g";
+		this.listeners = /* @__PURE__ */ new Set();
+		this.initialized = false;
+		this.overrideTier = null;
+		this.init();
+	}
+	init() {
+		if (this.initialized || typeof window === "undefined") return;
+		this.initialized = true;
+		const handleChange = () => this.recompute(true);
+		window.addEventListener("online", () => {
+			this.consecutiveNetworkFailures = 0;
+			this.recompute(true);
+		});
+		window.addEventListener("offline", () => {
+			this.recompute(true);
+		});
+		const conn = this.getNavigatorConnection();
+		if (conn && typeof conn.addEventListener === "function") try {
+			conn.addEventListener("change", handleChange);
+		} catch {}
+		this.recompute(false);
+	}
+	getNavigatorConnection() {
+		if (typeof navigator === "undefined") return null;
+		return navigator.connection || navigator.mozConnection || navigator.webkitConnection || null;
+	}
+	/**
+	* Feed real measured HTTP/API request duration and payload size into EWMA estimators.
+	*/
+	reportMeasuredTransfer(options) {
+		const now = Date.now();
+		this.lastMeasurementAtMs = now;
+		if (options.failed) {
+			this.consecutiveNetworkFailures = Math.min(10, this.consecutiveNetworkFailures + 1);
+			this.recompute(true);
+			return;
+		}
+		this.consecutiveNetworkFailures = 0;
+		const dur = Math.max(5, Number(options.durationMs) || 0);
+		this.measuredRttMs = this.measuredRttMs === null ? dur : Math.round(this.measuredRttMs * .72 + dur * .28);
+		if (typeof options.bytes === "number" && options.bytes >= 4096 && dur >= 10) {
+			const kbps = Math.round(options.bytes * 8 / dur);
+			this.measuredThroughputKbps = this.measuredThroughputKbps === null ? kbps : Math.round(this.measuredThroughputKbps * .7 + kbps * .3);
+		}
+		this.recompute(true);
+	}
+	/**
+	* Feed live Agora RTC network quality scores (1=Excellent, 2=Good, 3=Poor, 4=Bad, 5=Very Bad, 6=Down) & RTT.
+	*/
+	reportAgoraNetworkQuality(txQuality, rxQuality, rttMs) {
+		this.lastMeasurementAtMs = Date.now();
+		const worst = Math.max(Number(txQuality) || 0, Number(rxQuality) || 0);
+		if (worst > 0) this.agoraWorstQuality = worst;
+		if (typeof rttMs === "number" && Number.isFinite(rttMs) && rttMs >= 0) this.measuredRttMs = this.measuredRttMs === null ? Math.round(rttMs) : Math.round(this.measuredRttMs * .65 + rttMs * .35);
+		this.recompute(true);
+	}
+	/**
+	* Feed live WebRTC RTCPeerConnection stats (packet loss %, RTT ms, available bitrate kbps).
+	*/
+	reportWebRtcQuality(stats) {
+		this.lastMeasurementAtMs = Date.now();
+		if (typeof stats.rttMs === "number" && Number.isFinite(stats.rttMs) && stats.rttMs >= 0) this.measuredRttMs = this.measuredRttMs === null ? Math.round(stats.rttMs) : Math.round(this.measuredRttMs * .65 + stats.rttMs * .35);
+		if (typeof stats.packetLossPct === "number" && Number.isFinite(stats.packetLossPct) && stats.packetLossPct >= 0) this.packetLossPct = this.packetLossPct === null ? Math.round(stats.packetLossPct * 10) / 10 : Math.round((this.packetLossPct * .6 + stats.packetLossPct * .4) * 10) / 10;
+		if (typeof stats.availableBitrateKbps === "number" && Number.isFinite(stats.availableBitrateKbps) && stats.availableBitrateKbps > 0) this.measuredThroughputKbps = Math.round(stats.availableBitrateKbps);
+		this.recompute(true);
+	}
+	/**
+	* Deterministic override hook for QA/verification testing (pass null to restore live auto-detection).
+	*/
+	setOverrideTier(tier) {
+		this.overrideTier = tier;
+		this.recompute(true);
+	}
+	computeTier() {
+		if (this.overrideTier) return this.overrideTier;
+		if (!(typeof navigator === "undefined" ? true : navigator.onLine !== false)) return "offline";
+		const conn = this.getNavigatorConnection();
+		const saveData = Boolean(conn?.saveData);
+		const eff = String(conn?.effectiveType || "").toLowerCase();
+		const navDownlinkKbps = typeof conn?.downlink === "number" && conn.downlink > 0 ? conn.downlink * 1e3 : null;
+		const navRtt = typeof conn?.rtt === "number" && conn.rtt > 0 ? conn.rtt : null;
+		const hasFreshMeasurement = Date.now() - this.lastMeasurementAtMs < 9e4;
+		const effectiveRtt = hasFreshMeasurement && this.measuredRttMs !== null ? this.measuredRttMs : navRtt;
+		const effectiveThroughput = hasFreshMeasurement && this.measuredThroughputKbps !== null ? this.measuredThroughputKbps : navDownlinkKbps;
+		const effectiveLoss = hasFreshMeasurement ? this.packetLossPct : null;
+		const effectiveAgora = hasFreshMeasurement ? this.agoraWorstQuality : 0;
+		if (saveData || eff === "slow-2g" || eff === "2g" || this.consecutiveNetworkFailures >= 3 || effectiveAgora >= 5 || effectiveLoss !== null && effectiveLoss >= 8 || effectiveRtt !== null && effectiveRtt >= 900 || effectiveThroughput !== null && effectiveThroughput < 450) return "very_weak";
+		if (eff === "3g" || this.consecutiveNetworkFailures >= 1 || effectiveAgora === 3 || effectiveAgora === 4 || effectiveLoss !== null && effectiveLoss >= 3 || effectiveRtt !== null && effectiveRtt >= 380 || effectiveThroughput !== null && effectiveThroughput < 1800) return "weak_4g";
+		const rttIsFast = effectiveRtt === null || effectiveRtt <= 120;
+		if ((effectiveThroughput !== null ? effectiveThroughput >= 5e3 : eff === "4g" && rttIsFast) && rttIsFast && (effectiveLoss === null || effectiveLoss < 1) && (effectiveAgora === 0 || effectiveAgora <= 2)) return "fast";
+		return "normal_4g";
+	}
+	recompute(emitIfChanged) {
+		const nextTier = this.computeTier();
+		if (nextTier !== this.currentTier) {
+			this.currentTier = nextTier;
+			if (emitIfChanged) {
+				const snap = this.getSnapshot();
+				this.listeners.forEach((cb) => {
+					try {
+						cb(snap);
+					} catch {}
+				});
+			}
+		}
+	}
+	getTier() {
+		this.recompute(false);
+		return this.currentTier;
+	}
+	getPolicy() {
+		return POLICIES[this.getTier()];
+	}
+	getSnapshot() {
+		const tier = this.getTier();
+		const conn = this.getNavigatorConnection();
+		return {
+			tier,
+			policy: POLICIES[tier],
+			measuredRttMs: this.measuredRttMs,
+			measuredThroughputKbps: this.measuredThroughputKbps,
+			packetLossPct: this.packetLossPct,
+			effectiveType: conn?.effectiveType ? String(conn.effectiveType) : null,
+			saveData: Boolean(conn?.saveData),
+			online: typeof navigator === "undefined" ? true : navigator.onLine !== false,
+			updatedAtMs: Date.now()
+		};
+	}
+	subscribe(listener) {
+		this.listeners.add(listener);
+		return () => {
+			this.listeners.delete(listener);
+		};
+	}
+};
+var smartNetworkService = new SmartNetworkService();
+function useSmartNetworkMode() {
+	const [snapshot, setSnapshot] = (0, import_react.useState)(() => smartNetworkService.getSnapshot());
+	(0, import_react.useEffect)(() => {
+		setSnapshot(smartNetworkService.getSnapshot());
+		return smartNetworkService.subscribe((next) => setSnapshot(next));
+	}, []);
+	return snapshot;
+}
+// src/data/alphaMateAnimatedGifts.ts
+/**
+* Alpha Mate Official Animated Gift Catalog (10 existing + 18 added gifts) (Source of Truth: gift_manifest.json / gift_price_list.csv).
+* - PNG files are used exclusively as static Gift Box thumbnails (`thumbnailUrl` / `previewImageUrl`).
+* - WEBM files are used as the full-screen moving animations when sent in Live & Party rooms.
+* - Configured with `displayMode: 'semi_transparent'`, `opacity: 82`, `edgeFeather: true`,
+*   `position: 'fullscreen'`, and `loop: false` so room seats & background stay visible with soft
+*   blurred/dissolved edges and zero rectangular borders.
+* - All durations & stream specs are verified via ffprobe against the deployed public assets.
+*/
+var PACK_CREATED_AT_ISO = "2026-11-24T06:00:00.000Z";
+var PACK_CREATED_AT_MS = 17954136e5;
+var ALPHA_MATE_10_GIFT_SEEDS = [
+	{
+		id: "gift_6337",
+		name: "Stardust Heart",
+		coins: 3e3,
+		packTier: "Small",
+		category: "Romantic",
+		icon: "💖",
+		description: "Shimmering stardust heart burst with semi-transparent soft-edge blending.",
+		animationType: "heart",
+		priority: 10,
+		webmPath: "/assets/aistudio/stardust_heart_421f2759.webm",
+		pngPath: "/assets/aistudio/stardust_heart_caf19caf.png",
+		durationSec: 9.5,
+		durationMs: 9498,
+		width: 480,
+		height: 848,
+		fps: 25,
+		hasAudio: true,
+		audioCodec: "vorbis",
+		fileSizeBytes: 1150375
+	},
+	{
+		id: "gift_6383",
+		name: "Love You Letter",
+		coins: 3e3,
+		packTier: "Small",
+		category: "Romantic",
+		icon: "💌",
+		description: "Floating golden love letter reveal with soft edge-blurred room overlay.",
+		animationType: "heart",
+		priority: 11,
+		webmPath: "/assets/aistudio/love_you_letter_7e9a1d92.webm",
+		pngPath: "/assets/aistudio/love_you_letter_45223e2c.png",
+		durationSec: 6.03,
+		durationMs: 6033,
+		width: 480,
+		height: 848,
+		fps: 30,
+		hasAudio: false,
+		audioCodec: null,
+		fileSizeBytes: 263201
+	},
+	{
+		id: "gift_5645",
+		name: "Twin Moon Candles",
+		coins: 5e3,
+		packTier: "Small",
+		category: "Romantic",
+		icon: "🕯️",
+		description: "Twin moonlit candles glowing gently across the live party room.",
+		animationType: "sparkle",
+		priority: 12,
+		webmPath: "/assets/aistudio/twin_moon_candles_7cbda702.webm",
+		pngPath: "/assets/aistudio/twin_moon_candles_42e2e705.png",
+		durationSec: 10.01,
+		durationMs: 10009,
+		width: 480,
+		height: 848,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "vorbis",
+		fileSizeBytes: 463932
+	},
+	{
+		id: "gift_6367",
+		name: "Sunset Promise",
+		coins: 5e3,
+		packTier: "Small",
+		category: "Romantic",
+		icon: "🌅",
+		description: "Golden sunset horizon promise with seamless semi-transparent edges.",
+		animationType: "heart",
+		priority: 13,
+		webmPath: "/assets/aistudio/sunset_promise_a3d1bfb8.webm",
+		pngPath: "/assets/aistudio/sunset_promise_d18a08d3.png",
+		durationSec: 10.17,
+		durationMs: 10172,
+		width: 720,
+		height: 1280,
+		fps: 30,
+		hasAudio: true,
+		audioCodec: "vorbis",
+		fileSizeBytes: 907010
+	},
+	{
+		id: "gift_6334",
+		name: "Divine Touch",
+		coins: 8e3,
+		packTier: "Medium",
+		category: "VIP & Special",
+		icon: "✨",
+		description: "Celestial divine touch aura illuminating the live stage.",
+		animationType: "sparkle",
+		priority: 14,
+		webmPath: "/assets/aistudio/divine_touch_5b6e53b3.webm",
+		pngPath: "/assets/aistudio/divine_touch_f9f773d6.png",
+		durationSec: 6.06,
+		durationMs: 6062,
+		width: 480,
+		height: 848,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "vorbis",
+		fileSizeBytes: 313785
+	},
+	{
+		id: "gift_5648",
+		name: "Eternal Flame Heart",
+		coins: 1e4,
+		packTier: "Medium",
+		category: "VIP & Special",
+		icon: "🔥",
+		description: "Blazing eternal flame heart with full-screen edge-feathered glow.",
+		animationType: "heart",
+		priority: 15,
+		webmPath: "/assets/aistudio/eternal_flame_heart_24b518e9.webm",
+		pngPath: "/assets/aistudio/eternal_flame_heart_eab57ee7.png",
+		durationSec: 6.02,
+		durationMs: 6015,
+		width: 480,
+		height: 848,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "vorbis",
+		fileSizeBytes: 339425
+	},
+	{
+		id: "gift_6347",
+		name: "Royal Proposal",
+		coins: 15e3,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "💍",
+		description: "Grand royal proposal spectacle merging seamlessly into the live room.",
+		animationType: "ring",
+		priority: 16,
+		webmPath: "/assets/aistudio/royal_proposal_5e20f862.webm",
+		pngPath: "/assets/aistudio/royal_proposal_95e30b36.png",
+		durationSec: 6.11,
+		durationMs: 6108,
+		width: 480,
+		height: 848,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "vorbis",
+		fileSizeBytes: 268036
+	},
+	{
+		id: "gift_6373",
+		name: "White Tiger",
+		coins: 15e3,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "🐅",
+		description: "Majestic white tiger entrance leaping across the semi-transparent stage.",
+		animationType: "dragon",
+		priority: 17,
+		webmPath: "/assets/aistudio/white_tiger_e7b4022b.webm",
+		pngPath: "/assets/aistudio/white_tiger_d7c0e46d.png",
+		durationSec: 8.57,
+		durationMs: 8570,
+		width: 480,
+		height: 848,
+		fps: 30,
+		hasAudio: true,
+		audioCodec: "vorbis",
+		fileSizeBytes: 483190
+	},
+	{
+		id: "gift_5848",
+		name: "Mountain Wolf",
+		coins: 15e3,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "🐺",
+		description: "Alpha mountain wolf spirit howling across the live room.",
+		animationType: "dragon",
+		priority: 18,
+		webmPath: "/assets/aistudio/mountain_wolf_6563afd7.webm",
+		pngPath: "/assets/aistudio/mountain_wolf_7a12f7ce.png",
+		durationSec: 10.15,
+		durationMs: 10149,
+		width: 720,
+		height: 1280,
+		fps: 30,
+		hasAudio: true,
+		audioCodec: "vorbis",
+		fileSizeBytes: 700473
+	},
+	{
+		id: "gift_6354",
+		name: "Celebration Airship",
+		coins: 2e4,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "🎈",
+		description: "Royal celebration airship soaring across the entire room with festive lights.",
+		animationType: "rocket",
+		priority: 19,
+		webmPath: "/assets/aistudio/celebration_airship_fca57eba.webm",
+		pngPath: "/assets/aistudio/celebration_airship_6161978b.png",
+		durationSec: 10.01,
+		durationMs: 10009,
+		width: 480,
+		height: 848,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "vorbis",
+		fileSizeBytes: 626218
+	},
+	{
+		id: "gift_alpha_11562",
+		name: "Phoenix Ascension",
+		coins: 1e4,
+		packTier: "Large",
+		category: "VIP & Special",
+		icon: "🔥",
+		description: "A majestic phoenix rising in golden flames.",
+		animationType: "dragon",
+		priority: 20,
+		webmPath: "/assets/gifts/alphamate_18/11562.webm",
+		pngPath: "/assets/gifts/alphamate_18/11562.png",
+		durationSec: 11.24,
+		durationMs: 11244,
+		width: 720,
+		height: 1280,
+		fps: 30,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 3669822
+	},
+	{
+		id: "gift_alpha_10653",
+		name: "Ice Dragon",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "🐉",
+		description: "An icy dragon emerges through a frozen ocean.",
+		animationType: "dragon",
+		priority: 21,
+		webmPath: "/assets/gifts/alphamate_18/10653.webm",
+		pngPath: "/assets/gifts/alphamate_18/10653.png",
+		durationSec: 10.09,
+		durationMs: 10089,
+		width: 720,
+		height: 1280,
+		fps: 30,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 10573860
+	},
+	{
+		id: "gift_alpha_10648",
+		name: "Royal Lion",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "🦁",
+		description: "A powerful royal lion entrance.",
+		animationType: "crown",
+		priority: 22,
+		webmPath: "/assets/gifts/alphamate_18/10648.webm",
+		pngPath: "/assets/gifts/alphamate_18/10648.png",
+		durationSec: 10.12,
+		durationMs: 10120,
+		width: 720,
+		height: 1280,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 14991999
+	},
+	{
+		id: "gift_alpha_10622",
+		name: "Unicorn Princess",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Fantasy",
+		icon: "🦄",
+		description: "A magical unicorn and princess fantasy scene.",
+		animationType: "sparkle",
+		priority: 23,
+		webmPath: "/assets/gifts/alphamate_18/10622.webm",
+		pngPath: "/assets/gifts/alphamate_18/10622.png",
+		durationSec: 5.85,
+		durationMs: 5853,
+		width: 720,
+		height: 1280,
+		fps: 60,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 8278496
+	},
+	{
+		id: "gift_alpha_10592",
+		name: "Blue Yeti",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Cute",
+		icon: "🧸",
+		description: "A cute blue yeti character gift.",
+		animationType: "sparkle",
+		priority: 24,
+		webmPath: "/assets/gifts/alphamate_18/10592.webm",
+		pngPath: "/assets/gifts/alphamate_18/10592.png",
+		durationSec: 10.06,
+		durationMs: 10057,
+		width: 720,
+		height: 1280,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 1309038
+	},
+	{
+		id: "gift_alpha_10586",
+		name: "Teddy Bear",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Cute",
+		icon: "🧸",
+		description: "A sweet teddy bear surprise.",
+		animationType: "heart",
+		priority: 25,
+		webmPath: "/assets/gifts/alphamate_18/10586.webm",
+		pngPath: "/assets/gifts/alphamate_18/10586.png",
+		durationSec: 9.92,
+		durationMs: 9924,
+		width: 720,
+		height: 1280,
+		fps: 30,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 1756901
+	},
+	{
+		id: "gift_alpha_10577",
+		name: "Rainbow Unicorn",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Fantasy",
+		icon: "🌈",
+		description: "A colorful rainbow unicorn celebration.",
+		animationType: "sparkle",
+		priority: 26,
+		webmPath: "/assets/gifts/alphamate_18/10577.webm",
+		pngPath: "/assets/gifts/alphamate_18/10577.png",
+		durationSec: 5.67,
+		durationMs: 5667,
+		width: 720,
+		height: 1280,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 6254142
+	},
+	{
+		id: "gift_alpha_10583",
+		name: "Warrior Guardian",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "🛡️",
+		description: "A powerful armored guardian appears.",
+		animationType: "dragon",
+		priority: 27,
+		webmPath: "/assets/gifts/alphamate_18/10583.webm",
+		pngPath: "/assets/gifts/alphamate_18/10583.png",
+		durationSec: 3.1,
+		durationMs: 3100,
+		width: 720,
+		height: 1280,
+		fps: 30,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 1327530
+	},
+	{
+		id: "gift_alpha_10604",
+		name: "Golden Tiger",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "🐅",
+		description: "A golden tiger makes a grand entrance.",
+		animationType: "dragon",
+		priority: 28,
+		webmPath: "/assets/gifts/alphamate_18/10604.webm",
+		pngPath: "/assets/gifts/alphamate_18/10604.png",
+		durationSec: 10.07,
+		durationMs: 10066,
+		width: 720,
+		height: 1280,
+		fps: 30,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 6399702
+	},
+	{
+		id: "gift_alpha_10615",
+		name: "Lightning Whale",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Fantasy",
+		icon: "🐋",
+		description: "A whale leaps through a dramatic lightning sky.",
+		animationType: "rocket",
+		priority: 29,
+		webmPath: "/assets/gifts/alphamate_18/10615.webm",
+		pngPath: "/assets/gifts/alphamate_18/10615.png",
+		durationSec: 12.11,
+		durationMs: 12107,
+		width: 720,
+		height: 1280,
+		fps: 30,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 5681100
+	},
+	{
+		id: "gift_alpha_9649",
+		name: "Love Fountain",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Romantic",
+		icon: "💖",
+		description: "A glowing romantic heart fountain.",
+		animationType: "heart",
+		priority: 30,
+		webmPath: "/assets/gifts/alphamate_18/9649.webm",
+		pngPath: "/assets/gifts/alphamate_18/9649.png",
+		durationSec: 11.32,
+		durationMs: 11317,
+		width: 720,
+		height: 1280,
+		fps: 25,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 10120327
+	},
+	{
+		id: "gift_alpha_9643",
+		name: "Diamond Proposal",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Romantic",
+		icon: "💍",
+		description: "A sparkling diamond proposal animation.",
+		animationType: "ring",
+		priority: 31,
+		webmPath: "/assets/gifts/alphamate_18/9643.webm",
+		pngPath: "/assets/gifts/alphamate_18/9643.png",
+		durationSec: 6.04,
+		durationMs: 6045,
+		width: 720,
+		height: 1280,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 2838176
+	},
+	{
+		id: "gift_alpha_9646",
+		name: "Royal Peacock",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "🦚",
+		description: "A majestic peacock spreads its colorful feathers.",
+		animationType: "crown",
+		priority: 32,
+		webmPath: "/assets/gifts/alphamate_18/9646.webm",
+		pngPath: "/assets/gifts/alphamate_18/9646.png",
+		durationSec: 10.03,
+		durationMs: 10034,
+		width: 720,
+		height: 1280,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 5658379
+	},
+	{
+		id: "gift_alpha_9640",
+		name: "Royal Purple Car",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "🚘",
+		description: "A luxury purple sports car reveal.",
+		animationType: "car",
+		priority: 33,
+		webmPath: "/assets/gifts/alphamate_18/9640.webm",
+		pngPath: "/assets/gifts/alphamate_18/9640.png",
+		durationSec: 10.03,
+		durationMs: 10034,
+		width: 720,
+		height: 1280,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 3140066
+	},
+	{
+		id: "gift_alpha_9655",
+		name: "Royal Helicopter",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Luxury",
+		icon: "🚁",
+		description: "A luxury helicopter entrance.",
+		animationType: "rocket",
+		priority: 34,
+		webmPath: "/assets/gifts/alphamate_18/9655.webm",
+		pngPath: "/assets/gifts/alphamate_18/9655.png",
+		durationSec: 10.03,
+		durationMs: 10034,
+		width: 720,
+		height: 1280,
+		fps: 24,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 4260061
+	},
+	{
+		id: "gift_alpha_9652",
+		name: "Golden Couple Dance",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Romantic",
+		icon: "💃",
+		description: "A golden couple performs an elegant dance.",
+		animationType: "heart",
+		priority: 35,
+		webmPath: "/assets/gifts/alphamate_18/9652.webm",
+		pngPath: "/assets/gifts/alphamate_18/9652.png",
+		durationSec: 6.12,
+		durationMs: 6116,
+		width: 720,
+		height: 1280,
+		fps: 25,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 2455232
+	},
+	{
+		id: "gift_alpha_9658",
+		name: "Neon Dance Duo",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Party",
+		icon: "✨",
+		description: "A glowing neon dance duo performance.",
+		animationType: "sparkle",
+		priority: 36,
+		webmPath: "/assets/gifts/alphamate_18/9658.webm",
+		pngPath: "/assets/gifts/alphamate_18/9658.png",
+		durationSec: 5.25,
+		durationMs: 5255,
+		width: 720,
+		height: 1280,
+		fps: 20,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 3498771
+	},
+	{
+		id: "gift_alpha_10580",
+		name: "Fantasy Battle Stage",
+		coins: 1e4,
+		packTier: "Large",
+		category: "Gaming",
+		icon: "⚔️",
+		description: "A dramatic fantasy battle stage animation.",
+		animationType: "dragon",
+		priority: 37,
+		webmPath: "/assets/gifts/alphamate_18/10580.webm",
+		pngPath: "/assets/gifts/alphamate_18/10580.png",
+		durationSec: 13.69,
+		durationMs: 13685,
+		width: 720,
+		height: 1280,
+		fps: 30,
+		hasAudio: true,
+		audioCodec: "opus",
+		codec: "vp9 (Profile 0)",
+		fileSizeBytes: 4049530
+	}
+];
+function computeTierFromCoins(coins) {
+	if (coins >= 2e4) return "mythic";
+	if (coins >= 5e3) return "legendary";
+	if (coins >= 1e3) return "epic";
+	if (coins >= 100) return "rare";
+	return "common";
+}
+var ALPHA_MATE_10_ANIMATED_GIFTS = ALPHA_MATE_10_GIFT_SEEDS.map((seed) => ({
+	id: seed.id,
+	schemaVersion: 2,
+	giftKind: "animated",
+	name: seed.name,
+	description: seed.description,
+	category: seed.category,
+	coins: seed.coins,
+	tier: computeTierFromCoins(seed.coins),
+	icon: seed.icon,
+	thumbnailUrl: seed.pngPath,
+	previewImageUrl: seed.pngPath,
+	originalFileUrl: seed.webmPath,
+	optimizedFileUrl: seed.webmPath,
+	animationUrl: seed.webmPath,
+	format: "webm",
+	animationType: seed.animationType,
+	displayMode: "semi_transparent",
+	transparencyStatus: "opaque_no_alpha",
+	opacity: 82,
+	durationMs: seed.durationMs,
+	loop: false,
+	playbackSpeed: 1,
+	position: "fullscreen",
+	scale: 1,
+	priority: seed.priority,
+	enableParticles: true,
+	enableSound: true,
+	edgeFeather: true,
+	blendMode: "normal",
+	status: "published",
+	isActive: true,
+	show: true,
+	conversionStatus: "not_needed",
+	conversionMessage: `Alpha Mate Official Animated Gift Catalog (${seed.packTier} Tier • ${seed.codec || "vp8"} WebM ${seed.width}x${seed.height} @ ${seed.fps}fps, ${seed.durationSec}s) — Semi-Transparent Soft-Edge Merge enabled.`,
+	analysis: {
+		format: "webm",
+		container: "matroska,webm",
+		codec: seed.codec || "vp8",
+		pixFmt: "yuv420p",
+		width: seed.width,
+		height: seed.height,
+		fps: seed.fps,
+		durationSec: seed.durationSec,
+		fileSizeBytes: seed.fileSizeBytes,
+		hasAlpha: false,
+		hasAudio: seed.hasAudio,
+		audioCodec: seed.audioCodec,
+		transparencyStatus: "opaque_no_alpha",
+		recommendedMode: "semi_transparent",
+		androidWebViewCompatible: true,
+		warnings: []
+	},
+	isTestGift: false,
+	createdAt: PACK_CREATED_AT_ISO,
+	createdAtMs: PACK_CREATED_AT_MS + seed.priority * 1e3,
+	updatedAt: PACK_CREATED_AT_ISO,
+	updatedAtMs: PACK_CREATED_AT_MS + seed.priority * 1e3,
+	createdBy: "alpha_mate_official_animated_gift_pack",
+	sourceCollection: "default",
+	needsSchemaSync: true
+}));
+var ALPHA_MATE_10_GIFT_BY_ID = new Map(ALPHA_MATE_10_ANIMATED_GIFTS.map((gift) => [gift.id, gift]));
+// src/services/giftAnimationEngine.ts
+var OFFICIAL_ADMIN_EMAIL = "alphamateapp@gmail.com";
+var alphaMate10SyncAttemptedForUid = null;
+var alphaMate10SyncInFlight = false;
+var UNIFIED_GIFTS_COLLECTION = "gifts";
+var LEGACY_ADVANCED_GIFTS_COLLECTION = "advancedGifts";
+var VALID_ANIMATION_TYPES = [
+	"sparkle",
+	"heart",
+	"car",
+	"rocket",
+	"crown",
+	"dragon",
+	"yacht",
+	"ring"
+];
+var FORMAT_ALIASES = {
+	svga: "svga",
+	"video/svga": "svga",
+	"application/svga": "svga",
+	webm: "webm",
+	"video/webm": "webm",
+	mp4: "mp4",
+	"video/mp4": "mp4",
+	mov: "mov",
+	"video/quicktime": "mov",
+	svg: "svg",
+	"image/svg+xml": "svg",
+	gif: "gif",
+	"image/gif": "gif"
+};
+function isHttpOrAssetUrl(value) {
+	if (typeof value !== "string") return false;
+	const trimmed = value.trim();
+	if (!trimmed) return false;
+	if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("file://") || trimmed.startsWith("/Users/") || trimmed.startsWith("/home/") || trimmed.startsWith("/var/") || trimmed.startsWith("/tmp/")) return false;
+	return trimmed.startsWith("https://") || trimmed.startsWith("http://") || trimmed.startsWith("/") || trimmed.startsWith("data:image/");
+}
+/**
+* Resolves a bundled `/assets/...` path against Vite's `BASE_URL` so both root deployments
+* (Capacitor Android APK `https://localhost/`, Vercel, Firebase Hosting, AI Studio) and
+* subpath deployments (e.g. GitHub Pages `/repo-name/`) load local assets reliably.
+*/
+function resolveBundledAssetPath(assetPath) {
+	return assetPath.startsWith("/") ? assetPath : `/${assetPath}`;
+}
+function isEphemeralPreviewOrigin(originOrUrl) {
+	return /^https?:\/\/(ais-dev-|ais-pre-|localhost(?::\d+)?|127\.0\.0\.1(?::\d+)?)/i.test(originOrUrl.trim());
+}
+/**
+* Normalizes deployed `/assets/(aistudio|gifts|backgrounds|party-backgrounds)/...` URLs:
+* - Strips ANY origin (including ephemeral AI Studio `ais-dev-*` / `ais-pre-*` preview origins
+*   persisted in Firestore) back to the portable local bundled `/assets/...` path so Play Store
+*   Android APKs, GitHub web builds, and all custom domains load animations from their own bundle
+*   with zero 401/403/CORS failures.
+*/
+function normalizeDeployedAssetRuntimeUrl(url) {
+	if (!url) return "";
+	const trimmed = String(url).trim();
+	if (!trimmed) return "";
+	const absAssetMatch = trimmed.match(/^https?:\/\/[^/]+(\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\/.+)$/i);
+	if (absAssetMatch && absAssetMatch[1]) return resolveBundledAssetPath(absAssetMatch[1]);
+	if (/^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(trimmed)) return resolveBundledAssetPath(trimmed);
+	return trimmed;
+}
+/**
+* Normalizes a gift asset URL before writing to Firestore.
+* - Bundled `/assets/...` files ALWAYS stay portable relative `/assets/...` paths (NEVER baked
+*   with ephemeral `ais-dev-*.run.app`, `ais-pre-*.run.app`, or `localhost` origins).
+* - External CDN/Firebase Storage/R2 HTTPS URLs are preserved verbatim.
+*/
+function toFirestorePublicAssetUrl(url, preferAbsoluteHttps = false) {
+	const trimmed = String(url || "").trim();
+	if (!trimmed || !isHttpOrAssetUrl(trimmed)) return "";
+	const bundledMatch = trimmed.match(/^https?:\/\/[^/]+(\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\/.+)$/i);
+	const portable = bundledMatch && bundledMatch[1] ? bundledMatch[1] : trimmed;
+	if (/^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(portable)) return portable.slice(0, 2048);
+	if (preferAbsoluteHttps && portable.startsWith("/") && typeof window !== "undefined" && typeof window.location?.origin === "string" && /^https:\/\//i.test(window.location.origin) && !isEphemeralPreviewOrigin(window.location.origin)) return `${window.location.origin}${portable}`.slice(0, 2048);
+	return portable.slice(0, 2048);
+}
+function isStaticRasterImageUrl(url) {
+	let clean = url;
+	try {
+		clean = decodeURIComponent(url.split("?")[0] || url).toLowerCase();
+	} catch {
+		clean = (url.split("?")[0] || url).toLowerCase();
+	}
+	return /\.(png|jpe?g|webp|bmp|ico|avif)$/.test(clean) || url.startsWith("data:image/png") || url.startsWith("data:image/jpeg") || url.startsWith("data:image/webp");
+}
+function inferAnimationFormatFromUrl(url) {
+	if (!url) return void 0;
+	let decoded = url;
+	try {
+		decoded = decodeURIComponent(url);
+	} catch {
+		decoded = url;
+	}
+	const cleanPath = decoded.split("?")[0].toLowerCase();
+	if (cleanPath.endsWith(".webm") || cleanPath.includes(".webm/")) return "webm";
+	if (cleanPath.endsWith(".svga") || cleanPath.includes(".svga/")) return "svga";
+	if (cleanPath.endsWith(".mp4") || cleanPath.includes(".mp4/")) return "mp4";
+	if (cleanPath.endsWith(".mov") || cleanPath.includes(".mov/")) return "mov";
+	if (cleanPath.endsWith(".gif") || cleanPath.includes(".gif/")) return "gif";
+	if (cleanPath.endsWith(".svg") || cleanPath.includes(".svg/")) return "svg";
+}
+function pickFirstValidUrl(candidates, excludeStaticImages = false) {
+	for (const candidate of candidates) {
+		if (!isHttpOrAssetUrl(candidate)) continue;
+		const trimmed = normalizeDeployedAssetRuntimeUrl(candidate.trim());
+		if (excludeStaticImages && isStaticRasterImageUrl(trimmed)) continue;
+		return trimmed;
+	}
+	return "";
+}
+function sanitizeEmojiIcon(rawIcon, fallback = "🎁") {
+	if (typeof rawIcon !== "string") return fallback;
+	const trimmed = rawIcon.trim();
+	if (!trimmed || isHttpOrAssetUrl(rawIcon)) return fallback;
+	return trimmed.slice(0, 16);
+}
+function computeGiftTier(coins) {
+	if (coins >= 2e4) return "mythic";
+	if (coins >= 5e3) return "legendary";
+	if (coins >= 1e3) return "epic";
+	if (coins >= 100) return "rare";
+	return "common";
+}
+function timestampToIsoAndMs(value, fallbackMs) {
+	if (value && typeof value.toDate === "function") {
+		const d = value.toDate();
+		return {
+			iso: d.toISOString(),
+			ms: d.getTime()
+		};
+	}
+	if (typeof value === "string" && value.trim()) {
+		const parsed = Date.parse(value);
+		if (Number.isFinite(parsed)) return {
+			iso: new Date(parsed).toISOString(),
+			ms: parsed
+		};
+	}
+	if (typeof value === "number" && Number.isFinite(value) && value > 0) return {
+		iso: new Date(value).toISOString(),
+		ms: value
+	};
+	return {
+		iso: new Date(fallbackMs).toISOString(),
+		ms: fallbackMs
+	};
+}
+function normalizeStatusValue(raw) {
+	const rawStr = String(raw.status || "").toLowerCase().trim();
+	if (rawStr === "draft") return "draft";
+	if (rawStr === "processing") return "processing";
+	if (rawStr === "disabled" || rawStr === "paused" || rawStr === "inactive" || rawStr === "hidden") return "disabled";
+	if (raw.show === false || raw.isActive === false) return "disabled";
+	return "published";
+}
+var ALPHA_MATE_TEST_GIFT_ID = "test_gift_alpha_mate_10000";
+var UPLOADED_TEST_WEBM_URL = "/assets/aistudio/alpha_mate_gift_5666_a950c836.webm";
+var SAMPLE_TRANSPARENT_SVG_URL = "/assets/gifts/sample_alpha_crown.svg";
+/**
+* Default clearly-marked 10,000-coin Test Gift bound directly to the uploaded WebM asset.
+*/
+var DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG = {
+	id: ALPHA_MATE_TEST_GIFT_ID,
+	schemaVersion: 2,
+	giftKind: "animated",
+	name: "Alpha Mate Test Gift",
+	description: "TEST GIFT (10,000 Coins) — Full-screen edge-feathered WebM animation that merges seamlessly into the live room with zero rectangular borders.",
+	category: "Test & Showcase",
+	coins: 1e4,
+	tier: "legendary",
+	icon: "🎬",
+	thumbnailUrl: SAMPLE_TRANSPARENT_SVG_URL,
+	previewImageUrl: SAMPLE_TRANSPARENT_SVG_URL,
+	originalFileUrl: UPLOADED_TEST_WEBM_URL,
+	optimizedFileUrl: UPLOADED_TEST_WEBM_URL,
+	animationUrl: UPLOADED_TEST_WEBM_URL,
+	format: "webm",
+	animationType: "dragon",
+	displayMode: "semi_transparent",
+	transparencyStatus: "opaque_no_alpha",
+	opacity: 90,
+	durationMs: 10080,
+	loop: false,
+	playbackSpeed: 1,
+	position: "fullscreen",
+	scale: 1,
+	priority: 1,
+	enableParticles: true,
+	enableSound: true,
+	edgeFeather: true,
+	blendMode: "normal",
+	status: "published",
+	isActive: true,
+	show: true,
+	conversionStatus: "not_needed",
+	conversionMessage: "Real uploaded WebM (VP9 + Opus, 478x850, 24fps, 10.08s) verified with ffprobe — Seamless Edge-Merge enabled.",
+	analysis: {
+		format: "webm",
+		container: "matroska,webm",
+		codec: "vp9 (Profile 0)",
+		pixFmt: "yuv420p",
+		width: 478,
+		height: 850,
+		fps: 24,
+		durationSec: 10.08,
+		fileSizeBytes: 1797309,
+		hasAlpha: false,
+		hasAudio: true,
+		audioCodec: "opus",
+		transparencyStatus: "opaque_no_alpha",
+		recommendedMode: "semi_transparent",
+		androidWebViewCompatible: true,
+		warnings: ["Verified via ffprobe: codec VP9 (Profile 0), 478x850 @ 24fps, Opus stereo audio, pixel format yuv420p (no embedded alpha channel / alpha_mode=0).", "In Transparent Mode, opaque yuv420p frames cannot drop their background automatically — switch between Transparent, Semi-Transparent, and Overlay/Background modes to verify behavior, or upload a VP9 Alpha (yuva420p) WebM / SVG for true alpha cutouts."]
+	},
+	isTestGift: true,
+	createdAt: "2026-01-01T00:00:00.000Z",
+	createdAtMs: 17356896e5,
+	updatedAt: "2026-01-01T00:00:00.000Z",
+	updatedAtMs: 17356896e5,
+	createdBy: "system_test_catalog",
+	sourceCollection: "default",
+	needsSchemaSync: true
+};
+/**
+* Single authoritative normalizer for BOTH static sticker gifts and animated gifts
+* across canonical `/gifts` (v2 & legacy) and legacy `/advancedGifts` documents.
+*/
+function normalizeUnifiedGiftDoc(id, raw, sourceCollection = "gifts") {
+	const coins = Math.max(1, Math.min(1e7, Math.floor(Number(raw.coins ?? raw.costInCoins ?? raw.price ?? 100) || 100)));
+	const animationType = VALID_ANIMATION_TYPES.includes(raw.animationType) ? raw.animationType : coins >= 1e4 ? "dragon" : coins >= 1e3 ? "crown" : "sparkle";
+	const rawFormat = String(raw.format || raw.animationFormat || raw.mediaType || raw.fileType || "").toLowerCase().trim();
+	const rawIconIsUrl = isHttpOrAssetUrl(raw.icon) ? raw.icon.trim() : "";
+	const pngThumbnailUrl = pickFirstValidUrl([
+		raw.thumbnailUrl,
+		raw.previewImageUrl,
+		raw.iconUrl,
+		raw.imageUrl,
+		raw.pngUrl,
+		raw.iconImageUrl,
+		raw.iconImage,
+		raw.staticIconUrl,
+		raw.cardImageUrl,
+		raw.previewUrl,
+		raw.thumbnail,
+		raw.image,
+		raw.photoUrl,
+		raw.photoURL,
+		raw.coverUrl,
+		rawIconIsUrl,
+		rawFormat === "png" || rawFormat === "static" ? raw.assetUrl : "",
+		rawFormat === "png" || rawFormat === "static" ? raw.fileUrl : ""
+	]);
+	const animationAssetUrl = pickFirstValidUrl([
+		raw.optimizedFileUrl,
+		raw.animationUrl,
+		raw.webmUrl,
+		raw.videoUrl,
+		raw.svgaUrl,
+		raw.mp4Url,
+		raw.movUrl,
+		raw.animationFileUrl,
+		raw.animationAssetUrl,
+		raw.effectUrl,
+		raw.giftVideoUrl,
+		raw.mediaUrl,
+		raw.assetUrl,
+		raw.downloadUrl,
+		raw.fileUrl,
+		raw.originalFileUrl
+	], true);
+	const inferredFromUrl = inferAnimationFormatFromUrl(animationAssetUrl);
+	const explicitAnimatedFormat = FORMAT_ALIASES[rawFormat] || inferredFromUrl || (animationAssetUrl && (rawFormat === "video" || rawFormat === "animation") ? "webm" : void 0) || (animationAssetUrl && !isStaticRasterImageUrl(animationAssetUrl) ? "webm" : void 0);
+	const giftKind = raw.giftKind === "static" && !animationAssetUrl ? "static" : animationAssetUrl && explicitAnimatedFormat ? "animated" : "static";
+	const format = explicitAnimatedFormat || "webm";
+	const isVideoLike = giftKind === "animated" && (format === "webm" || format === "mp4" || format === "mov");
+	const rawDurationMs = Number(raw.durationMs);
+	const rawDurationSec = Number(raw.duration ?? raw.analysis?.durationSec);
+	const durationValue = Number.isFinite(rawDurationMs) && rawDurationMs > 0 ? rawDurationMs : Number.isFinite(rawDurationSec) && rawDurationSec > 0 ? rawDurationSec * 1e3 : isVideoLike ? 1e4 : 4e3;
+	const durationMs = Math.min(6e4, Math.max(1500, Math.round(durationValue)));
+	const modeRaw = String(raw.displayMode || raw.animationMode || "").toLowerCase();
+	const displayMode = modeRaw === "overlay_background" || modeRaw.includes("overlay") || modeRaw.includes("background") ? "overlay_background" : modeRaw === "transparent" || modeRaw.includes("transparent") && !modeRaw.includes("semi") ? "transparent" : giftKind === "animated" && (format === "svga" || format === "svg") ? "transparent" : "semi_transparent";
+	const transparencyStatus = raw.transparencyStatus === "alpha_verified" || raw.transparencyStatus === "alpha_limited_gif" || raw.transparencyStatus === "opaque_no_alpha" ? raw.transparencyStatus : giftKind === "animated" && (format === "svga" || format === "svg") ? "alpha_verified" : giftKind === "animated" ? "opaque_no_alpha" : "unknown";
+	const opacity = Math.min(100, Math.max(10, Math.round(Number(raw.opacity ?? 92) || 92)));
+	const playbackSpeed = Math.min(2, Math.max(.5, Number(raw.playbackSpeed ?? 1) || 1));
+	const scale = Math.min(1.5, Math.max(.4, Number(raw.scale ?? 1) || 1));
+	const priority = Math.min(100, Math.max(1, Math.round(Number(raw.priority ?? raw.order ?? 50) || 50)));
+	const status = normalizeStatusValue(raw);
+	const isActive = status === "published";
+	const fallbackNow = Date.now();
+	const createdTs = timestampToIsoAndMs(raw.createdAt ?? raw.createdAtMs, Number(raw.createdAtMs) || fallbackNow);
+	const updatedTs = timestampToIsoAndMs(raw.updatedAt ?? raw.updatedAtMs, Number(raw.updatedAtMs) || createdTs.ms);
+	const edgeFeather = typeof raw.edgeFeather === "boolean" ? raw.edgeFeather : isVideoLike && transparencyStatus !== "alpha_verified";
+	const blendMode = raw.blendMode === "screen" || raw.blendMode === "lighten" ? raw.blendMode : "normal";
+	const needsSchemaSync = sourceCollection !== "gifts" || Number(raw.schemaVersion) !== 2 || raw.giftKind !== "static" && raw.giftKind !== "animated" || typeof raw.priority !== "number" || typeof raw.isActive !== "boolean" || typeof raw.show !== "boolean" || typeof raw.createdAtMs !== "number" || typeof raw.updatedAtMs !== "number" || ![
+		"draft",
+		"processing",
+		"published",
+		"disabled",
+		"Active",
+		"Paused"
+	].includes(String(raw.status || ""));
+	return {
+		id,
+		schemaVersion: Number(raw.schemaVersion) || 1,
+		giftKind,
+		name: String(raw.name || "Unnamed Gift").trim().slice(0, 100) || "Unnamed Gift",
+		description: String(raw.description || "").slice(0, 500),
+		category: String(raw.category || (giftKind === "animated" ? "VIP & Special" : "Stickers")).trim().slice(0, 64) || "General",
+		coins,
+		tier: computeGiftTier(coins),
+		icon: sanitizeEmojiIcon(raw.icon, giftKind === "animated" ? "🎬" : "🎁"),
+		thumbnailUrl: pngThumbnailUrl || void 0,
+		previewImageUrl: pngThumbnailUrl || void 0,
+		originalFileUrl: giftKind === "animated" ? String(raw.originalFileUrl || animationAssetUrl) : "",
+		optimizedFileUrl: giftKind === "animated" && typeof raw.optimizedFileUrl === "string" && raw.optimizedFileUrl.trim() ? raw.optimizedFileUrl.trim() : giftKind === "animated" ? animationAssetUrl : void 0,
+		animationUrl: giftKind === "animated" ? animationAssetUrl : "",
+		format,
+		animationType,
+		displayMode,
+		transparencyStatus,
+		opacity,
+		durationMs,
+		loop: Boolean(raw.loop),
+		playbackSpeed,
+		position: raw.position === "top" || raw.position === "bottom" || raw.position === "center" ? raw.position : "fullscreen",
+		scale,
+		priority,
+		enableParticles: raw.enableParticles !== false,
+		enableSound: raw.enableSound !== false,
+		edgeFeather,
+		blendMode,
+		status,
+		isActive,
+		show: isActive,
+		conversionStatus: raw.conversionStatus === "pending" || raw.conversionStatus === "converting" || raw.conversionStatus === "completed" || raw.conversionStatus === "failed" || raw.conversionStatus === "unsupported" ? raw.conversionStatus : "not_needed",
+		conversionMessage: typeof raw.conversionMessage === "string" ? raw.conversionMessage.slice(0, 500) : void 0,
+		analysis: raw.analysis && typeof raw.analysis === "object" ? raw.analysis : void 0,
+		isTestGift: Boolean(raw.isTestGift || id === "test_gift_alpha_mate_10000"),
+		createdAt: createdTs.iso,
+		createdAtMs: createdTs.ms,
+		updatedAt: updatedTs.iso,
+		updatedAtMs: updatedTs.ms,
+		createdBy: typeof raw.createdBy === "string" ? raw.createdBy.slice(0, 128) : void 0,
+		sourceCollection,
+		needsSchemaSync
+	};
+}
+/**
+* Converts a UnifiedGiftConfig (static OR animated) into the runtime `Gift` model
+* consumed by PartyRoomsScreen, LiveStreamScreen, MomentsScreen, and GiftAnimationOverlay.
+*/
+function unifiedGiftToGift(config) {
+	const coins = Math.max(1, Math.floor(config.coins));
+	const tier = config.tier || computeGiftTier(coins);
+	const playableAnimUrl = config.optimizedFileUrl || config.animationUrl || config.originalFileUrl || "";
+	const isAnimated = (config.giftKind ?? (playableAnimUrl ? "animated" : "static")) === "animated" && Boolean(playableAnimUrl);
+	return {
+		id: config.id,
+		name: config.name,
+		icon: config.icon || (isAnimated ? config.format === "svg" ? "✨" : config.format === "gif" ? "🎞️" : "🎬" : "🎁"),
+		coins,
+		costInCoins: coins,
+		animationType: config.animationType || (coins >= 1e4 ? "dragon" : coins >= 1e3 ? "crown" : "sparkle"),
+		thumbnailUrl: config.thumbnailUrl || config.previewImageUrl || void 0,
+		tier,
+		durationMs: config.durationMs,
+		triggersScreenShake: coins >= 5e3,
+		description: config.description || "",
+		priority: config.priority,
+		isTestGift: Boolean(config.isTestGift),
+		advancedConfig: isAnimated ? config : void 0,
+		adminCatalog: true,
+		catalogVisible: config.status === "published"
+	};
+}
+/** Backward-compatible alias for components importing `advancedGiftConfigToGift`. */
+var advancedGiftConfigToGift = unifiedGiftToGift;
+function computeSyncStats(gifts) {
+	let animatedCount = 0;
+	let staticCount = 0;
+	let publishedCount = 0;
+	let draftOrPausedCount = 0;
+	let legacyCount = 0;
+	let unindexedCount = 0;
+	for (const g of gifts) {
+		if (g.giftKind === "animated" && Boolean(g.optimizedFileUrl || g.animationUrl || g.originalFileUrl)) animatedCount += 1;
+		else staticCount += 1;
+		if (g.status === "published") publishedCount += 1;
+		else draftOrPausedCount += 1;
+		if (g.sourceCollection === "advancedGifts") legacyCount += 1;
+		if (g.needsSchemaSync && g.sourceCollection !== "default") unindexedCount += 1;
+	}
+	return {
+		total: gifts.length,
+		animatedCount,
+		staticCount,
+		publishedCount,
+		draftOrPausedCount,
+		legacyCount,
+		unindexedCount
+	};
+}
+function sortUnifiedGifts(list) {
+	return [...list].sort((a, b) => {
+		if (a.isTestGift && !b.isTestGift) return -1;
+		if (!a.isTestGift && b.isTestGift) return 1;
+		const pDiff = (a.priority || 50) - (b.priority || 50);
+		if (pDiff !== 0) return pDiff;
+		return (b.createdAtMs || 0) - (a.createdAtMs || 0);
+	});
+}
+/**
+* Idempotent background Firestore sync for the official Alpha Mate animated gift catalog.
+* - Runs automatically when Official Admin (`alphamateapp@gmail.com`) is authenticated —
+*   no need to open the Admin Panel.
+* - Writes ONLY missing 10-gift docs (or upgrades pre-v2 static stubs matching those 10 IDs).
+* - Preserves ALL unrelated existing gifts and NEVER overwrites already-published v2 Admin edits.
+*/
+async function syncAlphaMate10GiftsToFirestoreIfAdmin(canonicalById) {
+	const currentUser = auth.currentUser;
+	const email = currentUser?.email?.toLowerCase() || "";
+	if (!currentUser || email !== OFFICIAL_ADMIN_EMAIL || currentUser.emailVerified !== true) return {
+		syncedCount: 0,
+		skipped: true
+	};
+	if (alphaMate10SyncInFlight || alphaMate10SyncAttemptedForUid === currentUser.uid) return {
+		syncedCount: 0,
+		skipped: true
+	};
+	const existingMap = canonicalById || /* @__PURE__ */ new Map();
+	const toWrite = ALPHA_MATE_10_ANIMATED_GIFTS.filter((packGift) => {
+		const existing = existingMap.get(packGift.id);
+		if (!existing) return true;
+		const existingUrl = existing.optimizedFileUrl || existing.animationUrl || existing.originalFileUrl || "";
+		if ((existing.schemaVersion ?? 1) < 2 || existing.giftKind !== "animated" || !existingUrl || isEphemeralPreviewOrigin(existingUrl)) return existing.status === "published";
+		return false;
+	});
+	if (toWrite.length === 0) {
+		alphaMate10SyncAttemptedForUid = currentUser.uid;
+		return {
+			syncedCount: 0,
+			skipped: false
+		};
+	}
+	alphaMate10SyncInFlight = true;
+	try {
+		const batch = writeBatch(db);
+		for (const packGift of toWrite) {
+			const { safeId, payload } = buildUnifiedGiftFirestorePayload(packGift, {
+				useActiveStatusLabel: true,
+				resolveAbsoluteHttpsUrls: false
+			});
+			batch.set(doc(db, UNIFIED_GIFTS_COLLECTION, safeId), payload, { merge: false });
+		}
+		batch.set(doc(db, "gift_catalog_meta", "default_seed"), {
+			initialized: true,
+			schemaVersion: 2,
+			alphaMateAnimatedPackImportedAt: (/* @__PURE__ */ new Date()).toISOString(),
+			alphaMateAnimatedPackCount: ALPHA_MATE_10_ANIMATED_GIFTS.length,
+			updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+		}, { merge: true });
+		await batch.commit();
+		alphaMate10SyncAttemptedForUid = currentUser.uid;
+		return {
+			syncedCount: toWrite.length,
+			skipped: false
+		};
+	} catch (error) {
+		console.warn("[UnifiedGiftCatalog] Auto-sync of official animated gifts skipped:", error);
+		return {
+			syncedCount: 0,
+			skipped: true
+		};
+	} finally {
+		alphaMate10SyncInFlight = false;
+	}
+}
+/**
+* SINGLE UNIFIED REAL-TIME GIFT CATALOG SUBSCRIPTION (`/gifts` canonical collection).
+* - Subscribes to EVERY document in `/gifts` (both static and animated) without filtering out
+*   pre-v2 docs missing `priority`, guaranteeing 100% visibility in Admin Catalog.
+* - Always merges the official Alpha Mate animated gift catalog (`ALPHA_MATE_10_ANIMATED_GIFTS`, including 18 newly added gifts)
+*   so all official PNG thumbnails & WEBM animations work immediately in Live & Party rooms
+*   without depending on the Admin panel, while preserving every existing gift.
+* - Performs a one-time read-only discovery check against deprecated `/advancedGifts` so any
+*   unmigrated animated gifts remain visible until Admin runs one-click schema unification.
+*/
+function subscribeToUnifiedGiftCatalog(onUpdate, onError) {
+	let canonicalById = /* @__PURE__ */ new Map();
+	let legacyById = /* @__PURE__ */ new Map();
+	let catalogReady = false;
+	let explicitlyInitialized = false;
+	let disposed = false;
+	let deferredAdminSyncTimer;
+	const scheduleAdminPackSync = () => {
+		if (disposed || !catalogReady) return;
+		if (deferredAdminSyncTimer !== void 0) clearTimeout(deferredAdminSyncTimer);
+		deferredAdminSyncTimer = setTimeout(() => {
+			deferredAdminSyncTimer = void 0;
+			if (disposed || !catalogReady) return;
+			syncAlphaMate10GiftsToFirestoreIfAdmin(canonicalById);
+		}, 2500);
+	};
+	const emit = () => {
+		if (disposed) return;
+		const merged = /* @__PURE__ */ new Map();
+		for (const packGift of ALPHA_MATE_10_ANIMATED_GIFTS) merged.set(packGift.id, packGift);
+		legacyById.forEach((legacyDoc, id) => {
+			if (!merged.has(id) || legacyDoc.giftKind === "animated") merged.set(id, legacyDoc);
+		});
+		canonicalById.forEach((docItem, id) => {
+			const legacyMatch = legacyById.get(id);
+			const officialPackMatch = ALPHA_MATE_10_GIFT_BY_ID.get(id);
+			if (officialPackMatch) {
+				const docAnimUrl = normalizeDeployedAssetRuntimeUrl(docItem.optimizedFileUrl || docItem.animationUrl || docItem.originalFileUrl || "");
+				const docHasValidCustomAnim = docItem.giftKind === "animated" && Boolean(docAnimUrl) && !isEphemeralPreviewOrigin(docAnimUrl);
+				const resolvedAnimUrl = docHasValidCustomAnim ? docAnimUrl : normalizeDeployedAssetRuntimeUrl(officialPackMatch.animationUrl);
+				const docThumbUrl = normalizeDeployedAssetRuntimeUrl(docItem.thumbnailUrl || docItem.previewImageUrl || "");
+				const resolvedThumbUrl = docThumbUrl && !isEphemeralPreviewOrigin(docThumbUrl) ? docThumbUrl : normalizeDeployedAssetRuntimeUrl(officialPackMatch.thumbnailUrl || "");
+				merged.set(id, {
+					...officialPackMatch,
+					...docItem,
+					giftKind: "animated",
+					format: docHasValidCustomAnim ? docItem.format : officialPackMatch.format,
+					thumbnailUrl: resolvedThumbUrl || officialPackMatch.thumbnailUrl,
+					previewImageUrl: resolvedThumbUrl || officialPackMatch.previewImageUrl,
+					animationUrl: resolvedAnimUrl,
+					optimizedFileUrl: resolvedAnimUrl,
+					originalFileUrl: resolvedAnimUrl,
+					durationMs: docItem.durationMs || officialPackMatch.durationMs,
+					analysis: docItem.analysis || officialPackMatch.analysis,
+					needsSchemaSync: docItem.needsSchemaSync || !docHasValidCustomAnim || (docItem.schemaVersion ?? 1) < 2
+				});
+			} else if (legacyMatch && docItem.giftKind === "static" && docItem.needsSchemaSync && legacyMatch.giftKind === "animated") merged.set(id, {
+				...legacyMatch,
+				name: docItem.name || legacyMatch.name,
+				coins: docItem.coins || legacyMatch.coins,
+				thumbnailUrl: docItem.thumbnailUrl || legacyMatch.thumbnailUrl,
+				previewImageUrl: docItem.thumbnailUrl || legacyMatch.previewImageUrl,
+				status: docItem.status,
+				isActive: docItem.isActive,
+				show: docItem.show,
+				needsSchemaSync: true
+			});
+			else merged.set(id, docItem);
+		});
+		if (!merged.has("test_gift_alpha_mate_10000")) merged.set(ALPHA_MATE_TEST_GIFT_ID, DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG);
+		const sorted = sortUnifiedGifts(Array.from(merged.values()));
+		preloadGiftAnimationAssets(sorted, 14);
+		onUpdate({
+			gifts: sorted,
+			initialized: explicitlyInitialized || catalogReady && canonicalById.size > 0,
+			stats: computeSyncStats(sorted)
+		});
+		if (catalogReady) scheduleAdminPackSync();
+	};
+	emit();
+	let unsubscribeCatalog = null;
+	let unsubscribeMeta = null;
+	let activeUid = null;
+	let retriedAfterTokenRefresh = false;
+	const detachFirestoreListeners = () => {
+		unsubscribeCatalog?.();
+		unsubscribeCatalog = null;
+		unsubscribeMeta?.();
+		unsubscribeMeta = null;
+	};
+	const attachFirestoreListeners = () => {
+		if (disposed || !auth.currentUser) return;
+		detachFirestoreListeners();
+		unsubscribeCatalog = onSnapshot(collection(db, UNIFIED_GIFTS_COLLECTION), (snapshot) => {
+			if (disposed) return;
+			const next = /* @__PURE__ */ new Map();
+			snapshot.forEach((docSnap) => {
+				const data = docSnap.data();
+				if (!data) return;
+				next.set(docSnap.id, normalizeUnifiedGiftDoc(docSnap.id, data, "gifts"));
+			});
+			canonicalById = next;
+			catalogReady = true;
+			emit();
+		}, (error) => {
+			if (disposed) return;
+			if (error?.code === "permission-denied") {
+				const currentUser = auth.currentUser;
+				if (!currentUser) {
+					detachFirestoreListeners();
+					return;
+				}
+				if (!retriedAfterTokenRefresh) {
+					retriedAfterTokenRefresh = true;
+					currentUser.getIdToken(true).then(() => {
+						if (!disposed && auth.currentUser) attachFirestoreListeners();
+					}).catch(() => {
+						if (!disposed) emit();
+					});
+					return;
+				}
+			}
+			console.warn("[UnifiedGiftCatalog] /gifts listener warning:", error?.message || error);
+			onError?.(error instanceof Error ? error : new Error(String(error)));
+			emit();
+		});
+		unsubscribeMeta = onSnapshot(doc(db, "gift_catalog_meta", "default_seed"), (snapshot) => {
+			if (disposed) return;
+			explicitlyInitialized = snapshot.exists() && snapshot.data()?.initialized === true;
+			emit();
+		}, () => {});
+		getDocs(collection(db, LEGACY_ADVANCED_GIFTS_COLLECTION)).then((snap) => {
+			if (disposed || snap.empty) return;
+			const nextLegacy = /* @__PURE__ */ new Map();
+			snap.forEach((docSnap) => {
+				const data = docSnap.data();
+				if (!data) return;
+				nextLegacy.set(docSnap.id, normalizeUnifiedGiftDoc(docSnap.id, data, "advancedGifts"));
+			});
+			legacyById = nextLegacy;
+			emit();
+		}).catch(() => {});
+	};
+	const unsubscribeAuthSync = auth.onAuthStateChanged((user) => {
+		if (disposed) return;
+		if (!user) {
+			activeUid = null;
+			retriedAfterTokenRefresh = false;
+			detachFirestoreListeners();
+			emit();
+			return;
+		}
+		if (activeUid !== user.uid || !unsubscribeCatalog) {
+			activeUid = user.uid;
+			retriedAfterTokenRefresh = false;
+			attachFirestoreListeners();
+		}
+		if (catalogReady) scheduleAdminPackSync();
+	});
+	if (auth.currentUser) {
+		activeUid = auth.currentUser.uid;
+		attachFirestoreListeners();
+	}
+	return () => {
+		disposed = true;
+		if (deferredAdminSyncTimer !== void 0) {
+			clearTimeout(deferredAdminSyncTimer);
+			deferredAdminSyncTimer = void 0;
+		}
+		detachFirestoreListeners();
+		unsubscribeAuthSync();
+	};
+}
+function detectDeviceGiftCapabilities() {
+	if (typeof document === "undefined") return {
+		webmVp9: true,
+		webmVp8: true,
+		svgaAnimation: true,
+		mp4H264: true,
+		movQuickTime: false,
+		svgAnimation: true,
+		gifAnimation: true,
+		isAndroidWebView: false
+	};
+	const video = document.createElement("video");
+	const ua = typeof navigator !== "undefined" ? navigator.userAgent || "" : "";
+	const isAndroidWebView = /Android/i.test(ua) && (/; wv\)/i.test(ua) || /Capacitor/i.test(ua));
+	return {
+		webmVp9: Boolean(video.canPlayType("video/webm; codecs=\"vp9, opus\"") || video.canPlayType("video/webm; codecs=\"vp9\"")),
+		webmVp8: Boolean(video.canPlayType("video/webm; codecs=\"vp8\"")),
+		svgaAnimation: typeof HTMLCanvasElement !== "undefined",
+		mp4H264: Boolean(video.canPlayType("video/mp4; codecs=\"avc1.42E01E\"")),
+		movQuickTime: Boolean(video.canPlayType("video/quicktime")),
+		svgAnimation: true,
+		gifAnimation: true,
+		isAndroidWebView
+	};
+}
+/**
+* Lightweight preloader cache for frequently used published gift animations & thumbnails.
+*/
+var preloadedAssetUrls = /* @__PURE__ */ new Set();
+function preloadGiftAnimationAssets(configs, maxPreload = 14) {
+	if (typeof document === "undefined" || typeof window === "undefined") return;
+	const published = configs.filter((g) => g.status === "published").sort((a, b) => (a.priority || 50) - (b.priority || 50)).slice(0, maxPreload);
+	for (const gift of published) {
+		if (gift.thumbnailUrl && !preloadedAssetUrls.has(gift.thumbnailUrl)) {
+			preloadedAssetUrls.add(gift.thumbnailUrl);
+			const thumb = new Image();
+			thumb.decoding = "async";
+			thumb.src = gift.thumbnailUrl;
+		}
+		const url = gift.optimizedFileUrl || gift.animationUrl;
+		if (!url || preloadedAssetUrls.has(url)) continue;
+		if (gift.format === "svg" || gift.format === "gif") {
+			preloadedAssetUrls.add(url);
+			const img = new Image();
+			img.decoding = "async";
+			img.src = url;
+		}
+	}
+}
+/**
+* Resolves the best playable URL for a given UnifiedGiftConfig on the current device.
+*/
+function resolvePlayableGiftUrl(config) {
+	const officialFallback = config.id ? ALPHA_MATE_10_GIFT_BY_ID.get(config.id) : void 0;
+	if (config.optimizedFileUrl && config.conversionStatus === "completed") {
+		const normalizedOpt = normalizeDeployedAssetRuntimeUrl(config.optimizedFileUrl);
+		if (normalizedOpt && !isEphemeralPreviewOrigin(normalizedOpt)) {
+			const ext = normalizedOpt.toLowerCase().split("?")[0];
+			return {
+				url: normalizedOpt,
+				effectiveFormat: ext.endsWith(".webm") ? "webm" : ext.endsWith(".svga") ? "svga" : ext.endsWith(".mp4") ? "mp4" : config.format,
+				usedOptimized: true
+			};
+		}
+	}
+	const candidateUrl = normalizeDeployedAssetRuntimeUrl(config.animationUrl || config.optimizedFileUrl || config.originalFileUrl || "");
+	const rawUrl = candidateUrl && !isEphemeralPreviewOrigin(candidateUrl) ? candidateUrl : officialFallback ? normalizeDeployedAssetRuntimeUrl(officialFallback.animationUrl) : candidateUrl;
+	const rawExt = rawUrl.toLowerCase().split("?")[0];
+	return {
+		url: rawUrl,
+		effectiveFormat: rawExt.endsWith(".svga") ? "svga" : rawExt.endsWith(".webm") ? "webm" : rawExt.endsWith(".mp4") ? "mp4" : rawExt.endsWith(".mov") ? "mov" : rawExt.endsWith(".gif") ? "gif" : rawExt.endsWith(".svg") ? "svg" : config.format,
+		usedOptimized: false
+	};
+}
+/**
+* Resolves any incoming gift event (from Firestore or WebSocket) against the live catalog
+* AND the built-in official animated gift pack so every viewer on Web & Android APK always
+* receives the full `advancedConfig` with portable bundled animation URLs.
+*/
+function resolveGiftWithOfficialCatalog(incoming, catalogGifts) {
+	const targetId = String(incoming.id || incoming.gift?.id || "").trim();
+	const targetName = String(incoming.name || incoming.gift?.name || "").trim().toLowerCase();
+	const fromCatalog = catalogGifts.find((g) => targetId && g.id === targetId || targetName && g.name.trim().toLowerCase() === targetName);
+	if (fromCatalog?.advancedConfig) return fromCatalog;
+	const fromOfficialById = targetId ? ALPHA_MATE_10_GIFT_BY_ID.get(targetId) : void 0;
+	const fromOfficialByName = !fromOfficialById && targetName ? ALPHA_MATE_10_ANIMATED_GIFTS.find((g) => g.name.trim().toLowerCase() === targetName) : void 0;
+	const officialMatch = fromOfficialById || fromOfficialByName;
+	if (officialMatch) {
+		const hydrated = unifiedGiftToGift(officialMatch);
+		if (fromCatalog) return {
+			...fromCatalog,
+			...hydrated,
+			name: fromCatalog.name || hydrated.name,
+			coins: fromCatalog.coins || hydrated.coins,
+			costInCoins: fromCatalog.costInCoins || hydrated.costInCoins
+		};
+		return hydrated;
+	}
+	if (fromCatalog) return fromCatalog;
+	if (incoming.gift) return incoming.gift;
+	const fallbackCoins = Math.max(1, Number(incoming.costInCoins ?? incoming.coins) || 100);
+	return {
+		id: targetId || `gift_${Date.now()}`,
+		name: String(incoming.name || "Gift"),
+		icon: String(incoming.icon || "🎁"),
+		coins: fallbackCoins,
+		costInCoins: fallbackCoins,
+		animationType: fallbackCoins >= 1e4 ? "dragon" : fallbackCoins >= 1e3 ? "crown" : "sparkle",
+		description: ""
+	};
+}
+/**
+* Strip undefined values recursively before writing to Firestore.
+*/
+function stripUndefinedDeep(input) {
+	if (Array.isArray(input)) return input.map((v) => stripUndefinedDeep(v));
+	if (input && typeof input === "object") {
+		const out = {};
+		for (const [k, v] of Object.entries(input)) if (v !== void 0) out[k] = stripUndefinedDeep(v);
+		return out;
+	}
+	return input;
+}
+function sanitizeSafeGiftId(rawId) {
+	return String(rawId || "").replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 128) || `gift_${Date.now().toString(36)}`;
+}
+/**
+* Constructs a strictly validated, schema-v2 Firestore payload matching `firebase-blueprint.json`
+* (`UnifiedGift`) and `firestore.rules` (`isValidUnifiedGift`) for BOTH static and animated gifts.
+*/
+function buildUnifiedGiftFirestorePayload(config, options) {
+	const safeId = sanitizeSafeGiftId(config.id);
+	const nowMs = Date.now();
+	const nowIso = new Date(nowMs).toISOString();
+	const preferAbsoluteHttps = Boolean(options?.resolveAbsoluteHttpsUrls);
+	const rawAnimUrl = toFirestorePublicAssetUrl(config.optimizedFileUrl || config.animationUrl || config.originalFileUrl || "", preferAbsoluteHttps);
+	const giftKind = !(config.giftKind === "static") && Boolean(rawAnimUrl) ? "animated" : "static";
+	const safeCoins = Math.max(1, Math.min(1e7, Math.floor(Number(config.coins) || 100)));
+	const safePriority = Math.max(1, Math.min(100, Math.round(Number(config.priority) || 50)));
+	const safeDurationMs = Math.min(6e4, Math.max(1500, Math.round(Number(config.durationMs) || (giftKind === "animated" ? 1e4 : 4e3))));
+	const safeOpacity = Math.min(100, Math.max(10, Math.round(Number(config.opacity ?? 92) || 92)));
+	const safePlaybackSpeed = Math.min(2, Math.max(.5, Number(config.playbackSpeed ?? 1) || 1));
+	const safeScale = Math.min(1.5, Math.max(.4, Number(config.scale ?? 1) || 1));
+	const safeStatus = [
+		"draft",
+		"processing",
+		"published",
+		"disabled"
+	].includes(config.status) ? config.status : "published";
+	const isActive = safeStatus === "published";
+	const persistedStatus = options?.useActiveStatusLabel ? isActive ? "Active" : "Paused" : safeStatus;
+	const tier = computeGiftTier(safeCoins);
+	const safeThumb = toFirestorePublicAssetUrl(config.thumbnailUrl || config.previewImageUrl || "", preferAbsoluteHttps);
+	const safeAnimFormat = inferAnimationFormatFromUrl(rawAnimUrl) || ([
+		"webm",
+		"svga",
+		"mov",
+		"mp4",
+		"svg",
+		"gif"
+	].includes(config.format) ? config.format : "webm");
+	const safeAnimType = VALID_ANIMATION_TYPES.includes(config.animationType) ? config.animationType : safeCoins >= 1e4 ? "dragon" : safeCoins >= 1e3 ? "crown" : "sparkle";
+	const safeCategory = String(config.category || (giftKind === "animated" ? "VIP & Special" : "Stickers")).trim().slice(0, 64) || "General";
+	const safeName = String(config.name || "Gift").trim().slice(0, 100) || "Gift";
+	const safeDescription = String(config.description || "").slice(0, 500);
+	const safeIcon = sanitizeEmojiIcon(config.icon, giftKind === "animated" ? "🎬" : "🎁").slice(0, 32);
+	const createdTs = timestampToIsoAndMs(config.createdAt || config.createdAtMs, config.createdAtMs || nowMs);
+	const createdBy = String(config.createdBy || auth.currentUser?.uid || "official_admin").slice(0, 128);
+	const resolvedOriginalAnimUrl = giftKind === "animated" ? toFirestorePublicAssetUrl(config.originalFileUrl || rawAnimUrl, preferAbsoluteHttps) : "";
+	const resolvedOptimizedAnimUrl = giftKind === "animated" ? toFirestorePublicAssetUrl(config.optimizedFileUrl || rawAnimUrl, preferAbsoluteHttps) : "";
+	const payload = stripUndefinedDeep({
+		id: safeId,
+		schemaVersion: 2,
+		giftKind,
+		name: safeName,
+		description: safeDescription,
+		category: safeCategory,
+		coins: safeCoins,
+		costInCoins: safeCoins,
+		price: safeCoins,
+		tier,
+		icon: safeIcon,
+		thumbnailUrl: safeThumb,
+		previewImageUrl: safeThumb,
+		iconUrl: safeThumb,
+		imageUrl: safeThumb,
+		format: giftKind === "animated" ? safeAnimFormat : "static",
+		animationFormat: giftKind === "animated" ? safeAnimFormat : "static",
+		animationType: safeAnimType,
+		originalFileUrl: resolvedOriginalAnimUrl,
+		optimizedFileUrl: resolvedOptimizedAnimUrl,
+		animationUrl: giftKind === "animated" ? rawAnimUrl : "",
+		videoUrl: giftKind === "animated" && (safeAnimFormat === "webm" || safeAnimFormat === "mp4" || safeAnimFormat === "mov") ? rawAnimUrl : void 0,
+		webmUrl: giftKind === "animated" && safeAnimFormat === "webm" ? rawAnimUrl : void 0,
+		svgaUrl: giftKind === "animated" && safeAnimFormat === "svga" ? rawAnimUrl : void 0,
+		displayMode: [
+			"transparent",
+			"semi_transparent",
+			"overlay_background"
+		].includes(config.displayMode) ? config.displayMode : "semi_transparent",
+		transparencyStatus: [
+			"alpha_verified",
+			"alpha_limited_gif",
+			"opaque_no_alpha",
+			"unknown"
+		].includes(config.transparencyStatus) ? config.transparencyStatus : "unknown",
+		opacity: safeOpacity,
+		durationMs: safeDurationMs,
+		loop: Boolean(config.loop),
+		playbackSpeed: safePlaybackSpeed,
+		position: [
+			"center",
+			"top",
+			"bottom",
+			"fullscreen"
+		].includes(config.position) ? config.position : "fullscreen",
+		scale: safeScale,
+		priority: safePriority,
+		order: safePriority,
+		enableParticles: config.enableParticles !== false,
+		enableSound: config.enableSound !== false,
+		edgeFeather: Boolean(config.edgeFeather),
+		blendMode: config.blendMode === "screen" || config.blendMode === "lighten" ? config.blendMode : "normal",
+		status: persistedStatus,
+		isActive,
+		show: isActive,
+		conversionStatus: [
+			"not_needed",
+			"pending",
+			"converting",
+			"completed",
+			"failed",
+			"unsupported"
+		].includes(config.conversionStatus) ? config.conversionStatus : "not_needed",
+		conversionMessage: config.conversionMessage ? String(config.conversionMessage).slice(0, 500) : void 0,
+		analysis: giftKind === "animated" && config.analysis ? config.analysis : void 0,
+		isTestGift: Boolean(config.isTestGift || safeId === "test_gift_alpha_mate_10000"),
+		createdAt: createdTs.iso,
+		createdAtMs: createdTs.ms,
+		updatedAt: nowIso,
+		updatedAtMs: nowMs,
+		createdBy
+	});
+	return {
+		safeId,
+		payload,
+		normalizedClientConfig: {
+			...normalizeUnifiedGiftDoc(safeId, payload, "gifts"),
+			needsSchemaSync: false,
+			sourceCollection: "gifts"
+		}
+	};
+}
+/**
+* Writes a gift (static OR animated) exclusively into the single canonical `/gifts/{id}` collection
+* using the unified v2 schema, and removes any legacy `/advancedGifts/{id}` duplicate if present.
+*/
+async function saveUnifiedGiftToFirestore(config) {
+	const { safeId, payload, normalizedClientConfig } = buildUnifiedGiftFirestorePayload(config);
+	try {
+		await setDoc(doc(db, UNIFIED_GIFTS_COLLECTION, safeId), payload, { merge: false });
+	} catch (error) {
+		handleFirestoreError(error, OperationType.WRITE, `${UNIFIED_GIFTS_COLLECTION}/${safeId}`);
+	}
+	try {
+		await deleteDoc(doc(db, LEGACY_ADVANCED_GIFTS_COLLECTION, safeId));
+	} catch {}
+	return normalizedClientConfig;
+}
+/**
+* Deletes a gift from `/gifts/{id}` (and cleans up any deprecated `/advancedGifts/{id}` copy).
+*/
+async function deleteUnifiedGiftFromFirestore(giftId) {
+	const safeId = sanitizeSafeGiftId(giftId);
+	const errors = [];
+	try {
+		await deleteDoc(doc(db, UNIFIED_GIFTS_COLLECTION, safeId));
+	} catch (error) {
+		if (error?.code !== "not-found") errors.push(error);
+	}
+	try {
+		await deleteDoc(doc(db, LEGACY_ADVANCED_GIFTS_COLLECTION, safeId));
+	} catch (error) {
+		if (error?.code !== "not-found") errors.push(error);
+	}
+	if (errors.length === 2) handleFirestoreError(errors[0], OperationType.DELETE, `${UNIFIED_GIFTS_COLLECTION}/${safeId}`);
+}
+/**
+* One-click Admin migration & schema indexing utility:
+* Upgrades all legacy `/advancedGifts` documents and pre-v2 `/gifts` documents into the single
+* canonical schema-v2 `/gifts/{id}` collection with all indexed fields populated, removes legacy
+* duplicates from `/advancedGifts`, and updates `gift_catalog_meta/default_seed`.
+*/
+async function migrateLegacyGiftsToUnifiedCatalog(items) {
+	const targets = items.filter((item) => item.needsSchemaSync);
+	if (targets.length === 0) return {
+		migratedCount: 0,
+		normalizedCount: 0,
+		cleanedLegacyCount: 0
+	};
+	let migratedCount = 0;
+	let normalizedCount = 0;
+	let cleanedLegacyCount = 0;
+	const CHUNK_SIZE = 150;
+	for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
+		const chunk = targets.slice(i, i + CHUNK_SIZE);
+		const batch = writeBatch(db);
+		for (const item of chunk) {
+			const { safeId, payload } = buildUnifiedGiftFirestorePayload(item);
+			batch.set(doc(db, UNIFIED_GIFTS_COLLECTION, safeId), payload, { merge: false });
+			if (item.sourceCollection === "advancedGifts") {
+				batch.delete(doc(db, LEGACY_ADVANCED_GIFTS_COLLECTION, safeId));
+				migratedCount += 1;
+				cleanedLegacyCount += 1;
+			} else normalizedCount += 1;
+		}
+		if (i + CHUNK_SIZE >= targets.length) batch.set(doc(db, "gift_catalog_meta", "default_seed"), {
+			initialized: true,
+			schemaVersion: 2,
+			updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+		}, { merge: true });
+		try {
+			await batch.commit();
+		} catch (error) {
+			handleFirestoreError(error, OperationType.WRITE, UNIFIED_GIFTS_COLLECTION);
+		}
+	}
+	return {
+		migratedCount,
+		normalizedCount,
+		cleanedLegacyCount
+	};
+}
+async function getBearerHeaders() {
+	const token = await auth.currentUser?.getIdToken().catch(() => null);
+	return token ? { Authorization: `Bearer ${token}` } : {};
+}
+async function uploadAdminGiftFile(file, uploadKind = "animation") {
+	const authHeaders = await getBearerHeaders();
+	const res = await fetch("/api/admin/gifts/upload", {
+		method: "POST",
+		headers: {
+			...authHeaders,
+			"Content-Type": file.type || "application/octet-stream",
+			"X-File-Name": file.name,
+			"X-Upload-Kind": uploadKind
+		},
+		body: file
+	});
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok || !data?.success) return {
+		success: false,
+		error: data?.error || `Upload failed (${res.status})`
+	};
+	return data;
+}
+async function probeAdminLocalGiftFile(fileUrl) {
+	const authHeaders = await getBearerHeaders();
+	const res = await fetch("/api/admin/gifts/probe-local", {
+		method: "POST",
+		headers: {
+			...authHeaders,
+			"Content-Type": "application/json"
+		},
+		body: JSON.stringify({ fileUrl })
+	});
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok || !data?.success) return {
+		success: false,
+		error: data?.error || `Probe failed (${res.status})`
+	};
+	return data;
+}
+async function convertAdminGiftToWebm(sourceFileUrl) {
+	const authHeaders = await getBearerHeaders();
+	const res = await fetch("/api/admin/gifts/convert", {
+		method: "POST",
+		headers: {
+			...authHeaders,
+			"Content-Type": "application/json"
+		},
+		body: JSON.stringify({ sourceFileUrl })
+	});
+	const data = await res.json().catch(() => ({}));
+	if (!res.ok || !data?.success) return {
+		success: false,
+		conversionStatus: "failed",
+		error: data?.error || `Conversion failed (${res.status})`
+	};
+	return data;
+}
+async function validateGiftSendOnServer(params) {
+	try {
+		const authHeaders = await getBearerHeaders();
+		if (!authHeaders.Authorization) return { success: true };
+		const res = await fetch("/api/gifts/validate-send", {
+			method: "POST",
+			headers: {
+				...authHeaders,
+				"Content-Type": "application/json"
+			},
+			body: JSON.stringify(params)
+		});
+		const data = await res.json().catch(() => ({}));
+		if (!res.ok || !data?.success) return {
+			success: false,
+			error: data?.error || "Gift validation rejected by server."
+		};
+		return { success: true };
+	} catch {
+		return { success: true };
+	}
+}
+export { uploadAdminGiftFile as _, advancedGiftConfigToGift as a, smartNetworkService as b, detectDeviceGiftCapabilities as c, probeAdminLocalGiftFile as d, resolveGiftWithOfficialCatalog as f, unifiedGiftToGift as g, subscribeToUnifiedGiftCatalog as h, UPLOADED_TEST_WEBM_URL as i, migrateLegacyGiftsToUnifiedCatalog as l, saveUnifiedGiftToFirestore as m, DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG as n, convertAdminGiftToWebm as o, resolvePlayableGiftUrl as p, SAMPLE_TRANSPARENT_SVG_URL as r, deleteUnifiedGiftFromFirestore as s, ALPHA_MATE_TEST_GIFT_ID as t, normalizeDeployedAssetRuntimeUrl as u, validateGiftSendOnServer as v, useSmartNetworkMode as x, ALPHA_MATE_10_ANIMATED_GIFTS as y };

@@ -57,6 +57,7 @@ import {
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
 import { FastGiftDrawer } from '../components/live/FastGiftDrawer';
 import { downloadGiftToLocalCache, hydrateGiftMediaCacheIndex } from '../services/giftMediaCache';
+import { resolveGiftWithOfficialCatalog } from '../services/giftAnimationEngine';
 import {
   GEMINI_ASSISTANT_AVATAR,
   GEMINI_ASSISTANT_NAME,
@@ -2960,12 +2961,10 @@ export const PartyRoomsScreen: React.FC = () => {
           if (sig.gift && !seenPartyGiftEventIdsRef.current.has(wsEventId)) {
             seenPartyGiftEventIdsRef.current.add(wsEventId);
             const incomingGift = sig.gift as Gift;
-            const resolvedGift =
-              publishedCatalogGiftsRef.current.find(
-                (g) =>
-                  (incomingGift?.id && g.id === incomingGift.id) ||
-                  (incomingGift?.name && g.name.toLowerCase() === incomingGift.name.toLowerCase())
-              ) || incomingGift;
+            const resolvedGift = resolveGiftWithOfficialCatalog(
+              { gift: incomingGift },
+              publishedCatalogGiftsRef.current
+            );
             enqueuePartyGiftAnimation({
               id: wsEventId,
               gift: resolvedGift,
@@ -3559,20 +3558,15 @@ export const PartyRoomsScreen: React.FC = () => {
               return;
             }
             seenPartyGiftEventIdsRef.current.add(msgEventId);
-            const resolvedGift: Gift =
-              publishedCatalogGiftsRef.current.find(
-                (g) =>
-                  (message.giftId && g.id === message.giftId) ||
-                  (message.giftName && g.name.toLowerCase() === String(message.giftName).toLowerCase())
-              ) || {
-                id: String(message.giftId || msgEventId),
-                name: String(message.giftName || 'Gift'),
-                icon: String(message.giftIcon || '🎁'),
+            const resolvedGift: Gift = resolveGiftWithOfficialCatalog(
+              {
+                id: message.giftId ? String(message.giftId) : undefined,
+                name: message.giftName ? String(message.giftName) : undefined,
+                icon: message.giftIcon ? String(message.giftIcon) : undefined,
                 coins: Math.max(1, Number(message.giftCoins) || 100),
-                costInCoins: Math.max(1, Number(message.giftCoins) || 100),
-                animationType: 'sparkle',
-                description: '',
-              };
+              },
+              publishedCatalogGiftsRef.current
+            );
             enqueuePartyGiftAnimation({
               id: msgEventId,
               gift: resolvedGift,
@@ -3833,10 +3827,15 @@ export const PartyRoomsScreen: React.FC = () => {
     seenPartyGiftEventIdsRef.current.add(giftEventId);
     spawnHeart();
 
+    const hydratedGiftToSend = resolveGiftWithOfficialCatalog(
+      { gift: selectedGift },
+      publishedCatalogGiftsRef.current
+    );
+
     // Broadcast gift animation signal ONLY to participants inside this Party Room (batched & compacted)
     partyRoomDataService.enqueueGiftSignal(activePartyRoom.id, {
       eventId: giftEventId,
-      gift: selectedGift,
+      gift: hydratedGiftToSend,
       senderName: currentUser.displayName,
       senderAvatar: currentUser.avatar,
       senderVipTier: currentUser.vipTier ?? 0,
@@ -3849,7 +3848,7 @@ export const PartyRoomsScreen: React.FC = () => {
     // Trigger scoped banner / animation via priority queue immediately for sender
     enqueuePartyGiftAnimation({
       id: giftEventId,
-      gift: selectedGift,
+      gift: hydratedGiftToSend,
       senderName: currentUser.displayName,
       senderAvatar: currentUser.avatar,
       senderVipTier: currentUser.vipTier ?? 0,

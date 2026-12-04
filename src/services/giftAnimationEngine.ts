@@ -91,36 +91,83 @@ function isHttpOrAssetUrl(value: unknown): value is string {
 }
 
 /**
- * Normalizes deployed `/assets/aistudio/...` URLs:
- * - For runtime playback & IndexedDB pre-caching, resolves same-origin `/assets/aistudio/...`
- *   so switching between dev/preview/production domains never causes CORS errors.
+ * Resolves a bundled `/assets/...` path against Vite's `BASE_URL` so both root deployments
+ * (Capacitor Android APK `https://localhost/`, Vercel, Firebase Hosting, AI Studio) and
+ * subpath deployments (e.g. GitHub Pages `/repo-name/`) load local assets reliably.
  */
-function normalizeDeployedAssetRuntimeUrl(url: string): string {
-  if (!url) return '';
-  const match = url.match(/^https?:\/\/[^/]+(\/assets\/aistudio\/.+)$/i);
-  if (match && match[1]) {
-    return match[1];
+function resolveBundledAssetPath(assetPath: string): string {
+  const clean = assetPath.startsWith('/') ? assetPath : `/${assetPath}`;
+  const base = (import.meta as unknown as { env?: { BASE_URL?: string } })?.env?.BASE_URL || '/';
+  if (!base || base === '/' || base === './') {
+    return clean;
   }
-  return url;
+  const normalizedBase = base.endsWith('/') ? base.slice(0, -1) : base;
+  if (clean.startsWith(`${normalizedBase}/`)) {
+    return clean;
+  }
+  return `${normalizedBase}${clean}`;
+}
+
+function isEphemeralPreviewOrigin(originOrUrl: string): boolean {
+  return /^https?:\/\/(ais-dev-|ais-pre-|localhost(?::\d+)?|127\.0\.0\.1(?::\d+)?)/i.test(
+    originOrUrl.trim()
+  );
 }
 
 /**
- * Resolves a relative deployed `/assets/...` path to a full public HTTPS URL when persisting
- * to Firestore from an HTTPS deployment. Never returns local computer paths.
+ * Normalizes deployed `/assets/(aistudio|gifts|backgrounds|party-backgrounds)/...` URLs:
+ * - Strips ANY origin (including ephemeral AI Studio `ais-dev-*` / `ais-pre-*` preview origins
+ *   persisted in Firestore) back to the portable local bundled `/assets/...` path so Play Store
+ *   Android APKs, GitHub web builds, and all custom domains load animations from their own bundle
+ *   with zero 401/403/CORS failures.
+ */
+export function normalizeDeployedAssetRuntimeUrl(url: string): string {
+  if (!url) return '';
+  const trimmed = String(url).trim();
+  if (!trimmed) return '';
+  const absAssetMatch = trimmed.match(
+    /^https?:\/\/[^/]+(\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\/.+)$/i
+  );
+  if (absAssetMatch && absAssetMatch[1]) {
+    return resolveBundledAssetPath(absAssetMatch[1]);
+  }
+  if (/^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(trimmed)) {
+    return resolveBundledAssetPath(trimmed);
+  }
+  return trimmed;
+}
+
+/**
+ * Normalizes a gift asset URL before writing to Firestore.
+ * - Bundled `/assets/...` files ALWAYS stay portable relative `/assets/...` paths (NEVER baked
+ *   with ephemeral `ais-dev-*.run.app`, `ais-pre-*.run.app`, or `localhost` origins).
+ * - External CDN/Firebase Storage/R2 HTTPS URLs are preserved verbatim.
  */
 function toFirestorePublicAssetUrl(url: string, preferAbsoluteHttps = false): string {
   const trimmed = String(url || '').trim();
   if (!trimmed || !isHttpOrAssetUrl(trimmed)) return '';
+
+  // Strip any host from bundled `/assets/...` URLs so every deployment resolves its own local copy
+  const bundledMatch = trimmed.match(
+    /^https?:\/\/[^/]+(\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\/.+)$/i
+  );
+  const portable = bundledMatch && bundledMatch[1] ? bundledMatch[1] : trimmed;
+
+  if (/^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(portable)) {
+    return portable.slice(0, 2048);
+  }
+
   if (
     preferAbsoluteHttps &&
-    trimmed.startsWith('/') &&
+    portable.startsWith('/') &&
     typeof window !== 'undefined' &&
     typeof window.location?.origin === 'string' &&
-    /^https:\/\//i.test(window.location.origin)
+    /^https:\/\//i.test(window.location.origin) &&
+    !isEphemeralPreviewOrigin(window.location.origin)
   ) {
-    return `${window.location.origin}${trimmed}`.slice(0, 2048);
+    return `${window.location.origin}${portable}`.slice(0, 2048);
   }
-  return trimmed.slice(0, 2048);
+  return portable.slice(0, 2048);
 }
 
 function isStaticRasterImageUrl(url: string): boolean {
@@ -667,8 +714,14 @@ export async function syncAlphaMate10GiftsToFirestoreIfAdmin(
   const toWrite = ALPHA_MATE_10_ANIMATED_GIFTS.filter((packGift) => {
     const existing = existingMap.get(packGift.id);
     if (!existing) return true;
-    // Upgrade pre-v2 or static-only stub matching one of the official catalog IDs so its WEBM plays
-    if ((existing.schemaVersion ?? 1) < UNIFIED_GIFT_SCHEMA_VERSION || existing.giftKind !== 'animated') {
+    // Upgrade pre-v2, static-only stub, or ephemeral preview URL docs so portable bundled WEBM plays everywhere
+    const existingUrl = existing.optimizedFileUrl || existing.animationUrl || existing.originalFileUrl || '';
+    if (
+      (existing.schemaVersion ?? 1) < UNIFIED_GIFT_SCHEMA_VERSION ||
+      existing.giftKind !== 'animated' ||
+      !existingUrl ||
+      isEphemeralPreviewOrigin(existingUrl)
+    ) {
       return existing.status === 'published';
     }
     return false;
@@ -685,7 +738,7 @@ export async function syncAlphaMate10GiftsToFirestoreIfAdmin(
     for (const packGift of toWrite) {
       const { safeId, payload } = buildUnifiedGiftFirestorePayload(packGift, {
         useActiveStatusLabel: true,
-        resolveAbsoluteHttpsUrls: true,
+        resolveAbsoluteHttpsUrls: false,
       });
       batch.set(doc(db, UNIFIED_GIFTS_COLLECTION, safeId), payload, { merge: false });
     }
@@ -770,17 +823,41 @@ export function subscribeToUnifiedGiftCatalog(
       const legacyMatch = legacyById.get(id);
       const officialPackMatch = ALPHA_MATE_10_GIFT_BY_ID.get(id);
 
-      if (
-        officialPackMatch &&
-        ((docItem.schemaVersion ?? 1) < UNIFIED_GIFT_SCHEMA_VERSION || docItem.giftKind !== 'animated') &&
-        docItem.status === 'published'
-      ) {
-        // Existing pre-v2 static stub matching one of the official catalog IDs: upgrade with real WEBM + PNG
+      if (officialPackMatch) {
+        const docAnimUrl = normalizeDeployedAssetRuntimeUrl(
+          docItem.optimizedFileUrl || docItem.animationUrl || docItem.originalFileUrl || ''
+        );
+        const docHasValidCustomAnim =
+          docItem.giftKind === 'animated' &&
+          Boolean(docAnimUrl) &&
+          !isEphemeralPreviewOrigin(docAnimUrl);
+        const resolvedAnimUrl = docHasValidCustomAnim
+          ? docAnimUrl
+          : normalizeDeployedAssetRuntimeUrl(officialPackMatch.animationUrl);
+        const docThumbUrl = normalizeDeployedAssetRuntimeUrl(
+          docItem.thumbnailUrl || docItem.previewImageUrl || ''
+        );
+        const resolvedThumbUrl =
+          docThumbUrl && !isEphemeralPreviewOrigin(docThumbUrl)
+            ? docThumbUrl
+            : normalizeDeployedAssetRuntimeUrl(officialPackMatch.thumbnailUrl || '');
+
         merged.set(id, {
           ...officialPackMatch,
-          name: docItem.name || officialPackMatch.name,
-          coins: officialPackMatch.coins,
-          needsSchemaSync: true,
+          ...docItem,
+          giftKind: 'animated',
+          format: docHasValidCustomAnim ? docItem.format : officialPackMatch.format,
+          thumbnailUrl: resolvedThumbUrl || officialPackMatch.thumbnailUrl,
+          previewImageUrl: resolvedThumbUrl || officialPackMatch.previewImageUrl,
+          animationUrl: resolvedAnimUrl,
+          optimizedFileUrl: resolvedAnimUrl,
+          originalFileUrl: resolvedAnimUrl,
+          durationMs: docItem.durationMs || officialPackMatch.durationMs,
+          analysis: docItem.analysis || officialPackMatch.analysis,
+          needsSchemaSync:
+            docItem.needsSchemaSync ||
+            !docHasValidCustomAnim ||
+            (docItem.schemaVersion ?? 1) < UNIFIED_GIFT_SCHEMA_VERSION,
         });
       } else if (
         legacyMatch &&
@@ -1089,28 +1166,118 @@ export function resolvePlayableGiftUrl(config: AdvancedGiftConfig): {
   effectiveFormat: AdvancedGiftFormat;
   usedOptimized: boolean;
 } {
+  const officialFallback = config.id ? ALPHA_MATE_10_GIFT_BY_ID.get(config.id) : undefined;
+
   if (config.optimizedFileUrl && config.conversionStatus === 'completed') {
-    const ext = config.optimizedFileUrl.toLowerCase().split('?')[0];
-    const effectiveFormat: AdvancedGiftFormat = ext.endsWith('.webm')
-      ? 'webm'
-      : ext.endsWith('.svga')
-      ? 'svga'
-      : ext.endsWith('.mp4')
-      ? 'mp4'
-      : config.format;
-    return {
-      url: config.optimizedFileUrl,
-      effectiveFormat,
-      usedOptimized: true,
-    };
+    const normalizedOpt = normalizeDeployedAssetRuntimeUrl(config.optimizedFileUrl);
+    if (normalizedOpt && !isEphemeralPreviewOrigin(normalizedOpt)) {
+      const ext = normalizedOpt.toLowerCase().split('?')[0];
+      const effectiveFormat: AdvancedGiftFormat = ext.endsWith('.webm')
+        ? 'webm'
+        : ext.endsWith('.svga')
+        ? 'svga'
+        : ext.endsWith('.mp4')
+        ? 'mp4'
+        : config.format;
+      return {
+        url: normalizedOpt,
+        effectiveFormat,
+        usedOptimized: true,
+      };
+    }
   }
-  const rawUrl = config.animationUrl || config.originalFileUrl;
+
+  const candidateUrl = normalizeDeployedAssetRuntimeUrl(
+    config.animationUrl || config.optimizedFileUrl || config.originalFileUrl || ''
+  );
+  const rawUrl =
+    candidateUrl && !isEphemeralPreviewOrigin(candidateUrl)
+      ? candidateUrl
+      : officialFallback
+      ? normalizeDeployedAssetRuntimeUrl(officialFallback.animationUrl)
+      : candidateUrl;
+
   const rawExt = rawUrl.toLowerCase().split('?')[0];
-  const inferredFormat: AdvancedGiftFormat = rawExt.endsWith('.svga') ? 'svga' : config.format;
+  const inferredFormat: AdvancedGiftFormat = rawExt.endsWith('.svga')
+    ? 'svga'
+    : rawExt.endsWith('.webm')
+    ? 'webm'
+    : rawExt.endsWith('.mp4')
+    ? 'mp4'
+    : rawExt.endsWith('.mov')
+    ? 'mov'
+    : rawExt.endsWith('.gif')
+    ? 'gif'
+    : rawExt.endsWith('.svg')
+    ? 'svg'
+    : config.format;
   return {
     url: rawUrl,
     effectiveFormat: inferredFormat,
     usedOptimized: false,
+  };
+}
+
+/**
+ * Resolves any incoming gift event (from Firestore or WebSocket) against the live catalog
+ * AND the built-in official animated gift pack so every viewer on Web & Android APK always
+ * receives the full `advancedConfig` with portable bundled animation URLs.
+ */
+export function resolveGiftWithOfficialCatalog(
+  incoming: {
+    id?: string;
+    name?: string;
+    icon?: string;
+    coins?: number;
+    costInCoins?: number;
+    gift?: Gift;
+  },
+  catalogGifts: Gift[]
+): Gift {
+  const targetId = String(incoming.id || incoming.gift?.id || '').trim();
+  const targetName = String(incoming.name || incoming.gift?.name || '').trim().toLowerCase();
+
+  const fromCatalog = catalogGifts.find(
+    (g) =>
+      (targetId && g.id === targetId) ||
+      (targetName && g.name.trim().toLowerCase() === targetName)
+  );
+  if (fromCatalog?.advancedConfig) {
+    return fromCatalog;
+  }
+
+  const fromOfficialById = targetId ? ALPHA_MATE_10_GIFT_BY_ID.get(targetId) : undefined;
+  const fromOfficialByName =
+    !fromOfficialById && targetName
+      ? ALPHA_MATE_10_ANIMATED_GIFTS.find((g) => g.name.trim().toLowerCase() === targetName)
+      : undefined;
+  const officialMatch = fromOfficialById || fromOfficialByName;
+  if (officialMatch) {
+    const hydrated = unifiedGiftToGift(officialMatch);
+    if (fromCatalog) {
+      return {
+        ...fromCatalog,
+        ...hydrated,
+        name: fromCatalog.name || hydrated.name,
+        coins: fromCatalog.coins || hydrated.coins,
+        costInCoins: fromCatalog.costInCoins || hydrated.costInCoins,
+      };
+    }
+    return hydrated;
+  }
+
+  if (fromCatalog) return fromCatalog;
+  if (incoming.gift) return incoming.gift;
+
+  const fallbackCoins = Math.max(1, Number(incoming.costInCoins ?? incoming.coins) || 100);
+  return {
+    id: targetId || `gift_${Date.now()}`,
+    name: String(incoming.name || 'Gift'),
+    icon: String(incoming.icon || '🎁'),
+    coins: fallbackCoins,
+    costInCoins: fallbackCoins,
+    animationType: fallbackCoins >= 10_000 ? 'dragon' : fallbackCoins >= 1_000 ? 'crown' : 'sparkle',
+    description: '',
   };
 }
 

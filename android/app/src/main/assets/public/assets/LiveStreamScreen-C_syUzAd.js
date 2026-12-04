@@ -1,14 +1,15 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/index-Dz28P-_-.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-react-uZvFpvW9.js","assets/vendor-icons-MMNcn8JO.js","assets/AppContext-C_Ni0Ft8.js","assets/smartNetworkService-DeSlzr5_.js","assets/vendor-firebase-C0sFCUbC.js","assets/vendor-capacitor-BGfyiHk1.js","assets/leaderboardService-C8-V9OA5.js","assets/vendor-motion-atvQFIgH.js","assets/index-URLywCFf.css"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/index-HqTU09Oj.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-react-uZvFpvW9.js","assets/vendor-icons-MMNcn8JO.js","assets/AppContext-CuhsMlaZ.js","assets/giftAnimationEngine-DMb9U35p.js","assets/vendor-firebase-C0sFCUbC.js","assets/vendor-capacitor-BGfyiHk1.js","assets/firebase-D7J115FA.js","assets/leaderboardService-Bxvf-9kv.js","assets/vendor-motion-atvQFIgH.js","assets/index-5br6axJI.css"])))=>i.map(i=>d[i]);
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $t as Flame, C as Trash2, F as SlidersVertical, Fn as Check, G as Share2, Jt as Gift, K as Settings, M as Smile, Mn as ChevronRight, Q as Reply, S as TrendingUp, Ut as Heart, Z as RotateCcw, Zt as FlipHorizontal, an as Eye, ar as require_react, b as Trophy, bt as MicOff, c as VolumeX, d as VideoOff, f as Users, hn as Crown, i as WifiOff, j as Sparkles, l as Volume2, n as X, o as WandSparkles, q as Send, t as Zap, tt as Radio, u as Video, yt as Mic } from "./vendor-icons-MMNcn8JO.js";
-import { H as agoraPartyEngine, K as realtimeSocket, U as p2pStreamingEngine, gt as getHdImageUrl, ht as DEFAULT_AVATAR_URL, it as audioManager, n as useApp, nt as VIRTUAL_GIFTS, vt as safeImageSrc } from "./AppContext-C_Ni0Ft8.js";
-import { O as VipAvatarFrame, R as PullToRefresh, k as LevelBadgeIcon, w as copyToClipboard, y as hydrateGiftMediaCacheIndex, z as RefreshScopeButton } from "./index-Dz28P-_-.js";
+import { H as agoraPartyEngine, K as realtimeSocket, U as p2pStreamingEngine, at as DEFAULT_AVATAR_URL, ct as safeImageSrc, it as audioManager, n as useApp, nt as VIRTUAL_GIFTS, ot as getHdImageUrl } from "./AppContext-CuhsMlaZ.js";
+import { C as copyToClipboard, D as VipAvatarFrame, L as PullToRefresh, O as LevelBadgeIcon, R as RefreshScopeButton, v as hydrateGiftMediaCacheIndex } from "./index-HqTU09Oj.js";
 import { r as require_jsx_runtime } from "./vendor-motion-atvQFIgH.js";
-import { F as deleteLiveStreamFromFirestore, P as db, Rt as subscribeToLiveStreamMessages, it as leaveLiveStreamViewer, k as auth, rt as joinLiveStreamViewer, tn as updateLiveStreamFields, vt as sendLiveStreamMessage, zt as subscribeToLiveStreamViewers } from "./leaderboardService-C8-V9OA5.js";
+import { B as leaveLiveStreamViewer, Lt as updateLiveStreamFields, bt as subscribeToLiveStreamMessages, et as sendLiveStreamMessage, g as deleteLiveStreamFromFirestore, h as db, u as auth, xt as subscribeToLiveStreamViewers, z as joinLiveStreamViewer } from "./firebase-D7J115FA.js";
 import { $ as doc, z as onSnapshot } from "./vendor-firebase-C0sFCUbC.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-C2wT2GzY.js";
-import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-CauuwrNO.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-D2JvkYCA.js";
+import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-D6uS0Tqp.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-DZNYRnM6.js";
+import { f as resolveGiftWithOfficialCatalog } from "./giftAnimationEngine-DMb9U35p.js";
 import { i as GEMINI_ASSISTANT_NAME, t as GEMINI_ASSISTANT_AVATAR } from "./geminiChatService-7okxSZpW.js";
 import { a as __vitePreload } from "./vendor-capacitor-BGfyiHk1.js";
 // src/components/common/NetworkLatencyMonitor.tsx
@@ -1354,9 +1355,9 @@ var LiveStreamScreen = () => {
 	const comboTrackingRef = (0, import_react.useRef)(null);
 	const enqueueLiveGiftAnimation = (0, import_react.useCallback)((incoming) => {
 		__vitePreload(async () => {
-			const { downloadGiftToLocalCache } = await import("./index-Dz28P-_-.js").then((n) => n.v);
+			const { downloadGiftToLocalCache } = await import("./index-HqTU09Oj.js").then((n) => n._);
 			return { downloadGiftToLocalCache };
-		}, __vite__mapDeps([0,1,2,3,4,5,6,7,8,9,10])).then(({ downloadGiftToLocalCache }) => {
+		}, __vite__mapDeps([0,1,2,3,4,5,6,7,8,9,10,11])).then(({ downloadGiftToLocalCache }) => {
 			downloadGiftToLocalCache(incoming.gift);
 		});
 		setActiveGiftAnimations((current) => {
@@ -1390,9 +1391,9 @@ var LiveStreamScreen = () => {
 			}
 			const upcoming = giftQueueRef.current[0];
 			if (upcoming) __vitePreload(async () => {
-				const { downloadGiftToLocalCache } = await import("./index-Dz28P-_-.js").then((n) => n.v);
+				const { downloadGiftToLocalCache } = await import("./index-HqTU09Oj.js").then((n) => n._);
 				return { downloadGiftToLocalCache };
-			}, __vite__mapDeps([0,1,2,3,4,5,6,7,8,9,10])).then(({ downloadGiftToLocalCache }) => {
+			}, __vite__mapDeps([0,1,2,3,4,5,6,7,8,9,10,11])).then(({ downloadGiftToLocalCache }) => {
 				downloadGiftToLocalCache(upcoming.gift);
 			});
 			return remaining;
@@ -1745,7 +1746,7 @@ var LiveStreamScreen = () => {
 				if (sig.gift && !seenLiveGiftEventIdsRef.current.has(wsEventId)) {
 					seenLiveGiftEventIdsRef.current.add(wsEventId);
 					const incomingGift = sig.gift;
-					const resolvedGift = publishedCatalogGiftsRef.current.find((g) => incomingGift?.id && g.id === incomingGift.id || incomingGift?.name && g.name.toLowerCase() === incomingGift.name.toLowerCase()) || incomingGift;
+					const resolvedGift = resolveGiftWithOfficialCatalog({ gift: incomingGift }, publishedCatalogGiftsRef.current);
 					enqueueLiveGiftAnimation({
 						id: wsEventId,
 						gift: resolvedGift,
@@ -2259,15 +2260,12 @@ var LiveStreamScreen = () => {
 						return;
 					}
 					seenLiveGiftEventIdsRef.current.add(eventKey);
-					const resolvedGift = publishedCatalogGiftsRef.current.find((g) => rc.giftId && g.id === rc.giftId || rc.giftName && g.name.toLowerCase() === String(rc.giftName).toLowerCase()) || {
-						id: String(rc.giftId || eventKey),
-						name: String(rc.giftName || "Gift"),
-						icon: String(rc.giftIcon || "🎁"),
-						coins: Math.max(1, Number(rc.giftCoins) || 100),
-						costInCoins: Math.max(1, Number(rc.giftCoins) || 100),
-						animationType: "sparkle",
-						description: ""
-					};
+					const resolvedGift = resolveGiftWithOfficialCatalog({
+						id: rc.giftId ? String(rc.giftId) : void 0,
+						name: rc.giftName ? String(rc.giftName) : void 0,
+						icon: rc.giftIcon ? String(rc.giftIcon) : void 0,
+						coins: Math.max(1, Number(rc.giftCoins) || 100)
+					}, publishedCatalogGiftsRef.current);
 					enqueueLiveGiftAnimation({
 						id: eventKey,
 						gift: resolvedGift,
@@ -2486,11 +2484,12 @@ var LiveStreamScreen = () => {
 		setComboRemainingMs(GIFT_COMBO_WINDOW_MS);
 		const giftEventId = `live_gift_${now}_${Math.random().toString(36).slice(2, 7)}`;
 		seenLiveGiftEventIdsRef.current.add(giftEventId);
+		const hydratedGiftToSend = resolveGiftWithOfficialCatalog({ gift: giftToSend }, publishedCatalogGiftsRef.current);
 		realtimeSocket.sendRoomSignal("live", activeStream.id, {
 			type: "gift_combo",
 			eventId: giftEventId,
 			streamId: activeStream.id,
-			gift: giftToSend,
+			gift: hydratedGiftToSend,
 			senderName: currentUser.displayName,
 			senderAvatar: currentUser.avatar,
 			senderVipTier: currentUser.vipTier ?? 0,
@@ -2501,7 +2500,7 @@ var LiveStreamScreen = () => {
 		});
 		enqueueLiveGiftAnimation({
 			id: giftEventId,
-			gift: giftToSend,
+			gift: hydratedGiftToSend,
 			senderName: currentUser.displayName,
 			senderAvatar: currentUser.avatar,
 			senderVipTier: currentUser.vipTier ?? 0,

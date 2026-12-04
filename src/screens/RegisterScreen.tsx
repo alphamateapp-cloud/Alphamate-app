@@ -156,6 +156,10 @@ export const RegisterScreen: React.FC = () => {
         setStatusMessage('Opening Google Sign-In...');
         return;
       }
+      if (res.cancelled) {
+        setStatusMessage('Google sign-in was closed before finishing. Tap Continue with Google to try again.');
+        return;
+      }
       if (!res.success) {
         setErrorMessage(formatFirebaseAuthError(res.error));
       }

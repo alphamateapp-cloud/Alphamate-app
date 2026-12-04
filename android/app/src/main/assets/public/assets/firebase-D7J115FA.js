@@ -1,4 +1,4 @@
-import { r as __exportAll } from "./rolldown-runtime-DQp2zzRu.js";
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-Bxvf-9kv.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-C0sFCUbC.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
 import { $ as doc, B as orderBy, C as signInWithEmailAndPassword, D as updateCurrentUser, E as signOut, F as getDocFromServer, G as runTransaction, H as persistentMultipleTabManager, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, N as getDoc, O as updatePassword, P as getDocFromCache, Q as collection, R as memoryLocalCache, S as signInWithCustomToken, T as signInWithRedirect, U as persistentSingleTabManager, V as persistentLocalCache, W as query, Y as writeBatch, a as getFunctions, at as deleteApp, b as sendPasswordResetEmail, c as GoogleAuthProvider, ct as initializeApp, d as getAuth, et as enableNetwork, f as getRedirectResult, h as linkWithCredential, it as serverTimestamp, j as addDoc, k as FirebaseAuthentication, l as browserLocalPersistence, m as initializeAuth, nt as increment, ot as getApp, p as indexedDBLocalPersistence, q as updateDoc, rt as initializeFirestore, s as EmailAuthProvider, st as getApps, tt as getFirestore, u as createUserWithEmailAndPassword, v as reload, w as signInWithPopup, x as signInWithCredential, y as sendEmailVerification, z as onSnapshot } from "./vendor-firebase-C0sFCUbC.js";
 import { a as __vitePreload, l as registerPlugin, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 var firebase_applet_config_default = {
@@ -2487,8 +2487,9 @@ function hasFirebasePasswordProvider(fbUser) {
 function isGoogleSignInCancelledError(error) {
 	const msg = String(error?.message || "").toLowerCase();
 	const code = String(error?.code || "").toLowerCase();
-	return msg.includes("cancel") || code.includes("cancel") || code === "16" || code === "12501";
+	return code === "auth/popup-closed-by-user" || code === "auth/cancelled-popup-request" || code === "auth/user-cancelled" || msg.includes("popup-closed-by-user") || msg.includes("cancelled-popup-request") || msg.includes("cancel") || code.includes("cancel") || code === "16" || code === "12501";
 }
+var activeGoogleSignInPromise = null;
 function isPluginNotImplementedError(error) {
 	const msg = String(error?.message || "").toLowerCase();
 	return String(error?.code || "").toLowerCase() === "unimplemented" || msg.includes("not implemented") || msg.includes("not loaded") || msg.includes("unable to find plugin");
@@ -2507,71 +2508,79 @@ async function withAuthTimeout(promise, timeoutMs, errorMessage) {
 	}
 }
 async function signInWithGoogle(options) {
-	try {
-		if (Capacitor.isNativePlatform()) {
-			let idToken;
-			let lastNativeError = null;
-			const forceAccountPicker = options?.forceAccountPicker !== false;
-			if (Capacitor.isPluginAvailable("NativeGoogleAuth")) {
+	if (activeGoogleSignInPromise) return activeGoogleSignInPromise;
+	const runSignIn = async () => {
+		try {
+			if (Capacitor.isNativePlatform()) {
+				let idToken;
+				let lastNativeError = null;
+				const forceAccountPicker = options?.forceAccountPicker !== false;
+				if (Capacitor.isPluginAvailable("NativeGoogleAuth")) {
+					try {
+						idToken = (await withAuthTimeout(NativeGoogleAuth.signIn({
+							serverClientId: firebase_applet_config_default.oAuthClientId,
+							forceAccountPicker,
+							useCredentialManager: false
+						}), 65e3, "Google account picker timed out. Please try again."))?.idToken;
+					} catch (nativeAuthErr) {
+						if (isGoogleSignInCancelledError(nativeAuthErr)) throw nativeAuthErr;
+						lastNativeError = nativeAuthErr;
+					}
+					if (!idToken) try {
+						idToken = (await withAuthTimeout(NativeGoogleAuth.signIn({
+							serverClientId: firebase_applet_config_default.oAuthClientId,
+							forceAccountPicker,
+							useCredentialManager: true
+						}), 45e3, "Google Sign-In timed out. Please try again."))?.idToken;
+					} catch (cmBuiltInErr) {
+						if (isGoogleSignInCancelledError(cmBuiltInErr)) throw cmBuiltInErr;
+						lastNativeError = cmBuiltInErr;
+					}
+				}
+				if (!idToken && Capacitor.isPluginAvailable("FirebaseAuthentication")) try {
+					if (forceAccountPicker) await withAuthTimeout(FirebaseAuthentication.signOut(), 2500, "Native Google sign-out timed out").catch(() => {});
+					let nativeResult;
+					try {
+						nativeResult = await withAuthTimeout(FirebaseAuthentication.signInWithGoogle({ useCredentialManager: false }), 45e3, "Google Sign-In timed out. Please try again.");
+					} catch (legacyPluginErr) {
+						if (isGoogleSignInCancelledError(legacyPluginErr)) throw legacyPluginErr;
+						nativeResult = await withAuthTimeout(FirebaseAuthentication.signInWithGoogle({ useCredentialManager: true }), 35e3, "Google Sign-In timed out. Please try again.");
+					}
+					idToken = nativeResult.credential?.idToken;
+				} catch (fbPluginErr) {
+					if (isGoogleSignInCancelledError(fbPluginErr)) throw fbPluginErr;
+					lastNativeError = fbPluginErr;
+				}
+				else if (!idToken && !Capacitor.isPluginAvailable("NativeGoogleAuth")) throw new Error("Native Google Sign-In plugin is not loaded in this Android APK build. Rebuild and sync Android (npx cap sync android && ./gradlew assembleRelease).");
+				if (!idToken) {
+					if (lastNativeError && !isPluginNotImplementedError(lastNativeError)) throw lastNativeError;
+					throw new Error("Google Sign-In did not return an ID token. Verify the APK signing SHA-1/SHA-256 and Firebase Google provider configuration.");
+				}
+				const credential = GoogleAuthProvider.credential(idToken);
+				return (await withAuthTimeout(signInWithCredential(auth, credential), 15e3, "Firebase Google authentication timed out. Please check your internet connection and retry.")).user;
+			}
+			return (await signInWithPopup(auth, googleProvider)).user;
+		} catch (error) {
+			const code = error?.code || "";
+			if (isGoogleSignInCancelledError(error)) return null;
+			if (!Capacitor.isNativePlatform() && (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment")) {
 				try {
-					idToken = (await withAuthTimeout(NativeGoogleAuth.signIn({
-						serverClientId: firebase_applet_config_default.oAuthClientId,
-						forceAccountPicker,
-						useCredentialManager: false
-					}), 65e3, "Google account picker timed out. Please try again."))?.idToken;
-				} catch (nativeAuthErr) {
-					if (isGoogleSignInCancelledError(nativeAuthErr)) throw nativeAuthErr;
-					lastNativeError = nativeAuthErr;
-				}
-				if (!idToken) try {
-					idToken = (await withAuthTimeout(NativeGoogleAuth.signIn({
-						serverClientId: firebase_applet_config_default.oAuthClientId,
-						forceAccountPicker,
-						useCredentialManager: true
-					}), 45e3, "Google Sign-In timed out. Please try again."))?.idToken;
-				} catch (cmBuiltInErr) {
-					if (isGoogleSignInCancelledError(cmBuiltInErr)) throw cmBuiltInErr;
-					lastNativeError = cmBuiltInErr;
-				}
+					sessionStorage.setItem("alphamate_google_redirect_pending", "1");
+				} catch {}
+				await signInWithRedirect(auth, googleProvider);
+				return null;
 			}
-			if (!idToken && Capacitor.isPluginAvailable("FirebaseAuthentication")) try {
-				if (forceAccountPicker) await withAuthTimeout(FirebaseAuthentication.signOut(), 2500, "Native Google sign-out timed out").catch(() => {});
-				let nativeResult;
-				try {
-					nativeResult = await withAuthTimeout(FirebaseAuthentication.signInWithGoogle({ useCredentialManager: false }), 45e3, "Google Sign-In timed out. Please try again.");
-				} catch (legacyPluginErr) {
-					if (isGoogleSignInCancelledError(legacyPluginErr)) throw legacyPluginErr;
-					nativeResult = await withAuthTimeout(FirebaseAuthentication.signInWithGoogle({ useCredentialManager: true }), 35e3, "Google Sign-In timed out. Please try again.");
-				}
-				idToken = nativeResult.credential?.idToken;
-			} catch (fbPluginErr) {
-				if (isGoogleSignInCancelledError(fbPluginErr)) throw fbPluginErr;
-				lastNativeError = fbPluginErr;
-			}
-			else if (!idToken && !Capacitor.isPluginAvailable("NativeGoogleAuth")) throw new Error("Native Google Sign-In plugin is not loaded in this Android APK build. Rebuild and sync Android (npx cap sync android && ./gradlew assembleRelease).");
-			if (!idToken) {
-				if (lastNativeError && !isPluginNotImplementedError(lastNativeError)) throw lastNativeError;
-				throw new Error("Google Sign-In did not return an ID token. Verify the APK signing SHA-1/SHA-256 and Firebase Google provider configuration.");
-			}
-			const credential = GoogleAuthProvider.credential(idToken);
-			return (await withAuthTimeout(signInWithCredential(auth, credential), 15e3, "Firebase Google authentication timed out. Please check your internet connection and retry.")).user;
+			console.error("Google Sign-In Error:", {
+				code: error?.code,
+				message: error?.message
+			});
+			throw error;
 		}
-		return (await signInWithPopup(auth, googleProvider)).user;
-	} catch (error) {
-		const code = error?.code || "";
-		if (!Capacitor.isNativePlatform() && (code === "auth/popup-blocked" || code === "auth/operation-not-supported-in-this-environment")) {
-			try {
-				sessionStorage.setItem("alphamate_google_redirect_pending", "1");
-			} catch {}
-			await signInWithRedirect(auth, googleProvider);
-			return null;
-		}
-		console.error("Google Sign-In Error:", {
-			code: error?.code,
-			message: error?.message
-		});
-		throw error;
-	}
+	};
+	activeGoogleSignInPromise = runSignIn().finally(() => {
+		activeGoogleSignInPromise = null;
+	});
+	return activeGoogleSignInPromise;
 }
 /**
 * Resolve any pending Google redirect sign-in on boot
@@ -4340,19 +4349,19 @@ async function executeSixtyFortyGiftTransaction(input) {
 				streamId: input.streamId,
 				reelId: input.reelId
 			}).catch((err) => console.warn("Gift notification dispatch warning:", err));
-			__vitePreload(() => Promise.resolve().then(() => leaderboardService_exports).then((m) => m.recordLeaderboardGiftReceived({
+			__vitePreload(() => import("./leaderboardService-Bxvf-9kv.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
 				recipientId,
 				recipientName: input.recipientName,
 				giftCoins: totalCoins,
 				hostDiamonds
-			})), void 0).catch((err) => console.warn("Leaderboard gift update warning:", err));
+			})), __vite__mapDeps([0,1,2,3])).catch((err) => console.warn("Leaderboard gift update warning:", err));
 		}
-		__vitePreload(() => Promise.resolve().then(() => leaderboardService_exports).then((m) => m.recordLeaderboardGiftSent({
+		__vitePreload(() => import("./leaderboardService-Bxvf-9kv.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
 			senderId: authUid,
 			senderName: input.senderName,
 			senderAvatar: input.senderAvatar,
 			giftCoins: totalCoins
-		})), void 0).catch((err) => console.warn("Leaderboard gifter update warning:", err));
+		})), __vite__mapDeps([0,1,2,3])).catch((err) => console.warn("Leaderboard gifter update warning:", err));
 	}
 	return {
 		txId,
@@ -5170,828 +5179,4 @@ function subscribeToMyCoinPurchaseOrders(onUpdate) {
 		})).sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0)));
 	}, (err) => handleSnapshotListenerError(err, "list", path));
 }
-// src/services/leaderboardService.ts
-var leaderboardService_exports = /* @__PURE__ */ __exportAll({
-	recordLeaderboardGiftReceived: () => recordLeaderboardGiftReceived,
-	recordLeaderboardGiftSent: () => recordLeaderboardGiftSent
-});
-var STORAGE_PREFIX = "alphamate_leaderboard_v1_";
-var VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
-function getCurrentMonthKey(date = /* @__PURE__ */ new Date()) {
-	return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}`;
-}
-function getPreviousMonthKey(date = /* @__PURE__ */ new Date()) {
-	return getCurrentMonthKey(new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth() - 1, 1)));
-}
-/**
-* ISO 8601 week key in UTC, e.g. "2026-W46"
-*/
-function getCurrentWeekKey(date = /* @__PURE__ */ new Date()) {
-	const tmp = new Date(Date.UTC(date.getUTCFullYear(), date.getUTCMonth(), date.getUTCDate()));
-	const dayNum = tmp.getUTCDay() || 7;
-	tmp.setUTCDate(tmp.getUTCDate() + 4 - dayNum);
-	const yearStart = new Date(Date.UTC(tmp.getUTCFullYear(), 0, 1));
-	const weekNo = Math.ceil(((tmp.getTime() - yearStart.getTime()) / 864e5 + 1) / 7);
-	return `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, "0")}`;
-}
-function getCurrentHourKey(date = /* @__PURE__ */ new Date()) {
-	return `${date.getUTCFullYear()}-${String(date.getUTCMonth() + 1).padStart(2, "0")}-${String(date.getUTCDate()).padStart(2, "0")}-H${String(date.getUTCHours()).padStart(2, "0")}`;
-}
-function formatHourLabel(hourKey) {
-	const match = /^(\d{4})-(\d{2})-(\d{2})-H(\d{2})$/.exec(hourKey);
-	if (!match) return "Current Hour";
-	return `Hour ${match[4]}:00 UTC`;
-}
-function getCountdownUntilHourReset(now = /* @__PURE__ */ new Date()) {
-	const nextHour = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate(), now.getUTCHours() + 1, 0, 0, 0);
-	const diffMs = Math.max(0, nextHour - now.getTime());
-	const totalSeconds = Math.floor(diffMs / 1e3);
-	const minutes = Math.floor(totalSeconds / 60);
-	const seconds = totalSeconds % 60;
-	return {
-		minutes,
-		seconds,
-		formatted: `${minutes}m ${String(seconds).padStart(2, "0")}s`
-	};
-}
-function formatMonthLabel(monthKey) {
-	const [yStr, mStr] = monthKey.split("-");
-	const y = Number(yStr);
-	const m = Number(mStr);
-	if (!y || !m) return monthKey;
-	return new Date(Date.UTC(y, m - 1, 1)).toLocaleDateString("en-US", {
-		month: "short",
-		year: "numeric",
-		timeZone: "UTC"
-	});
-}
-function formatWeekLabel(weekKey) {
-	const match = /^(\d{4})-W(\d{2})$/.exec(weekKey);
-	if (!match) return weekKey;
-	return `Week ${Number(match[2])} · ${match[1]}`;
-}
-function getCountdownUntilMonthReset(now = /* @__PURE__ */ new Date()) {
-	const nextMonthStart = Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + 1, 1, 0, 0, 0, 0);
-	const diffMs = Math.max(0, nextMonthStart - now.getTime());
-	const totalMinutes = Math.floor(diffMs / 6e4);
-	const days = Math.floor(totalMinutes / 1440);
-	const hours = Math.floor(totalMinutes % 1440 / 60);
-	const minutes = totalMinutes % 60;
-	return {
-		days,
-		hours,
-		minutes,
-		formatted: days > 0 ? `${days}d ${hours}h` : `${hours}h ${minutes}m`
-	};
-}
-function getCountdownUntilWeekReset(now = /* @__PURE__ */ new Date()) {
-	const day = now.getUTCDay();
-	const daysUntilMonday = day === 0 ? 1 : 8 - day;
-	const nextMonday = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate() + daysUntilMonday, 0, 0, 0, 0);
-	const diffMs = Math.max(0, nextMonday - now.getTime());
-	const totalMinutes = Math.floor(diffMs / 6e4);
-	const days = Math.floor(totalMinutes / 1440);
-	const hours = Math.floor(totalMinutes % 1440 / 60);
-	const minutes = totalMinutes % 60;
-	return {
-		days,
-		hours,
-		minutes,
-		formatted: days > 0 ? `${days}d ${hours}h` : `${hours}h ${minutes}m`
-	};
-}
-function computeLeaderboardScore(giftCoins, timeSpentMinutes) {
-	return Math.max(0, Math.round(Number(giftCoins) || 0)) + Math.max(0, Math.round(Number(timeSpentMinutes) || 0)) * 25;
-}
-function formatDurationMinutes(totalMinutes) {
-	const mins = Math.max(0, Math.round(Number(totalMinutes) || 0));
-	if (mins < 60) return `${mins}m`;
-	const h = Math.floor(mins / 60);
-	const m = mins % 60;
-	return m > 0 ? `${h}h ${m}m` : `${h}h`;
-}
-function pruneExpiredLocalLeaderboardMonths(activeMonthKey, previousMonthKey) {
-	if (typeof window === "undefined") return;
-	try {
-		const keepKeys = /* @__PURE__ */ new Set([`${STORAGE_PREFIX}${activeMonthKey}`, `${STORAGE_PREFIX}${previousMonthKey}`]);
-		const keysToRemove = [];
-		for (let i = 0; i < localStorage.length; i += 1) {
-			const k = localStorage.key(i);
-			if (k && k.startsWith(STORAGE_PREFIX) && !keepKeys.has(k)) keysToRemove.push(k);
-		}
-		keysToRemove.forEach((k) => localStorage.removeItem(k));
-	} catch {}
-}
-function loadLocalLeaderboardOverrides(monthKey) {
-	if (typeof window === "undefined") return {};
-	try {
-		const raw = localStorage.getItem(`${STORAGE_PREFIX}${monthKey}`);
-		if (!raw) return {};
-		const parsed = JSON.parse(raw);
-		return parsed && typeof parsed === "object" ? parsed : {};
-	} catch {
-		return {};
-	}
-}
-function saveLocalLeaderboardOverrides(monthKey, map) {
-	if (typeof window === "undefined") return;
-	try {
-		localStorage.setItem(`${STORAGE_PREFIX}${monthKey}`, JSON.stringify(map));
-	} catch {}
-}
-function applyLocalLeaderboardGift(params) {
-	const monthKey = params.monthKey || getCurrentMonthKey();
-	const weekKey = params.weekKey || getCurrentWeekKey();
-	const hourKey = params.hourKey || getCurrentHourKey();
-	const uid = String(params.recipientId || "").trim();
-	const safeGiftCoins = Math.max(0, Math.round(params.giftCoins));
-	const safeHostDiamonds = Math.max(0, Math.round(params.hostDiamonds));
-	const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-	const nowMs = Date.now();
-	const map = loadLocalLeaderboardOverrides(monthKey);
-	if (uid) {
-		const existing = map[uid];
-		const isSameWeek = existing?.weekKey === weekKey;
-		const isSameHour = existing?.hourKey === hourKey;
-		const nextGiftCoins = (existing?.receivedGiftCoins || 0) + safeGiftCoins;
-		const nextDiamonds = (existing?.receivedDiamonds || 0) + safeHostDiamonds;
-		const nextGiftsCount = (existing?.giftsCount || 0) + 1;
-		const nextMinutes = existing?.timeSpentMinutes || 0;
-		const nextWeeklyCoins = (isSameWeek ? existing?.weeklyGiftCoins || 0 : 0) + safeGiftCoins;
-		const nextWeeklyDiamonds = (isSameWeek ? existing?.weeklyDiamonds || 0 : 0) + safeHostDiamonds;
-		const nextWeeklyCount = (isSameWeek ? existing?.weeklyGiftsCount || 0 : 0) + 1;
-		const nextWeeklyMinutes = isSameWeek ? existing?.weeklyTimeSpentMinutes || 0 : 0;
-		const nextHourlyCoins = (isSameHour ? existing?.hourlyGiftCoins || 0 : 0) + safeGiftCoins;
-		const nextHourlyDiamonds = (isSameHour ? existing?.hourlyDiamonds || 0 : 0) + safeHostDiamonds;
-		const nextHourlyCount = (isSameHour ? existing?.hourlyGiftsCount || 0 : 0) + 1;
-		map[uid] = {
-			...existing,
-			uid,
-			uniqueId: params.recipientUniqueId || existing?.uniqueId || `AM_${uid.slice(0, 6).toUpperCase()}`,
-			displayName: params.recipientName || existing?.displayName || "Alpha Host",
-			username: params.recipientUsername || existing?.username || "alpha_host",
-			avatar: sanitizeAvatarString(params.recipientAvatar || existing?.avatar || ""),
-			countryFlag: params.recipientCountryFlag || existing?.countryFlag || "🇵🇰",
-			level: params.recipientLevel ?? existing?.level ?? 1,
-			vipTier: params.recipientVipTier ?? existing?.vipTier ?? 0,
-			monthKey,
-			weekKey,
-			hourKey,
-			receivedGiftCoins: nextGiftCoins,
-			receivedDiamonds: nextDiamonds,
-			giftsCount: nextGiftsCount,
-			timeSpentMinutes: nextMinutes,
-			score: computeLeaderboardScore(nextGiftCoins, nextMinutes),
-			weeklyGiftCoins: nextWeeklyCoins,
-			weeklyDiamonds: nextWeeklyDiamonds,
-			weeklyGiftsCount: nextWeeklyCount,
-			weeklyTimeSpentMinutes: nextWeeklyMinutes,
-			weeklyScore: computeLeaderboardScore(nextWeeklyCoins, nextWeeklyMinutes),
-			hourlyGiftCoins: nextHourlyCoins,
-			hourlyDiamonds: nextHourlyDiamonds,
-			hourlyGiftsCount: nextHourlyCount,
-			sentGiftCoins: existing?.sentGiftCoins || 0,
-			sentGiftsCount: existing?.sentGiftsCount || 0,
-			weeklySentGiftCoins: isSameWeek ? existing?.weeklySentGiftCoins || 0 : 0,
-			weeklySentGiftsCount: isSameWeek ? existing?.weeklySentGiftsCount || 0 : 0,
-			hourlySentGiftCoins: isSameHour ? existing?.hourlySentGiftCoins || 0 : 0,
-			hourlySentGiftsCount: isSameHour ? existing?.hourlySentGiftsCount || 0 : 0,
-			equippedBadgeIds: existing?.equippedBadgeIds,
-			isRealUser: true,
-			updatedAt: nowIso,
-			updatedAtMs: nowMs
-		};
-	}
-	const senderUid = String(params.senderId || "").trim();
-	if (senderUid && safeGiftCoins > 0) {
-		const existingSender = map[senderUid];
-		const isSameWeek = existingSender?.weekKey === weekKey;
-		const isSameHour = existingSender?.hourKey === hourKey;
-		map[senderUid] = {
-			...existingSender,
-			uid: senderUid,
-			uniqueId: params.senderUniqueId || existingSender?.uniqueId || `AM_${senderUid.slice(0, 6).toUpperCase()}`,
-			displayName: params.senderName || existingSender?.displayName || "Alpha Gifter",
-			username: params.senderUsername || existingSender?.username || "alpha_gifter",
-			avatar: sanitizeAvatarString(params.senderAvatar || existingSender?.avatar || ""),
-			countryFlag: params.senderCountryFlag || existingSender?.countryFlag || "🇵🇰",
-			level: params.senderLevel ?? existingSender?.level ?? 1,
-			vipTier: params.senderVipTier ?? existingSender?.vipTier ?? 0,
-			monthKey,
-			weekKey,
-			hourKey,
-			receivedGiftCoins: existingSender?.receivedGiftCoins || 0,
-			receivedDiamonds: existingSender?.receivedDiamonds || 0,
-			giftsCount: existingSender?.giftsCount || 0,
-			timeSpentMinutes: existingSender?.timeSpentMinutes || 0,
-			score: existingSender?.score || 0,
-			weeklyGiftCoins: isSameWeek ? existingSender?.weeklyGiftCoins || 0 : 0,
-			weeklyDiamonds: isSameWeek ? existingSender?.weeklyDiamonds || 0 : 0,
-			weeklyGiftsCount: isSameWeek ? existingSender?.weeklyGiftsCount || 0 : 0,
-			weeklyTimeSpentMinutes: isSameWeek ? existingSender?.weeklyTimeSpentMinutes || 0 : 0,
-			weeklyScore: isSameWeek ? existingSender?.weeklyScore || 0 : 0,
-			hourlyGiftCoins: isSameHour ? existingSender?.hourlyGiftCoins || 0 : 0,
-			hourlyDiamonds: isSameHour ? existingSender?.hourlyDiamonds || 0 : 0,
-			hourlyGiftsCount: isSameHour ? existingSender?.hourlyGiftsCount || 0 : 0,
-			sentGiftCoins: (existingSender?.sentGiftCoins || 0) + safeGiftCoins,
-			sentGiftsCount: (existingSender?.sentGiftsCount || 0) + 1,
-			weeklySentGiftCoins: (isSameWeek ? existingSender?.weeklySentGiftCoins || 0 : 0) + safeGiftCoins,
-			weeklySentGiftsCount: (isSameWeek ? existingSender?.weeklySentGiftsCount || 0 : 0) + 1,
-			hourlySentGiftCoins: (isSameHour ? existingSender?.hourlySentGiftCoins || 0 : 0) + safeGiftCoins,
-			hourlySentGiftsCount: (isSameHour ? existingSender?.hourlySentGiftsCount || 0 : 0) + 1,
-			equippedBadgeIds: existingSender?.equippedBadgeIds,
-			isRealUser: true,
-			updatedAt: nowIso,
-			updatedAtMs: nowMs
-		};
-	}
-	saveLocalLeaderboardOverrides(monthKey, map);
-	return map;
-}
-function applyLocalLeaderboardTime(user, deltaMinutes, monthKey = getCurrentMonthKey(), weekKey = getCurrentWeekKey()) {
-	const uid = String(auth.currentUser?.uid || user.id || "").trim();
-	if (!uid) return loadLocalLeaderboardOverrides(monthKey);
-	const addMins = Math.max(0, Math.round(deltaMinutes));
-	const nowIso = (/* @__PURE__ */ new Date()).toISOString();
-	const nowMs = Date.now();
-	const map = loadLocalLeaderboardOverrides(monthKey);
-	const existing = map[uid];
-	const isSameWeek = existing?.weekKey === weekKey;
-	const giftCoins = existing?.receivedGiftCoins || 0;
-	const diamonds = existing?.receivedDiamonds || 0;
-	const giftsCount = existing?.giftsCount || 0;
-	const nextMinutes = (existing?.timeSpentMinutes || 0) + addMins;
-	const weeklyCoins = isSameWeek ? existing?.weeklyGiftCoins || 0 : 0;
-	const weeklyDiamonds = isSameWeek ? existing?.weeklyDiamonds || 0 : 0;
-	const weeklyCount = isSameWeek ? existing?.weeklyGiftsCount || 0 : 0;
-	const nextWeeklyMinutes = (isSameWeek ? existing?.weeklyTimeSpentMinutes || 0 : 0) + addMins;
-	map[uid] = {
-		uid,
-		uniqueId: user.uniqueId || existing?.uniqueId || "AM_000001",
-		displayName: user.displayName || existing?.displayName || "Alpha Creator",
-		username: user.username || existing?.username || "alpha_creator",
-		avatar: sanitizeAvatarString(user.avatar || existing?.avatar || ""),
-		countryFlag: user.countryFlag || existing?.countryFlag || "🇵🇰",
-		level: Number(user.level || existing?.level || 1),
-		vipTier: Number(user.vipTier || existing?.vipTier || 0),
-		monthKey,
-		weekKey,
-		receivedGiftCoins: giftCoins,
-		receivedDiamonds: diamonds,
-		giftsCount,
-		timeSpentMinutes: nextMinutes,
-		score: computeLeaderboardScore(giftCoins, nextMinutes),
-		weeklyGiftCoins: weeklyCoins,
-		weeklyDiamonds,
-		weeklyGiftsCount: weeklyCount,
-		weeklyTimeSpentMinutes: nextWeeklyMinutes,
-		weeklyScore: computeLeaderboardScore(weeklyCoins, nextWeeklyMinutes),
-		equippedBadgeIds: Array.isArray(user.equippedBadgeIds) ? user.equippedBadgeIds.slice(0, 3) : existing?.equippedBadgeIds,
-		isRealUser: true,
-		updatedAt: nowIso,
-		updatedAtMs: nowMs
-	};
-	saveLocalLeaderboardOverrides(monthKey, map);
-	return map;
-}
-function subscribeToMonthlyLeaderboard(monthKey, onUpdate, limitCount = 200) {
-	if (!auth.currentUser?.uid) {
-		onUpdate([]);
-		return () => {};
-	}
-	const path = `leaderboardMonths/${monthKey}/entries`;
-	const q = query(collection(db, "leaderboardMonths", monthKey, "entries"), orderBy("score", "desc"), limit(limitCount));
-	return onSnapshot(q, (snapshot) => {
-		onUpdate(snapshot.docs.map((docSnap) => {
-			const d = docSnap.data();
-			return {
-				uid: String(d.uid || docSnap.id),
-				uniqueId: String(d.uniqueId || ""),
-				displayName: String(d.displayName || "Alpha User"),
-				username: String(d.username || "alpha"),
-				avatar: String(d.avatar || ""),
-				countryFlag: d.countryFlag ? String(d.countryFlag) : "🇵🇰",
-				level: Number(d.level || 1),
-				vipTier: Number(d.vipTier || 0),
-				monthKey: String(d.monthKey || monthKey),
-				weekKey: String(d.weekKey || getCurrentWeekKey()),
-				hourKey: d.hourKey ? String(d.hourKey) : void 0,
-				receivedGiftCoins: Number(d.receivedGiftCoins || 0),
-				receivedDiamonds: Number(d.receivedDiamonds || 0),
-				giftsCount: Number(d.giftsCount || 0),
-				timeSpentMinutes: Number(d.timeSpentMinutes || 0),
-				score: Number(d.score || 0),
-				weeklyGiftCoins: Number(d.weeklyGiftCoins || 0),
-				weeklyDiamonds: Number(d.weeklyDiamonds || 0),
-				weeklyGiftsCount: Number(d.weeklyGiftsCount || 0),
-				weeklyTimeSpentMinutes: Number(d.weeklyTimeSpentMinutes || 0),
-				weeklyScore: Number(d.weeklyScore || 0),
-				hourlyGiftCoins: Number(d.hourlyGiftCoins || 0),
-				hourlyDiamonds: Number(d.hourlyDiamonds || 0),
-				hourlyGiftsCount: Number(d.hourlyGiftsCount || 0),
-				sentGiftCoins: Number(d.sentGiftCoins || 0),
-				sentGiftsCount: Number(d.sentGiftsCount || 0),
-				weeklySentGiftCoins: Number(d.weeklySentGiftCoins || 0),
-				weeklySentGiftsCount: Number(d.weeklySentGiftsCount || 0),
-				hourlySentGiftCoins: Number(d.hourlySentGiftCoins || 0),
-				hourlySentGiftsCount: Number(d.hourlySentGiftsCount || 0),
-				isLive: Boolean(d.isLive),
-				equippedBadgeIds: Array.isArray(d.equippedBadgeIds) ? d.equippedBadgeIds : [],
-				isRealUser: true,
-				updatedAt: String(d.updatedAt || (/* @__PURE__ */ new Date()).toISOString()),
-				updatedAtMs: Number(d.updatedAtMs || Date.now())
-			};
-		}));
-	}, (error) => {
-		handleSnapshotListenerError(error, OperationType.LIST, path);
-	});
-}
-async function fetchMonthlyLeaderboardOnce(monthKey, limitCount = 200) {
-	if (!auth.currentUser?.uid) return [];
-	const path = `leaderboardMonths/${monthKey}/entries`;
-	try {
-		const q = query(collection(db, "leaderboardMonths", monthKey, "entries"), orderBy("score", "desc"), limit(limitCount));
-		return (await getDocs(q)).docs.map((docSnap) => {
-			const d = docSnap.data();
-			return {
-				uid: String(d.uid || docSnap.id),
-				uniqueId: String(d.uniqueId || ""),
-				displayName: String(d.displayName || "Alpha User"),
-				username: String(d.username || "alpha"),
-				avatar: String(d.avatar || ""),
-				countryFlag: d.countryFlag ? String(d.countryFlag) : "🇵🇰",
-				level: Number(d.level || 1),
-				vipTier: Number(d.vipTier || 0),
-				monthKey: String(d.monthKey || monthKey),
-				weekKey: String(d.weekKey || getCurrentWeekKey()),
-				receivedGiftCoins: Number(d.receivedGiftCoins || 0),
-				receivedDiamonds: Number(d.receivedDiamonds || 0),
-				giftsCount: Number(d.giftsCount || 0),
-				timeSpentMinutes: Number(d.timeSpentMinutes || 0),
-				score: Number(d.score || 0),
-				weeklyGiftCoins: Number(d.weeklyGiftCoins || 0),
-				weeklyDiamonds: Number(d.weeklyDiamonds || 0),
-				weeklyGiftsCount: Number(d.weeklyGiftsCount || 0),
-				weeklyTimeSpentMinutes: Number(d.weeklyTimeSpentMinutes || 0),
-				weeklyScore: Number(d.weeklyScore || 0),
-				isLive: Boolean(d.isLive),
-				equippedBadgeIds: Array.isArray(d.equippedBadgeIds) ? d.equippedBadgeIds : [],
-				isRealUser: true,
-				updatedAt: String(d.updatedAt || (/* @__PURE__ */ new Date()).toISOString()),
-				updatedAtMs: Number(d.updatedAtMs || Date.now())
-			};
-		});
-	} catch (error) {
-		console.warn(`Could not fetch leaderboard history for ${path}:`, error);
-		return [];
-	}
-}
-async function recordLeaderboardGiftReceived(params) {
-	if (!auth.currentUser?.uid || isFirestoreQuotaExceeded()) return;
-	const recipientId = String(params.recipientId || "").trim();
-	if (!recipientId || !VALID_ID_RE.test(recipientId)) return;
-	const giftCoins = Math.max(1, Math.round(Number(params.giftCoins) || 0));
-	const hostDiamonds = Math.max(0, Math.round(Number(params.hostDiamonds) || 0));
-	const monthKey = getCurrentMonthKey();
-	const weekKey = getCurrentWeekKey();
-	const hourKey = getCurrentHourKey();
-	const nowMs = Date.now();
-	const nowIso = new Date(nowMs).toISOString();
-	const entryRef = doc(db, "leaderboardMonths", monthKey, "entries", recipientId);
-	const path = `leaderboardMonths/${monthKey}/entries/${recipientId}`;
-	try {
-		await runTransaction(db, async (tx) => {
-			const snap = await tx.get(entryRef);
-			if (snap.exists()) {
-				const d = snap.data();
-				const isSameWeek = d.weekKey === weekKey;
-				const isSameHour = d.hourKey === hourKey;
-				const nextCoins = Number(d.receivedGiftCoins || 0) + giftCoins;
-				const nextDiamonds = Number(d.receivedDiamonds || 0) + hostDiamonds;
-				const nextCount = Number(d.giftsCount || 0) + 1;
-				const existingMins = Number(d.timeSpentMinutes || 0);
-				const nextWeeklyCoins = (isSameWeek ? Number(d.weeklyGiftCoins || 0) : 0) + giftCoins;
-				const nextWeeklyDiamonds = (isSameWeek ? Number(d.weeklyDiamonds || 0) : 0) + hostDiamonds;
-				const nextWeeklyCount = (isSameWeek ? Number(d.weeklyGiftsCount || 0) : 0) + 1;
-				const existingWeeklyMins = isSameWeek ? Number(d.weeklyTimeSpentMinutes || 0) : 0;
-				const nextHourlyCoins = (isSameHour ? Number(d.hourlyGiftCoins || 0) : 0) + giftCoins;
-				const nextHourlyDiamonds = (isSameHour ? Number(d.hourlyDiamonds || 0) : 0) + hostDiamonds;
-				const nextHourlyCount = (isSameHour ? Number(d.hourlyGiftsCount || 0) : 0) + 1;
-				tx.update(entryRef, {
-					displayName: String(params.recipientName || d.displayName || "Alpha Host").slice(0, 128),
-					avatar: sanitizeAvatarString(params.recipientAvatar || d.avatar || "").slice(0, 2048),
-					weekKey,
-					hourKey,
-					receivedGiftCoins: nextCoins,
-					receivedDiamonds: nextDiamonds,
-					giftsCount: nextCount,
-					score: computeLeaderboardScore(nextCoins, existingMins),
-					weeklyGiftCoins: nextWeeklyCoins,
-					weeklyDiamonds: nextWeeklyDiamonds,
-					weeklyGiftsCount: nextWeeklyCount,
-					weeklyScore: computeLeaderboardScore(nextWeeklyCoins, existingWeeklyMins),
-					hourlyGiftCoins: nextHourlyCoins,
-					hourlyDiamonds: nextHourlyDiamonds,
-					hourlyGiftsCount: nextHourlyCount,
-					updatedAt: nowIso,
-					updatedAtMs: nowMs
-				});
-			} else tx.set(entryRef, {
-				uid: recipientId,
-				uniqueId: `AM_${recipientId.slice(0, 6).toUpperCase()}`,
-				displayName: String(params.recipientName || "Alpha Host").slice(0, 128),
-				username: "alpha_host",
-				avatar: sanitizeAvatarString(params.recipientAvatar || "").slice(0, 2048),
-				countryFlag: "🇵🇰",
-				level: 1,
-				vipTier: 0,
-				monthKey,
-				weekKey,
-				hourKey,
-				receivedGiftCoins: giftCoins,
-				receivedDiamonds: hostDiamonds,
-				giftsCount: 1,
-				timeSpentMinutes: 0,
-				score: computeLeaderboardScore(giftCoins, 0),
-				weeklyGiftCoins: giftCoins,
-				weeklyDiamonds: hostDiamonds,
-				weeklyGiftsCount: 1,
-				weeklyTimeSpentMinutes: 0,
-				weeklyScore: computeLeaderboardScore(giftCoins, 0),
-				hourlyGiftCoins: giftCoins,
-				hourlyDiamonds: hostDiamonds,
-				hourlyGiftsCount: 1,
-				sentGiftCoins: 0,
-				sentGiftsCount: 0,
-				weeklySentGiftCoins: 0,
-				weeklySentGiftsCount: 0,
-				hourlySentGiftCoins: 0,
-				hourlySentGiftsCount: 0,
-				isRealUser: true,
-				updatedAt: nowIso,
-				updatedAtMs: nowMs
-			});
-		});
-	} catch (error) {
-		handleBackgroundWriteError(error, OperationType.WRITE, path);
-	}
-}
-async function recordLeaderboardGiftSent(params) {
-	if (!auth.currentUser?.uid || isFirestoreQuotaExceeded()) return;
-	const senderId = String(params.senderId || auth.currentUser.uid).trim();
-	if (!senderId || !VALID_ID_RE.test(senderId)) return;
-	const giftCoins = Math.max(1, Math.round(Number(params.giftCoins) || 0));
-	const monthKey = getCurrentMonthKey();
-	const weekKey = getCurrentWeekKey();
-	const hourKey = getCurrentHourKey();
-	const nowMs = Date.now();
-	const nowIso = new Date(nowMs).toISOString();
-	const entryRef = doc(db, "leaderboardMonths", monthKey, "entries", senderId);
-	const path = `leaderboardMonths/${monthKey}/entries/${senderId}`;
-	try {
-		await runTransaction(db, async (tx) => {
-			const snap = await tx.get(entryRef);
-			if (snap.exists()) {
-				const d = snap.data();
-				const isSameWeek = d.weekKey === weekKey;
-				const isSameHour = d.hourKey === hourKey;
-				tx.update(entryRef, {
-					displayName: String(params.senderName || d.displayName || "Alpha Gifter").slice(0, 128),
-					avatar: sanitizeAvatarString(params.senderAvatar || d.avatar || "").slice(0, 2048),
-					weekKey,
-					hourKey,
-					sentGiftCoins: Number(d.sentGiftCoins || 0) + giftCoins,
-					sentGiftsCount: Number(d.sentGiftsCount || 0) + 1,
-					weeklySentGiftCoins: (isSameWeek ? Number(d.weeklySentGiftCoins || 0) : 0) + giftCoins,
-					weeklySentGiftsCount: (isSameWeek ? Number(d.weeklySentGiftsCount || 0) : 0) + 1,
-					hourlySentGiftCoins: (isSameHour ? Number(d.hourlySentGiftCoins || 0) : 0) + giftCoins,
-					hourlySentGiftsCount: (isSameHour ? Number(d.hourlySentGiftsCount || 0) : 0) + 1,
-					updatedAt: nowIso,
-					updatedAtMs: nowMs
-				});
-			} else tx.set(entryRef, {
-				uid: senderId,
-				uniqueId: `AM_${senderId.slice(0, 6).toUpperCase()}`,
-				displayName: String(params.senderName || "Alpha Gifter").slice(0, 128),
-				username: "alpha_gifter",
-				avatar: sanitizeAvatarString(params.senderAvatar || "").slice(0, 2048),
-				countryFlag: "🇵🇰",
-				level: 1,
-				vipTier: 0,
-				monthKey,
-				weekKey,
-				hourKey,
-				receivedGiftCoins: 0,
-				receivedDiamonds: 0,
-				giftsCount: 0,
-				timeSpentMinutes: 0,
-				score: 0,
-				weeklyGiftCoins: 0,
-				weeklyDiamonds: 0,
-				weeklyGiftsCount: 0,
-				weeklyTimeSpentMinutes: 0,
-				weeklyScore: 0,
-				hourlyGiftCoins: 0,
-				hourlyDiamonds: 0,
-				hourlyGiftsCount: 0,
-				sentGiftCoins: giftCoins,
-				sentGiftsCount: 1,
-				weeklySentGiftCoins: giftCoins,
-				weeklySentGiftsCount: 1,
-				hourlySentGiftCoins: giftCoins,
-				hourlySentGiftsCount: 1,
-				isRealUser: true,
-				updatedAt: nowIso,
-				updatedAtMs: nowMs
-			});
-		});
-	} catch (error) {
-		handleBackgroundWriteError(error, OperationType.WRITE, path);
-	}
-}
-async function syncUserTimeSpentToLeaderboard(user, deltaMinutes) {
-	const uid = auth.currentUser?.uid;
-	if (!uid || !VALID_ID_RE.test(uid) || isFirestoreQuotaExceeded()) return;
-	const addMins = Math.max(0, Math.round(Number(deltaMinutes) || 0));
-	const monthKey = getCurrentMonthKey();
-	const weekKey = getCurrentWeekKey();
-	const nowMs = Date.now();
-	const nowIso = new Date(nowMs).toISOString();
-	const entryRef = doc(db, "leaderboardMonths", monthKey, "entries", uid);
-	const path = `leaderboardMonths/${monthKey}/entries/${uid}`;
-	try {
-		await runTransaction(db, async (tx) => {
-			const snap = await tx.get(entryRef);
-			if (snap.exists()) {
-				const d = snap.data();
-				const isSameWeek = d.weekKey === weekKey;
-				const coins = Number(d.receivedGiftCoins || 0);
-				const diamonds = Number(d.receivedDiamonds || 0);
-				const giftsCount = Number(d.giftsCount || 0);
-				const nextMins = Math.min(5e4, Number(d.timeSpentMinutes || 0) + addMins);
-				const weeklyCoins = isSameWeek ? Number(d.weeklyGiftCoins || 0) : 0;
-				const weeklyDiamonds = isSameWeek ? Number(d.weeklyDiamonds || 0) : 0;
-				const weeklyCount = isSameWeek ? Number(d.weeklyGiftsCount || 0) : 0;
-				const nextWeeklyMins = Math.min(11e3, (isSameWeek ? Number(d.weeklyTimeSpentMinutes || 0) : 0) + addMins);
-				tx.update(entryRef, {
-					uniqueId: String(user.uniqueId || d.uniqueId || "AM_000001").slice(0, 64),
-					displayName: String(user.displayName || d.displayName || "Alpha User").slice(0, 128),
-					username: String(user.username || d.username || "alpha").slice(0, 64),
-					avatar: sanitizeAvatarString(user.avatar || d.avatar || "").slice(0, 2048),
-					countryFlag: String(user.countryFlag || d.countryFlag || "🇵🇰").slice(0, 16),
-					level: Math.max(1, Number(user.level || d.level || 1)),
-					vipTier: Math.max(0, Number(user.vipTier || d.vipTier || 0)),
-					weekKey,
-					receivedGiftCoins: coins,
-					receivedDiamonds: diamonds,
-					giftsCount,
-					timeSpentMinutes: nextMins,
-					score: computeLeaderboardScore(coins, nextMins),
-					weeklyGiftCoins: weeklyCoins,
-					weeklyDiamonds,
-					weeklyGiftsCount: weeklyCount,
-					weeklyTimeSpentMinutes: nextWeeklyMins,
-					weeklyScore: computeLeaderboardScore(weeklyCoins, nextWeeklyMins),
-					equippedBadgeIds: Array.isArray(user.equippedBadgeIds) ? user.equippedBadgeIds.slice(0, 3) : Array.isArray(d.equippedBadgeIds) ? d.equippedBadgeIds.slice(0, 3) : [],
-					isRealUser: true,
-					updatedAt: nowIso,
-					updatedAtMs: nowMs
-				});
-			} else {
-				const clampedMins = Math.min(5e4, addMins);
-				const clampedWeeklyMins = Math.min(11e3, addMins);
-				tx.set(entryRef, {
-					uid,
-					uniqueId: String(user.uniqueId || "AM_000001").slice(0, 64),
-					displayName: String(user.displayName || "Alpha User").slice(0, 128),
-					username: String(user.username || "alpha").slice(0, 64),
-					avatar: sanitizeAvatarString(user.avatar || "").slice(0, 2048),
-					countryFlag: String(user.countryFlag || "🇵🇰").slice(0, 16),
-					level: Math.max(1, Number(user.level || 1)),
-					vipTier: Math.max(0, Number(user.vipTier || 0)),
-					monthKey,
-					weekKey,
-					receivedGiftCoins: 0,
-					receivedDiamonds: 0,
-					giftsCount: 0,
-					timeSpentMinutes: clampedMins,
-					score: computeLeaderboardScore(0, clampedMins),
-					weeklyGiftCoins: 0,
-					weeklyDiamonds: 0,
-					weeklyGiftsCount: 0,
-					weeklyTimeSpentMinutes: clampedWeeklyMins,
-					weeklyScore: computeLeaderboardScore(0, clampedWeeklyMins),
-					equippedBadgeIds: Array.isArray(user.equippedBadgeIds) ? user.equippedBadgeIds.slice(0, 3) : [],
-					isRealUser: true,
-					updatedAt: nowIso,
-					updatedAtMs: nowMs
-				});
-			}
-		});
-	} catch (error) {
-		handleBackgroundWriteError(error, OperationType.WRITE, path);
-	}
-}
-function buildMergedLeaderboardList(options) {
-	const { firestoreEntries, localOverrides, currentUser, activeUid, allRealUsers = [], monthKey, currentWeekKey, currentHourKey = getCurrentHourKey(), scope, role = "hosts", metric, isCurrentMonth } = options;
-	const byUid = /* @__PURE__ */ new Map();
-	if (isCurrentMonth && Array.isArray(allRealUsers)) allRealUsers.forEach((u) => {
-		if (!u?.id) return;
-		byUid.set(u.id, {
-			uid: u.id,
-			uniqueId: u.uniqueId || `AM_${u.id.slice(0, 6).toUpperCase()}`,
-			displayName: u.displayName || "Alpha User",
-			username: u.username || "user",
-			avatar: sanitizeAvatarString(u.avatar || ""),
-			countryFlag: u.countryFlag || "🇵🇰",
-			level: Number(u.level || 0),
-			vipTier: Number(u.vipTier || 0),
-			monthKey,
-			weekKey: currentWeekKey,
-			hourKey: currentHourKey,
-			receivedGiftCoins: 0,
-			receivedDiamonds: Number(u.diamonds || 0),
-			giftsCount: 0,
-			timeSpentMinutes: 0,
-			score: 0,
-			weeklyGiftCoins: 0,
-			weeklyDiamonds: 0,
-			weeklyGiftsCount: 0,
-			weeklyTimeSpentMinutes: 0,
-			weeklyScore: 0,
-			hourlyGiftCoins: 0,
-			hourlyDiamonds: 0,
-			hourlyGiftsCount: 0,
-			sentGiftCoins: Number(u.totalCoinsSpent || 0),
-			sentGiftsCount: 0,
-			weeklySentGiftCoins: 0,
-			weeklySentGiftsCount: 0,
-			hourlySentGiftCoins: 0,
-			hourlySentGiftsCount: 0,
-			equippedBadgeIds: Array.isArray(u.equippedBadgeIds) ? u.equippedBadgeIds.slice(0, 3) : [],
-			isRealUser: true,
-			updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-			updatedAtMs: 0
-		});
-	});
-	Object.values(localOverrides || {}).forEach((loc) => {
-		if (!loc?.uid || loc.uid.startsWith("lb_member_")) return;
-		const prev = byUid.get(loc.uid);
-		if (!prev) byUid.set(loc.uid, loc);
-		else byUid.set(loc.uid, {
-			...prev,
-			...loc,
-			receivedGiftCoins: Math.max(prev.receivedGiftCoins || 0, loc.receivedGiftCoins || 0),
-			sentGiftCoins: Math.max(prev.sentGiftCoins || 0, loc.sentGiftCoins || 0),
-			timeSpentMinutes: Math.max(prev.timeSpentMinutes || 0, loc.timeSpentMinutes || 0)
-		});
-	});
-	firestoreEntries.forEach((fsItem) => {
-		if (!fsItem?.uid) return;
-		const prev = byUid.get(fsItem.uid);
-		if (!prev) byUid.set(fsItem.uid, {
-			...fsItem,
-			isRealUser: true
-		});
-		else {
-			const useLocalHigher = (prev.updatedAtMs || 0) > (fsItem.updatedAtMs || 0);
-			const giftCoins = useLocalHigher ? Math.max(fsItem.receivedGiftCoins || 0, prev.receivedGiftCoins || 0) : fsItem.receivedGiftCoins || 0;
-			const mins = useLocalHigher ? Math.max(fsItem.timeSpentMinutes || 0, prev.timeSpentMinutes || 0) : fsItem.timeSpentMinutes || 0;
-			const weeklyGiftCoins = fsItem.weekKey === currentWeekKey ? useLocalHigher ? Math.max(fsItem.weeklyGiftCoins || 0, prev.weeklyGiftCoins || 0) : fsItem.weeklyGiftCoins || 0 : 0;
-			const weeklyMins = fsItem.weekKey === currentWeekKey ? useLocalHigher ? Math.max(fsItem.weeklyTimeSpentMinutes || 0, prev.weeklyTimeSpentMinutes || 0) : fsItem.weeklyTimeSpentMinutes || 0 : 0;
-			const hourlyGiftCoins = fsItem.hourKey === currentHourKey ? useLocalHigher ? Math.max(fsItem.hourlyGiftCoins || 0, prev.hourlyGiftCoins || 0) : fsItem.hourlyGiftCoins || 0 : prev.hourKey === currentHourKey ? prev.hourlyGiftCoins || 0 : 0;
-			const sentGiftCoins = Math.max(fsItem.sentGiftCoins || 0, prev.sentGiftCoins || 0);
-			const weeklySentGiftCoins = fsItem.weekKey === currentWeekKey ? useLocalHigher ? Math.max(fsItem.weeklySentGiftCoins || 0, prev.weeklySentGiftCoins || 0) : fsItem.weeklySentGiftCoins || 0 : prev.weekKey === currentWeekKey ? prev.weeklySentGiftCoins || 0 : 0;
-			const hourlySentGiftCoins = fsItem.hourKey === currentHourKey ? useLocalHigher ? Math.max(fsItem.hourlySentGiftCoins || 0, prev.hourlySentGiftCoins || 0) : fsItem.hourlySentGiftCoins || 0 : prev.hourKey === currentHourKey ? prev.hourlySentGiftCoins || 0 : 0;
-			byUid.set(fsItem.uid, {
-				...prev,
-				...fsItem,
-				receivedGiftCoins: giftCoins,
-				timeSpentMinutes: mins,
-				score: computeLeaderboardScore(giftCoins, mins),
-				weeklyGiftCoins,
-				weeklyTimeSpentMinutes: weeklyMins,
-				weeklyScore: computeLeaderboardScore(weeklyGiftCoins, weeklyMins),
-				hourlyGiftCoins,
-				sentGiftCoins,
-				weeklySentGiftCoins,
-				hourlySentGiftCoins,
-				isRealUser: true
-			});
-		}
-	});
-	const resolvedMyUid = String(activeUid || currentUser.id || "").trim();
-	if (isCurrentMonth && resolvedMyUid) {
-		const existingMe = byUid.get(resolvedMyUid);
-		if (!existingMe) byUid.set(resolvedMyUid, {
-			uid: resolvedMyUid,
-			uniqueId: currentUser.uniqueId || "AM_000001",
-			displayName: currentUser.displayName || "You",
-			username: currentUser.username || "you",
-			avatar: sanitizeAvatarString(currentUser.avatar || ""),
-			countryFlag: currentUser.countryFlag || "🇵🇰",
-			level: Number(currentUser.level || 0),
-			vipTier: Number(currentUser.vipTier || 0),
-			monthKey,
-			weekKey: currentWeekKey,
-			hourKey: currentHourKey,
-			receivedGiftCoins: 0,
-			receivedDiamonds: Number(currentUser.diamonds || 0),
-			giftsCount: 0,
-			timeSpentMinutes: 0,
-			score: 0,
-			weeklyGiftCoins: 0,
-			weeklyDiamonds: 0,
-			weeklyGiftsCount: 0,
-			weeklyTimeSpentMinutes: 0,
-			weeklyScore: 0,
-			hourlyGiftCoins: 0,
-			hourlyDiamonds: 0,
-			hourlyGiftsCount: 0,
-			sentGiftCoins: Number(currentUser.totalCoinsSpent || 0),
-			sentGiftsCount: 0,
-			weeklySentGiftCoins: 0,
-			weeklySentGiftsCount: 0,
-			hourlySentGiftCoins: 0,
-			hourlySentGiftsCount: 0,
-			equippedBadgeIds: Array.isArray(currentUser.equippedBadgeIds) ? currentUser.equippedBadgeIds.slice(0, 3) : [],
-			isRealUser: true,
-			updatedAt: (/* @__PURE__ */ new Date()).toISOString(),
-			updatedAtMs: Date.now()
-		});
-		else byUid.set(resolvedMyUid, {
-			...existingMe,
-			displayName: currentUser.displayName || existingMe.displayName,
-			avatar: sanitizeAvatarString(currentUser.avatar || existingMe.avatar || ""),
-			level: Math.max(Number(currentUser.level || 0), Number(existingMe.level || 0)),
-			vipTier: Math.max(Number(currentUser.vipTier || 0), Number(existingMe.vipTier || 0)),
-			sentGiftCoins: Math.max(Number(existingMe.sentGiftCoins || 0), Number(currentUser.totalCoinsSpent || 0))
-		});
-	}
-	const rawList = Array.from(byUid.values()).map((entry) => {
-		const weeklyActive = !isCurrentMonth || entry.weekKey === currentWeekKey;
-		const hourlyActive = !isCurrentMonth || entry.hourKey === currentHourKey;
-		let displayGiftsCoins = 0;
-		let displayDiamonds = 0;
-		let displayTimeMinutes = 0;
-		if (role === "gifters") {
-			if (scope === "hourly") displayGiftsCoins = hourlyActive ? Number(entry.hourlySentGiftCoins || 0) : 0;
-			else if (scope === "weekly") displayGiftsCoins = weeklyActive ? Number(entry.weeklySentGiftCoins || 0) : 0;
-			else displayGiftsCoins = Number(entry.sentGiftCoins || 0);
-			displayDiamonds = 0;
-			displayTimeMinutes = scope === "weekly" ? weeklyActive ? entry.weeklyTimeSpentMinutes : 0 : scope === "hourly" ? 0 : entry.timeSpentMinutes;
-		} else if (scope === "hourly") {
-			displayGiftsCoins = hourlyActive ? Number(entry.hourlyGiftCoins || 0) : 0;
-			displayDiamonds = hourlyActive ? Number(entry.hourlyDiamonds || 0) : 0;
-			displayTimeMinutes = 0;
-		} else if (scope === "weekly") {
-			displayGiftsCoins = weeklyActive ? entry.weeklyGiftCoins : 0;
-			displayDiamonds = weeklyActive ? entry.weeklyDiamonds : 0;
-			displayTimeMinutes = weeklyActive ? entry.weeklyTimeSpentMinutes : 0;
-		} else {
-			displayGiftsCoins = entry.receivedGiftCoins;
-			displayDiamonds = entry.receivedDiamonds;
-			displayTimeMinutes = entry.timeSpentMinutes;
-		}
-		const displayScore = role === "gifters" || scope === "hourly" ? displayGiftsCoins : computeLeaderboardScore(displayGiftsCoins, displayTimeMinutes);
-		return {
-			...entry,
-			rank: 0,
-			displayGiftsCoins,
-			displayDiamonds,
-			displayTimeMinutes,
-			displayScore
-		};
-	});
-	rawList.sort((a, b) => {
-		if (role === "gifters" || scope === "hourly" || metric === "gifts") {
-			if (b.displayGiftsCoins !== a.displayGiftsCoins) return b.displayGiftsCoins - a.displayGiftsCoins;
-		} else if (metric === "time") {
-			if (b.displayTimeMinutes !== a.displayTimeMinutes) return b.displayTimeMinutes - a.displayTimeMinutes;
-		}
-		if (b.displayScore !== a.displayScore) return b.displayScore - a.displayScore;
-		if (b.displayGiftsCoins !== a.displayGiftsCoins) return b.displayGiftsCoins - a.displayGiftsCoins;
-		if (b.level !== a.level) return b.level - a.level;
-		return a.displayName.localeCompare(b.displayName);
-	});
-	let myRank = null;
-	let myEntry = null;
-	const ranked = rawList.map((entry, idx) => {
-		const withRank = {
-			...entry,
-			rank: idx + 1
-		};
-		if (resolvedMyUid && (entry.uid === resolvedMyUid || entry.uid === currentUser.id)) {
-			myRank = idx + 1;
-			myEntry = withRank;
-		}
-		return withRank;
-	});
-	return {
-		ranked,
-		totalUsers: ranked.length,
-		myRank,
-		myEntry
-	};
-}
-export { isFirebaseUserVerified as $, transferAgencyCoinsAtomicInFirestore as $t, checkUsernameAvailabilityFirestore as A, sanitizeAvatarString as An, subscribeToAgencyHostMembers as At, fetchLiveStreamFromServer as B, subscribeToLiveStreams as Bt, LIVE_STREAM_STALE_MS as C, parseAdminModerationState as Cn, signInWithGoogle as Ct, adminProcessAccountDeletionRequest as D, resolveUserGreenTickVerified as Dn, submitHostAgencyRequestToFirestore as Dt, adminAllocateAgencyCoinsInFirestore as E, resolveUserBlueTickVerified as En, submitCoinPurchaseOrderFirestore as Et, deleteLiveStreamFromFirestore as F, subscribeToApprovedAgencies as Ft, getCanonicalPartyRoomId as G, subscribeToPublicUserProfile as Gt, findRealUserInFirestore as H, subscribeToMyCoinPurchaseOrders as Ht, deletePartyRoomFromFirestore as I, subscribeToFirestoreQuotaExceeded as It, handleFirestoreError as J, subscribeToUserWalletTransactions as Jt, getUserProfileFromFirestore as K, subscribeToUserNotifications as Kt, exchangeDiamondsToCoinsFirestore as L, subscribeToGiftTransactions as Lt, clearFirestoreQuotaExceeded as M, subscribeToAgencyTransactions as Mt, consumeGoogleRedirectResult as N, subscribeToAllAgencyApplications as Nt, adminReviewAgencyApplicationInFirestore as O, subscribeToUserAdminActionCollections as On, submitPermanentDeletionRequestFirestore as Ot, db as P, subscribeToAllHostAgencyRequests as Pt, isDiscoveryCardExpired as Q, togglePartySeatLockInFirestore as Qt, executeSixtyFortyGiftTransaction as R, subscribeToLiveStreamMessages as Rt, HOST_LEFT_AUTO_CLOSE_MS as S, mergeAndDeduplicateNotifications as Sn, signInWithFirebaseCustomToken as St, PARTY_ROOM_STALE_MS as T, recordAdminModerationAction as Tn, submitAgencyApplicationToFirestore as Tt, functions as U, subscribeToMyHostAgencyRequests as Ut, fetchPartyRoomFromServer as V, subscribeToMyAgencyApplications as Vt, getCanonicalLiveStreamId as W, subscribeToPartyRooms as Wt, hasFirebasePasswordProvider as X, syncPartyRoomToFirestore as Xt, handleSnapshotListenerError as Y, syncLiveStreamToFirestore as Yt, hydrateFirebaseUserOnDefaultAuth as Z, syncUserProfileToFirestore as Zt, pruneExpiredLocalLeaderboardMonths as _, resolveCanonicalAgencyBalance as _n, sendFirestoreNotification as _t, formatDurationMinutes as a, updateUserNotificationPreferencesFirestore as an, linkOrSetUserPassword as at, FIRESTORE_DATABASE_ID as b, formatRemainingTime as bn, serializeFirebaseUserBlob as bt, formatWeekLabel as c, calculateGiftProgression as cn, markFirestoreNotificationRead as ct, getCountdownUntilWeekReset as d, getLevelConfig as dn, recoverAccountLifecycleFirestore as dt, updateApprovedAgencySettingsInFirestore as en, isFirestoreQuotaExceeded as et, getCurrentHourKey as f, getLevelProgressStats as fn, recoverFirestoreNetwork as ft, loadLocalLeaderboardOverrides as g, buildIdempotentTxId as gn, reviewHostAgencyRequestInFirestore as gt, getPreviousMonthKey as h, getTierGroupForLevel as hn, resendVerificationEmail as ht, fetchMonthlyLeaderboardOnce as i, updatePartyRoomSeat as in, leaveLiveStreamViewer as it, clearDefaultAuthCurrentUser as j, subscribeToAgencyOwnerHostRequests as jt, auth as k, compressImage as kn, subscribeToAccountDeletionRequests as kt, getCountdownUntilHourReset as l, formatCoinsCompact as ln, notifyFirestoreQuotaExceeded as lt, getCurrentWeekKey as m, getNextVipUnlockInfo as mn, reloadCurrentFirebaseUser as mt, applyLocalLeaderboardTime as n, updatePartyRoomFields as nn, isLegacyErrorCardId as nt, formatHourLabel as o, ALL_LEVELS_1_TO_100 as on, logoutUser as ot, getCurrentMonthKey as p, getNextLevelConfig as pn, registerWithEmail as pt, handleBackgroundWriteError as q, subscribeToUserProfile as qt, buildMergedLeaderboardList as r, updatePartyRoomHeartbeat as rn, joinLiveStreamViewer as rt, formatMonthLabel as s, LEVEL_TIER_GROUPS as sn, markAllFirestoreNotificationsRead as st, applyLocalLeaderboardGift as t, updateLiveStreamFields as tn, isFirestoreQuotaExceededError as tt, getCountdownUntilMonthReset as u, getEffectiveCoinsSpent as un, purgeStaleHostCardsInFirestore as ut, subscribeToMonthlyLeaderboard as v, buildProfileTransitionNotifications as vn, sendLiveStreamMessage as vt, OperationType as w, parseFirestoreTimestampMs as wn, submitAccountDeactivationFirestore as wt, FIRESTORE_PROJECT_ID as x, markAdminActionItemRead as xn, signInWithEmail as xt, syncUserTimeSpentToLeaderboard as y, formatAdminDateTime as yn, sendPasswordReset as yt, fetchBroadcastRecipientIds as z, subscribeToLiveStreamViewers as zt };
+export { sendFirestoreNotification as $, resolveCanonicalAgencyBalance as $t, handleSnapshotListenerError as A, subscribeToUserWalletTransactions as At, leaveLiveStreamViewer as B, updatePartyRoomSeat as Bt, findRealUserInFirestore as C, subscribeToMyAgencyApplications as Ct, getUserProfileFromFirestore as D, subscribeToPublicUserProfile as Dt, getCanonicalPartyRoomId as E, subscribeToPartyRooms as Et, isFirestoreQuotaExceeded as F, transferAgencyCoinsAtomicInFirestore as Ft, notifyFirestoreQuotaExceeded as G, formatCoinsCompact as Gt, logoutUser as H, ALL_LEVELS_1_TO_100 as Ht, isFirestoreQuotaExceededError as I, updateApprovedAgencySettingsInFirestore as It, recoverFirestoreNetwork as J, getLevelProgressStats as Jt, purgeStaleHostCardsInFirestore as K, getEffectiveCoinsSpent as Kt, isGoogleSignInCancelledError as L, updateLiveStreamFields as Lt, hydrateFirebaseUserOnDefaultAuth as M, syncPartyRoomToFirestore as Mt, isDiscoveryCardExpired as N, syncUserProfileToFirestore as Nt, handleBackgroundWriteError as O, subscribeToUserNotifications as Ot, isFirebaseUserVerified as P, togglePartySeatLockInFirestore as Pt, reviewHostAgencyRequestInFirestore as Q, buildIdempotentTxId as Qt, isLegacyErrorCardId as R, updatePartyRoomFields as Rt, fetchPartyRoomFromServer as S, subscribeToLiveStreams as St, getCanonicalLiveStreamId as T, subscribeToMyHostAgencyRequests as Tt, markAllFirestoreNotificationsRead as U, LEVEL_TIER_GROUPS as Ut, linkOrSetUserPassword as V, updateUserNotificationPreferencesFirestore as Vt, markFirestoreNotificationRead as W, calculateGiftProgression as Wt, reloadCurrentFirebaseUser as X, getNextVipUnlockInfo as Xt, registerWithEmail as Y, getNextLevelConfig as Yt, resendVerificationEmail as Z, getTierGroupForLevel as Zt, deletePartyRoomFromFirestore as _, subscribeToApprovedAgencies as _t, OperationType as a, parseAdminModerationState as an, signInWithGoogle as at, fetchBroadcastRecipientIds as b, subscribeToLiveStreamMessages as bt, adminProcessAccountDeletionRequest as c, resolveUserBlueTickVerified as cn, submitCoinPurchaseOrderFirestore as ct, checkUsernameAvailabilityFirestore as d, compressImage as dn, subscribeToAccountDeletionRequests as dt, buildProfileTransitionNotifications as en, sendLiveStreamMessage as et, clearDefaultAuthCurrentUser as f, sanitizeAvatarString as fn, subscribeToAgencyHostMembers as ft, deleteLiveStreamFromFirestore as g, subscribeToAllHostAgencyRequests as gt, db as h, subscribeToAllAgencyApplications as ht, LIVE_STREAM_STALE_MS as i, mergeAndDeduplicateNotifications as in, signInWithFirebaseCustomToken as it, hasFirebasePasswordProvider as j, syncLiveStreamToFirestore as jt, handleFirestoreError as k, subscribeToUserProfile as kt, adminReviewAgencyApplicationInFirestore as l, resolveUserGreenTickVerified as ln, submitHostAgencyRequestToFirestore as lt, consumeGoogleRedirectResult as m, subscribeToAgencyTransactions as mt, FIRESTORE_PROJECT_ID as n, formatRemainingTime as nn, serializeFirebaseUserBlob as nt, PARTY_ROOM_STALE_MS as o, parseFirestoreTimestampMs as on, submitAccountDeactivationFirestore as ot, clearFirestoreQuotaExceeded as p, subscribeToAgencyOwnerHostRequests as pt, recoverAccountLifecycleFirestore as q, getLevelConfig as qt, HOST_LEFT_AUTO_CLOSE_MS as r, markAdminActionItemRead as rn, signInWithEmail as rt, adminAllocateAgencyCoinsInFirestore as s, recordAdminModerationAction as sn, submitAgencyApplicationToFirestore as st, FIRESTORE_DATABASE_ID as t, formatAdminDateTime as tn, sendPasswordReset as tt, auth as u, subscribeToUserAdminActionCollections as un, submitPermanentDeletionRequestFirestore as ut, exchangeDiamondsToCoinsFirestore as v, subscribeToFirestoreQuotaExceeded as vt, functions as w, subscribeToMyCoinPurchaseOrders as wt, fetchLiveStreamFromServer as x, subscribeToLiveStreamViewers as xt, executeSixtyFortyGiftTransaction as y, subscribeToGiftTransactions as yt, joinLiveStreamViewer as z, updatePartyRoomHeartbeat as zt };
