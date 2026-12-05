@@ -1,7 +1,7 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { Ct as MessageCircle, J as Search, _ as UserCheck, an as Eye, f as Users, g as UserPlus, hn as Crown, n as X, or as require_react, tr as ArrowLeft } from "./vendor-icons-r8jka7Vp.js";
-import { M as searchAllRealUsers, at as DEFAULT_AVATAR_URL, ct as safeImageSrc, n as useApp } from "./AppContext-DdM_mEBp.js";
-import { L as PullToRefresh, R as RefreshScopeButton, l as UserBadgeStrip, n as VerificationTicks } from "./index-B_8EmcrU.js";
+import { M as searchAllRealUsers, at as DEFAULT_AVATAR_URL, ct as safeImageSrc, n as useApp } from "./AppContext-BwprPxnh.js";
+import { L as PullToRefresh, R as RefreshScopeButton, l as UserBadgeStrip, n as VerificationTicks } from "./index-D-6A3Yep.js";
 import { r as require_jsx_runtime } from "./vendor-motion-Doj-B-Cr.js";
 // src/screens/SearchScreen.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);

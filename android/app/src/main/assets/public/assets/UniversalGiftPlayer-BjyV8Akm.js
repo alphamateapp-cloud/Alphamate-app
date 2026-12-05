@@ -2,9 +2,9 @@ import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { c as VolumeX, j as Sparkles, l as Volume2, or as require_react } from "./vendor-icons-r8jka7Vp.js";
 import { o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 import { t as require_svga_min } from "./vendor-svga-BQr-DHsV.js";
-import { p as resolvePlayableGiftUrl } from "./giftAnimationEngine-CDc6bhG2.js";
-import { m as getCachedGiftMediaUrlSync, u as cacheMediaUrlAfterPlayback, x as resolveCachedGiftMediaUrl } from "./index-B_8EmcrU.js";
-import { ct as safeImageSrc, it as audioManager } from "./AppContext-DdM_mEBp.js";
+import { p as resolvePlayableGiftUrl } from "./giftAnimationEngine-BTJM_NvG.js";
+import { m as getCachedGiftMediaUrlSync, u as cacheMediaUrlAfterPlayback, x as resolveCachedGiftMediaUrl } from "./index-D-6A3Yep.js";
+import { ct as safeImageSrc, it as audioManager } from "./AppContext-BwprPxnh.js";
 import { r as require_jsx_runtime } from "./vendor-motion-Doj-B-Cr.js";
 // src/components/live/UniversalGiftPlayer.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);

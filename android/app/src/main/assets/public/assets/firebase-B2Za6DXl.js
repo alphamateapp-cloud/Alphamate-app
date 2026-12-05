@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-Bxvf-9kv.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-C0sFCUbC.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-CmUrU6xB.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-C0sFCUbC.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
 import { $ as doc, B as orderBy, C as signInWithEmailAndPassword, D as updateCurrentUser, E as signOut, F as getDocFromServer, G as runTransaction, H as persistentMultipleTabManager, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, N as getDoc, O as updatePassword, P as getDocFromCache, Q as collection, R as memoryLocalCache, S as signInWithCustomToken, T as signInWithRedirect, U as persistentSingleTabManager, V as persistentLocalCache, W as query, Y as writeBatch, a as getFunctions, at as deleteApp, b as sendPasswordResetEmail, c as GoogleAuthProvider, ct as initializeApp, d as getAuth, et as enableNetwork, f as getRedirectResult, h as linkWithCredential, it as serverTimestamp, j as addDoc, k as FirebaseAuthentication, l as browserLocalPersistence, m as initializeAuth, nt as increment, ot as getApp, p as indexedDBLocalPersistence, q as updateDoc, rt as initializeFirestore, s as EmailAuthProvider, st as getApps, tt as getFirestore, u as createUserWithEmailAndPassword, v as reload, w as signInWithPopup, x as signInWithCredential, y as sendEmailVerification, z as onSnapshot } from "./vendor-firebase-C0sFCUbC.js";
 import { a as __vitePreload, l as registerPlugin, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 var firebase_applet_config_default = {
@@ -2274,11 +2274,10 @@ function isEmbeddedIframeContext() {
 }
 function createFirestoreInstance() {
 	const isIframe = isEmbeddedIframeContext();
-	const baseSettings = isIframe ? {
+	const baseSettings = {
 		experimentalForceLongPolling: true,
-		ignoreUndefinedProperties: true
-	} : {
-		experimentalAutoDetectLongPolling: true,
+		experimentalLongPollingOptions: { timeoutSeconds: 30 },
+		useFetchStreams: false,
 		ignoreUndefinedProperties: true
 	};
 	if (!isIframe && typeof window !== "undefined" && typeof window.indexedDB !== "undefined") try {
@@ -2440,6 +2439,24 @@ function handleBackgroundWriteError(error, operationType, path) {
 	}
 	handleFirestoreError(error, operationType, path);
 }
+async function verifyFirestoreRestReachability() {
+	if (typeof fetch !== "function" || !FIRESTORE_PROJECT_ID || !FIRESTORE_DATABASE_ID) return false;
+	const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+	const timer = setTimeout(() => controller?.abort(), 5e3);
+	try {
+		const endpoint = `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIRESTORE_PROJECT_ID)}/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/test/connection` + (firebase_applet_config_default.apiKey ? `?key=${encodeURIComponent(firebase_applet_config_default.apiKey)}` : "");
+		const res = await fetch(endpoint, {
+			method: "GET",
+			cache: "no-store",
+			signal: controller?.signal
+		});
+		return res.status === 200 || res.status === 404 || res.status === 403;
+	} catch {
+		return false;
+	} finally {
+		clearTimeout(timer);
+	}
+}
 async function testConnection() {
 	if (typeof navigator !== "undefined" && navigator.onLine === false) return false;
 	for (let attempt = 1; attempt <= 2; attempt += 1) try {
@@ -2455,21 +2472,42 @@ async function testConnection() {
 		}
 		const message = error instanceof Error ? error.message : String(error || "");
 		if ((message.includes("the client is offline") || message.includes("timed out") || message.includes("unavailable")) && attempt === 1) {
-			await new Promise((resolve) => setTimeout(resolve, 1500));
+			await enableNetwork(db).catch(() => {});
+			await new Promise((resolve) => setTimeout(resolve, 2500));
 			continue;
 		}
-		if (message.includes("the client is offline")) console.error("Please check your Firebase configuration: client is offline.");
-		else console.log("Firestore initialized:", message);
+		if (message.includes("the client is offline")) {
+			if (await verifyFirestoreRestReachability()) {
+				console.warn("Firestore WatchStream experienced a transient delay; configuration is valid and network sync will resume automatically.");
+				enableNetwork(db).catch(() => {});
+			} else if (typeof navigator === "undefined" || navigator.onLine !== false) console.error("Please check your Firebase configuration: client is offline.");
+		} else console.log("Firestore initialized:", message);
 		return false;
 	}
 	return false;
 }
 if (typeof window !== "undefined") {
+	let bootConnectionVerified = false;
+	const runBootConnectionTest = () => {
+		if (bootConnectionVerified) return;
+		if (typeof navigator !== "undefined" && navigator.onLine === false) return;
+		if (typeof document !== "undefined" && document.visibilityState === "hidden") return;
+		testConnection().then((ok) => {
+			if (ok) bootConnectionVerified = true;
+		}).catch(() => {});
+	};
 	(typeof auth?.authStateReady === "function" ? Promise.race([auth.authStateReady().catch(() => {}), new Promise((resolve) => setTimeout(resolve, 2500))]) : new Promise((resolve) => setTimeout(resolve, 400))).then(() => {
-		testConnection().catch(() => {});
+		runBootConnectionTest();
 	});
 	window.addEventListener("online", () => {
 		enableNetwork(db).catch(() => {});
+		if (!bootConnectionVerified) runBootConnectionTest();
+	});
+	if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => {
+		if (document.visibilityState === "visible" && navigator.onLine !== false) {
+			enableNetwork(db).catch(() => {});
+			if (!bootConnectionVerified) runBootConnectionTest();
+		}
 	});
 } else testConnection().catch(() => {});
 function isFirebaseUserVerified(fbUser) {
@@ -4349,14 +4387,14 @@ async function executeSixtyFortyGiftTransaction(input) {
 				streamId: input.streamId,
 				reelId: input.reelId
 			}).catch((err) => console.warn("Gift notification dispatch warning:", err));
-			__vitePreload(() => import("./leaderboardService-Bxvf-9kv.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
+			__vitePreload(() => import("./leaderboardService-CmUrU6xB.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
 				recipientId,
 				recipientName: input.recipientName,
 				giftCoins: totalCoins,
 				hostDiamonds
 			})), __vite__mapDeps([0,1,2,3])).catch((err) => console.warn("Leaderboard gift update warning:", err));
 		}
-		__vitePreload(() => import("./leaderboardService-Bxvf-9kv.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
+		__vitePreload(() => import("./leaderboardService-CmUrU6xB.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
 			senderId: authUid,
 			senderName: input.senderName,
 			senderAvatar: input.senderAvatar,

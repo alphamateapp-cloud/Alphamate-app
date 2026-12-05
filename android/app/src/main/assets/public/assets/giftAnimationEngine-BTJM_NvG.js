@@ -1,7 +1,7 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { or as require_react } from "./vendor-icons-r8jka7Vp.js";
 import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, Q as collection, Y as writeBatch, z as onSnapshot } from "./vendor-firebase-C0sFCUbC.js";
-import { a as OperationType, h as db, k as handleFirestoreError, u as auth } from "./firebase-D7J115FA.js";
+import { a as OperationType, h as db, k as handleFirestoreError, u as auth } from "./firebase-B2Za6DXl.js";
 // src/services/smartNetworkService.ts
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var POLICIES = {

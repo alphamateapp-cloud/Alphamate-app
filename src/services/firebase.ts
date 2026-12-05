@@ -103,21 +103,18 @@ function isEmbeddedIframeContext(): boolean {
 }
 
 function createFirestoreInstance() {
-  // Inside embedded/sandboxed iframes (such as preview windows), HTTP/2 Fetch streaming
-  // frequently stalls for 15-30s before auto-detect falls back, and persistentMultipleTabManager()
-  // IndexedDB leases can stall across reloads. Use experimentalForceLongPolling + memoryLocalCache
-  // in iframes so every write & listener connects immediately, while keeping auto-detect +
-  // persistentLocalCache for standalone web/PWA and native Capacitor apps.
+  // Always use XHR long-polling (experimentalForceLongPolling + useFetchStreams: false)
+  // so mobile carriers, VPNs, proxies, Capacitor WebViews, and preview iframes never
+  // stall for 10+ seconds waiting for HTTP/2 streaming auto-detection to fall back.
   const isIframe = isEmbeddedIframeContext();
-  const baseSettings = isIframe
-    ? {
-        experimentalForceLongPolling: true,
-        ignoreUndefinedProperties: true,
-      }
-    : {
-        experimentalAutoDetectLongPolling: true,
-        ignoreUndefinedProperties: true,
-      };
+  const baseSettings = {
+    experimentalForceLongPolling: true,
+    experimentalLongPollingOptions: {
+      timeoutSeconds: 30,
+    },
+    useFetchStreams: false,
+    ignoreUndefinedProperties: true,
+  };
 
   const canUseIndexedDb =
     !isIframe &&
@@ -392,6 +389,31 @@ export function handleBackgroundWriteError(
 // =========================================================================
 // CONNECTION TEST ON APP BOOT
 // =========================================================================
+async function verifyFirestoreRestReachability(): Promise<boolean> {
+  if (typeof fetch !== 'function' || !FIRESTORE_PROJECT_ID || !FIRESTORE_DATABASE_ID) {
+    return false;
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = setTimeout(() => controller?.abort(), 5000);
+  try {
+    const endpoint =
+      `https://firestore.googleapis.com/v1/projects/${encodeURIComponent(FIRESTORE_PROJECT_ID)}` +
+      `/databases/${encodeURIComponent(FIRESTORE_DATABASE_ID)}/documents/test/connection` +
+      (firebaseConfig.apiKey ? `?key=${encodeURIComponent(firebaseConfig.apiKey)}` : '');
+    const res = await fetch(endpoint, {
+      method: 'GET',
+      cache: 'no-store',
+      signal: controller?.signal,
+    });
+    // 200 (doc exists), 404 (doc missing), or 403 (rules evaluated) all confirm the DB endpoint & config are valid
+    return res.status === 200 || res.status === 404 || res.status === 403;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function testConnection(): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.onLine === false) {
     return false;
@@ -420,12 +442,21 @@ export async function testConnection(): Promise<boolean> {
         message.includes('unavailable');
 
       if (isOfflineOrTimeout && attempt === 1) {
-        await new Promise((resolve) => setTimeout(resolve, 1500));
+        await enableNetwork(db).catch(() => {});
+        await new Promise((resolve) => setTimeout(resolve, 2500));
         continue;
       }
 
       if (message.includes('the client is offline')) {
-        console.error('Please check your Firebase configuration: client is offline.');
+        const restReachable = await verifyFirestoreRestReachability();
+        if (restReachable) {
+          console.warn(
+            'Firestore WatchStream experienced a transient delay; configuration is valid and network sync will resume automatically.'
+          );
+          enableNetwork(db).catch(() => {});
+        } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          console.error('Please check your Firebase configuration: client is offline.');
+        }
       } else {
         console.log('Firestore initialized:', message);
       }
@@ -438,6 +469,18 @@ export async function testConnection(): Promise<boolean> {
 // Trigger initial verification after Firebase Auth resolves its initial state so we never
 // race an unauthenticated WatchStream/getDocFromServer against an incoming ID token.
 if (typeof window !== 'undefined') {
+  let bootConnectionVerified = false;
+  const runBootConnectionTest = () => {
+    if (bootConnectionVerified) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    testConnection()
+      .then((ok) => {
+        if (ok) bootConnectionVerified = true;
+      })
+      .catch(() => {});
+  };
+
   const waitForAuthReady =
     typeof (auth as any)?.authStateReady === 'function'
       ? Promise.race([
@@ -447,13 +490,26 @@ if (typeof window !== 'undefined') {
       : new Promise<void>((resolve) => setTimeout(resolve, 400));
 
   waitForAuthReady.then(() => {
-    testConnection().catch(() => {});
+    runBootConnectionTest();
   });
 
-  // Immediately re-enable Firestore transport when mobile internet recovers after a drop
+  // Immediately re-enable Firestore transport when mobile internet recovers or tab wakes up
   window.addEventListener('online', () => {
     enableNetwork(db).catch(() => {});
+    if (!bootConnectionVerified) {
+      runBootConnectionTest();
+    }
   });
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && navigator.onLine !== false) {
+        enableNetwork(db).catch(() => {});
+        if (!bootConnectionVerified) {
+          runBootConnectionTest();
+        }
+      }
+    });
+  }
 } else {
   testConnection().catch(() => {});
 }
