@@ -26,6 +26,24 @@
         } catch (e) {}
       })();
     </script>
+    <script>
+      (function () {
+        try {
+          window.__alphaMateDeferredInstallPrompt = null;
+          window.__alphaMateAppInstalled = false;
+          window.addEventListener('beforeinstallprompt', function (e) {
+            e.preventDefault();
+            window.__alphaMateDeferredInstallPrompt = e;
+            window.dispatchEvent(new CustomEvent('alphamate:pwa-prompt-ready'));
+          });
+          window.addEventListener('appinstalled', function () {
+            window.__alphaMateDeferredInstallPrompt = null;
+            window.__alphaMateAppInstalled = true;
+            window.dispatchEvent(new CustomEvent('alphamate:pwa-installed'));
+          });
+        } catch (e) {}
+      })();
+    </script>
     <meta name="mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-capable" content="yes" />
     <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
