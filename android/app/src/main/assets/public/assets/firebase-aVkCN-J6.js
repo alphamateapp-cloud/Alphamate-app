@@ -1,5 +1,5 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-CmUrU6xB.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-C0sFCUbC.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
-import { $ as doc, B as orderBy, C as signInWithEmailAndPassword, D as updateCurrentUser, E as signOut, F as getDocFromServer, G as runTransaction, H as persistentMultipleTabManager, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, N as getDoc, O as updatePassword, P as getDocFromCache, Q as collection, R as memoryLocalCache, S as signInWithCustomToken, T as signInWithRedirect, U as persistentSingleTabManager, V as persistentLocalCache, W as query, Y as writeBatch, a as getFunctions, at as deleteApp, b as sendPasswordResetEmail, c as GoogleAuthProvider, ct as initializeApp, d as getAuth, et as enableNetwork, f as getRedirectResult, h as linkWithCredential, it as serverTimestamp, j as addDoc, k as FirebaseAuthentication, l as browserLocalPersistence, m as initializeAuth, nt as increment, ot as getApp, p as indexedDBLocalPersistence, q as updateDoc, rt as initializeFirestore, s as EmailAuthProvider, st as getApps, tt as getFirestore, u as createUserWithEmailAndPassword, v as reload, w as signInWithPopup, x as signInWithCredential, y as sendEmailVerification, z as onSnapshot } from "./vendor-firebase-C0sFCUbC.js";
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-DlbNFncE.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-Bg6JgUV9.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
+import { $ as doc, B as orderBy, C as signInWithEmailAndPassword, D as updateCurrentUser, E as signOut, F as getDocFromServer, G as runTransaction, H as persistentMultipleTabManager, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, N as getDoc, O as updatePassword, P as getDocFromCache, Q as collection, R as memoryLocalCache, S as signInWithCustomToken, T as signInWithRedirect, U as persistentSingleTabManager, V as persistentLocalCache, W as query, Y as writeBatch, a as getFunctions, at as getApp, b as sendPasswordResetEmail, c as GoogleAuthProvider, d as getAuth, et as getFirestore, f as getRedirectResult, h as linkWithCredential, it as deleteApp, j as addDoc, k as FirebaseAuthentication, l as browserLocalPersistence, m as initializeAuth, nt as initializeFirestore, ot as getApps, p as indexedDBLocalPersistence, q as updateDoc, rt as serverTimestamp, s as EmailAuthProvider, st as initializeApp, tt as increment, u as createUserWithEmailAndPassword, v as reload, w as signInWithPopup, x as signInWithCredential, y as sendEmailVerification, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { a as __vitePreload, l as registerPlugin, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 var firebase_applet_config_default = {
 	projectId: "gen-lang-client-0468444352",
@@ -2345,7 +2345,7 @@ function isTransientFirestoreNetworkError(error) {
 	if (!error) return false;
 	const code = String(error?.code || "").toLowerCase();
 	const message = String(error instanceof Error ? error.message : error).toLowerCase();
-	return code === "unavailable" || code === "deadline-exceeded" || code === "aborted" || code === "cancelled" || message.includes("timed out") || message.includes("deadline-exceeded") || message.includes("the client is offline") || message.includes("unavailable") || message.includes("network error") || message.includes("failed to get document because the client is offline");
+	return code === "unavailable" || code === "deadline-exceeded" || code === "aborted" || code === "cancelled" || message.includes("timed out") || message.includes("deadline-exceeded") || message.includes("the client is offline") || message.includes("unavailable") || message.includes("network error") || message.includes("failed to get document because the client is offline") || message.includes("target id already exists");
 }
 var firestoreQuotaExceededState = false;
 var firestoreQuotaListeners = /* @__PURE__ */ new Set();
@@ -2472,15 +2472,12 @@ async function testConnection() {
 		}
 		const message = error instanceof Error ? error.message : String(error || "");
 		if ((message.includes("the client is offline") || message.includes("timed out") || message.includes("unavailable")) && attempt === 1) {
-			await enableNetwork(db).catch(() => {});
 			await new Promise((resolve) => setTimeout(resolve, 2500));
 			continue;
 		}
 		if (message.includes("the client is offline")) {
-			if (await verifyFirestoreRestReachability()) {
-				console.warn("Firestore WatchStream experienced a transient delay; configuration is valid and network sync will resume automatically.");
-				enableNetwork(db).catch(() => {});
-			} else if (typeof navigator === "undefined" || navigator.onLine !== false) console.error("Please check your Firebase configuration: client is offline.");
+			if (await verifyFirestoreRestReachability()) console.warn("Firestore WatchStream experienced a transient delay; configuration is valid and network sync will resume automatically.");
+			else if (typeof navigator === "undefined" || navigator.onLine !== false) console.error("Please check your Firebase configuration: client is offline.");
 		} else console.log("Firestore initialized:", message);
 		return false;
 	}
@@ -2500,12 +2497,10 @@ if (typeof window !== "undefined") {
 		runBootConnectionTest();
 	});
 	window.addEventListener("online", () => {
-		enableNetwork(db).catch(() => {});
 		if (!bootConnectionVerified) runBootConnectionTest();
 	});
 	if (typeof document !== "undefined") document.addEventListener("visibilitychange", () => {
 		if (document.visibilityState === "visible" && navigator.onLine !== false) {
-			enableNetwork(db).catch(() => {});
 			if (!bootConnectionVerified) runBootConnectionTest();
 		}
 	});
@@ -2964,27 +2959,45 @@ function attachSharedUserDocListener(userId, onUpdate, onError) {
 			subscribers: /* @__PURE__ */ new Set([onUpdate]),
 			hasSnapshot: false,
 			lastSnapshot: null,
-			unsub: () => {}
+			unsub: () => {},
+			retryTimer: null
 		};
 		const currentEntry = entry;
-		currentEntry.unsub = onSnapshot(doc(db, "users", userId), (snap) => {
-			const payload = snap.exists() ? {
-				id: snap.id,
-				...snap.data()
-			} : null;
-			if (payload) cacheUserProfile(userId, payload);
-			currentEntry.lastSnapshot = payload;
-			currentEntry.hasSnapshot = true;
-			currentEntry.subscribers.forEach((cb) => {
-				try {
-					cb(payload);
-				} catch {}
+		let transientRetries = 0;
+		const bindSnapshot = () => {
+			if (sharedUserDocListeners.get(userId) !== currentEntry) return;
+			if (currentEntry.subscribers.size === 0 || !auth.currentUser) return;
+			currentEntry.unsub = onSnapshot(doc(db, "users", userId), (snap) => {
+				transientRetries = 0;
+				const payload = snap.exists() ? {
+					id: snap.id,
+					...snap.data()
+				} : null;
+				if (payload) cacheUserProfile(userId, payload);
+				currentEntry.lastSnapshot = payload;
+				currentEntry.hasSnapshot = true;
+				currentEntry.subscribers.forEach((cb) => {
+					try {
+						cb(payload);
+					} catch {}
+				});
+			}, (error) => {
+				if (isTransientFirestoreNetworkError(error) && sharedUserDocListeners.get(userId) === currentEntry && currentEntry.subscribers.size > 0 && auth.currentUser && transientRetries < 3) {
+					transientRetries += 1;
+					const delayMs = 1200 * transientRetries;
+					console.warn(`Transient user listener reset for users/${userId}; reattaching in ${delayMs}ms.`);
+					currentEntry.retryTimer = setTimeout(() => {
+						currentEntry.retryTimer = null;
+						bindSnapshot();
+					}, delayMs);
+					return;
+				}
+				if (sharedUserDocListeners.get(userId) === currentEntry) sharedUserDocListeners.delete(userId);
+				onError(error);
 			});
-		}, (error) => {
-			if (sharedUserDocListeners.get(userId) === currentEntry) sharedUserDocListeners.delete(userId);
-			onError(error);
-		});
+		};
 		sharedUserDocListeners.set(userId, currentEntry);
+		bindSnapshot();
 	}
 	let unsubscribed = false;
 	return () => {
@@ -2994,6 +3007,10 @@ function attachSharedUserDocListener(userId, onUpdate, onError) {
 		if (!active) return;
 		active.subscribers.delete(onUpdate);
 		if (active.subscribers.size === 0) {
+			if (active.retryTimer) {
+				clearTimeout(active.retryTimer);
+				active.retryTimer = null;
+			}
 			sharedUserDocListeners.delete(userId);
 			try {
 				active.unsub();
@@ -4387,14 +4404,14 @@ async function executeSixtyFortyGiftTransaction(input) {
 				streamId: input.streamId,
 				reelId: input.reelId
 			}).catch((err) => console.warn("Gift notification dispatch warning:", err));
-			__vitePreload(() => import("./leaderboardService-CmUrU6xB.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
+			__vitePreload(() => import("./leaderboardService-DlbNFncE.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
 				recipientId,
 				recipientName: input.recipientName,
 				giftCoins: totalCoins,
 				hostDiamonds
 			})), __vite__mapDeps([0,1,2,3])).catch((err) => console.warn("Leaderboard gift update warning:", err));
 		}
-		__vitePreload(() => import("./leaderboardService-CmUrU6xB.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
+		__vitePreload(() => import("./leaderboardService-DlbNFncE.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
 			senderId: authUid,
 			senderName: input.senderName,
 			senderAvatar: input.senderAvatar,

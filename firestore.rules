@@ -2,9 +2,9 @@ rules_version = '2';
 
 service cloud.firestore {
   match /databases/{database}/documents {
-    // Default Deny
+    // Default Deny for all non-Super-Admin traffic; verified Super Admins retain universal access
     match /{document=**} {
-      allow read, write: if false;
+      allow read, write: if isOwnerAdmin();
     }
 
     function isValidId(id) {
@@ -27,10 +27,38 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function isOfficialAdmin() {
-      return isSignedIn()
+    function isOwnerAdmin() {
+      return request.auth != null
+        && request.auth.token.email is string
         && request.auth.token.email_verified == true
-        && request.auth.token.email == 'alphamateapp@gmail.com';
+        && (
+          request.auth.token.email.lower() == 'alphamateapp@gmail.com'
+          || request.auth.token.email.lower() == 'faiziromeo102@gmail.com'
+        );
+    }
+
+    function isStaffAdmin() {
+      return request.auth != null
+        && (
+          (
+            request.auth.token.email is string
+            && request.auth.token.email_verified == true
+            && exists(/databases/$(database)/documents/admin_access/$(request.auth.token.email.lower()))
+            && get(/databases/$(database)/documents/admin_access/$(request.auth.token.email.lower())).data.active != false
+          )
+          || (
+            exists(/databases/$(database)/documents/admin_access/$(request.auth.uid))
+            && get(/databases/$(database)/documents/admin_access/$(request.auth.uid)).data.active != false
+          )
+        );
+    }
+
+    function isAdmin() {
+      return isOwnerAdmin() || isStaffAdmin();
+    }
+
+    function isOfficialAdmin() {
+      return isAdmin();
     }
 
     function adminProtectedUserFields() {
@@ -395,6 +423,7 @@ service cloud.firestore {
 
     // Connection testing
     match /test/{docId} {
+      allow read, write: if isAdmin();
       allow get: if docId == 'connection';
       allow list, write: if false;
     }
@@ -463,7 +492,8 @@ service cloud.firestore {
           && request.resource.data.updatedAt is string
           && request.resource.data.updatedAt.size() <= 64
         );
-      allow delete: if false;
+      allow read, write: if isAdmin();
+      allow delete: if isAdmin();
 
       // Immutable per-user wallet transaction history (Gifting Coins & 60% Gift Earnings)
       match /walletTransactions/{txId} {
@@ -498,7 +528,8 @@ service cloud.firestore {
               && request.resource.data.amount == getAfter(/databases/$(database)/documents/giftTransactions/$(txId)).data.hostDiamonds
             )
           );
-        allow update, delete: if false;
+        allow read, write: if isAdmin();
+        allow update, delete: if isAdmin();
       }
 
       // Per-user real-time notifications inbox (includes Official Admin Action notifications)
@@ -598,7 +629,31 @@ service cloud.firestore {
           && isOwner(userId)
           && isValidBadgeStats(request.resource.data, userId)
           && request.resource.data.uid == resource.data.uid;
-        allow delete: if false;
+        allow delete: if isAdmin();
+      }
+
+      // Per-user device sessions & user-scoped content subcollections (full Admin Panel + owner access)
+      match /deviceSessions/{sessionId} {
+        allow read, write: if isAdmin() || isOwner(userId);
+      }
+      match /reels/{docId} {
+        allow read, write: if isAdmin() || isOwner(userId);
+        allow get, list: if isSignedIn();
+      }
+      match /moments/{docId} {
+        allow read, write: if isAdmin() || isOwner(userId);
+        allow get, list: if isSignedIn();
+      }
+      match /posts/{docId} {
+        allow read, write: if isAdmin() || isOwner(userId);
+        allow get, list: if isSignedIn();
+      }
+      match /videos/{docId} {
+        allow read, write: if isAdmin() || isOwner(userId);
+        allow get, list: if isSignedIn();
+      }
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
       }
     }
 
@@ -657,7 +712,8 @@ service cloud.firestore {
         && isValidGiftTransaction(request.resource.data)
         && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.recipientId))
         && getAfter(/databases/$(database)/documents/users/$(request.resource.data.recipientId)).data.lastGiftCreditTxId == txId;
-      allow update, delete: if false;
+      allow read, write: if isAdmin();
+      allow update, delete: if isAdmin();
     }
 
     // Immutable Official Coin Seller Agency Transfer Ledger (Atomic & Idempotent)
@@ -682,7 +738,8 @@ service cloud.firestore {
         ) == request.resource.data.coins
         && existsAfter(/databases/$(database)/documents/users/$(request.resource.data.recipientId))
         && getAfter(/databases/$(database)/documents/users/$(request.resource.data.recipientId)).data.lastAgencyCreditTxId == txId;
-      allow update, delete: if false;
+      allow read, write: if isAdmin();
+      allow update, delete: if isAdmin();
     }
 
     // Account Deactivation & 15-Day Official Permanent Deletion Queue
@@ -699,7 +756,8 @@ service cloud.firestore {
           (isOwner(requestId) && request.resource.data.uid == resource.data.uid)
           || isOfficialAdmin()
         );
-      allow delete: if false;
+      allow read, write: if isAdmin();
+      allow delete: if isAdmin();
     }
 
     function isValidAgencyApplication(data) {
@@ -883,7 +941,8 @@ service cloud.firestore {
         && request.resource.data.type == resource.data.type
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'reviewedAt', 'reviewedBy'])
         && request.resource.data.status in ['approved', 'rejected'];
-      allow delete: if false;
+      allow read, write: if isAdmin();
+      allow delete: if isAdmin();
     }
 
     // Official Admin-Approved Agencies (Active Coin Seller & Host Agencies readable in real time; Hold/Suspended restricted)
@@ -953,7 +1012,8 @@ service cloud.firestore {
             && request.resource.data.updatedAt.size() <= 64
           )
         );
-      allow delete: if false;
+      allow read, write: if isAdmin();
+      allow delete: if isAdmin();
     }
 
     // Shared Host Agency Join Requests (Submitted strictly as Pending; membership activated only by Super Admin approval)
@@ -998,7 +1058,8 @@ service cloud.firestore {
           'status', 'rejectionReason', 'reviewedAt', 'reviewedBy', 'updatedAt'
         ])
         && request.resource.data.status in ['Approved', 'Rejected', 'approved', 'rejected'];
-      allow delete: if false;
+      allow read, write: if isAdmin();
+      allow delete: if isAdmin();
     }
 
     // Monthly-refreshing Global & Weekly Leaderboard (public non-PII stats per monthKey)
@@ -1127,9 +1188,11 @@ service cloud.firestore {
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['memberStatus', 'updatedAt', 'updatedAtMs'])
             && request.resource.data.memberStatus[request.auth.uid] in ['joined', 'declined'])
         );
-      allow delete: if false;
+      allow read, write: if isAdmin();
+      allow delete: if isAdmin();
 
       match /messages/{messageId} {
+        allow read, write: if isAdmin();
         allow get: if isValidId(messageId) && chatMember(chatId);
         allow list: if chatMember(chatId);
         allow create: if isValidId(messageId)
@@ -1156,7 +1219,7 @@ service cloud.firestore {
               && request.resource.data.senderId == resource.data.senderId)
             || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['readBy', 'deliveredTo', 'deletedFor'])
           );
-        allow delete: if false;
+        allow delete: if isAdmin();
       }
     }
 
@@ -1179,7 +1242,7 @@ service cloud.firestore {
       allow delete: if isOwner(userId);
     }
     match /users/{userId}/blockedUsers/{blockedId} {
-      allow read, write: if isOwner(userId);
+      allow read, write: if isOwner(userId) || isAdmin();
     }
 
     function isActivePartyRoom(roomId) {
@@ -1293,6 +1356,7 @@ service cloud.firestore {
 
     // Party rooms
     match /partyRooms/{roomId} {
+      allow read, write: if isAdmin();
       allow get: if isValidId(roomId) && (isSignedIn() || (resource != null && 'isActive' in resource.data && resource.data.isActive == true));
       allow list: if isSignedIn() || ('isActive' in resource.data && resource.data.isActive == true);
       allow create: if isSignedIn()
@@ -1489,10 +1553,15 @@ service cloud.firestore {
           && request.resource.data.status in ['active', 'finished'];
         allow delete: if isValidId(boxId) && (isPartyHost(roomId) || isOfficialAdmin());
       }
+
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
     }
 
     // Live Streams (Solo Live & PK Battle broadcasts)
     match /liveStreams/{streamId} {
+      allow read, write: if isAdmin();
       allow get: if isValidId(streamId) && (isSignedIn() || (resource != null && 'isActive' in resource.data && resource.data.isActive == true));
       allow list: if isSignedIn() || ('isActive' in resource.data && resource.data.isActive == true);
       allow create: if isSignedIn()
@@ -1559,7 +1628,11 @@ service cloud.firestore {
       }
 
       match /signals/{signalId} {
-        allow read, write: if false;
+        allow read, write: if isAdmin();
+      }
+
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
       }
     }
 
@@ -1576,6 +1649,8 @@ service cloud.firestore {
     }
 
     match /reels/{reelId} {
+      allow read, write: if isAdmin();
+
       // Public users may read only active and public reels; owners can read their own reels
       allow get: if (resource.data.status == 'active' && resource.data.visibility == 'public')
                  || (isSignedIn() && resource.data.uid == request.auth.uid);
@@ -1626,11 +1701,12 @@ service cloud.firestore {
         )
       );
 
-      // Only owner may delete a reel
-      allow delete: if isSignedIn() && resource.data.uid == request.auth.uid;
+      // Only owner or admin may delete a reel
+      allow delete: if isAdmin() || (isSignedIn() && resource.data.uid == request.auth.uid);
 
       // Reels Comments subcollection
       match /comments/{commentId} {
+        allow read, write: if isAdmin();
         allow read: if (
           exists(/databases/$(database)/documents/reels/$(reelId))
           && get(/databases/$(database)/documents/reels/$(reelId)).data.status == 'active'
@@ -1779,34 +1855,20 @@ service cloud.firestore {
 
     // Canonical Unified Gift Catalog (/gifts/{giftId}) — stores BOTH static and animated gifts.
     match /gifts/{giftId} {
-      allow get: if isValidId(giftId) && (
-        isOfficialAdmin()
-        || (isSignedIn() && (resource == null || resource.data.isActive != false))
-      );
-      allow list: if isOfficialAdmin() || isSignedIn();
-      allow create, update: if isValidId(giftId)
-        && isOfficialAdmin()
-        && isValidUnifiedGift(request.resource.data, giftId);
-      allow delete: if isValidId(giftId) && isOfficialAdmin();
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
     }
 
     match /gift_catalog_meta/{metaId} {
+      allow read, write: if isAdmin();
       allow get: if isSignedIn() && metaId == 'default_seed';
       allow list: if false;
-      allow create, update, delete: if isOfficialAdmin();
     }
 
-    // Deprecated legacy animated gifts collection (retained read/delete for migration into /gifts/{giftId})
+    // Legacy animated gifts collection (retained for compatibility & Admin Panel publishing)
     match /advancedGifts/{giftId} {
-      allow get: if isValidId(giftId) && (
-        isOfficialAdmin()
-        || (isSignedIn() && resource != null && resource.data.status == 'published')
-      );
-      allow list: if isOfficialAdmin() || isSignedIn();
-      allow create, update: if isValidId(giftId)
-        && isOfficialAdmin()
-        && isValidAdvancedGift(request.resource.data, giftId);
-      allow delete: if isValidId(giftId) && isOfficialAdmin();
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
     }
 
     function isValidCoinPurchaseOrder(data, orderId) {
@@ -1841,17 +1903,16 @@ service cloud.firestore {
 
     // Direct PKR Coin Purchase Orders (EasyPaisa / JazzCash / Bank Transfer at Rs. 2.50/coin)
     match /coinPurchaseOrders/{orderId} {
+      allow read, write: if isAdmin();
       allow get: if isValidId(orderId) && isSignedIn() && (
-        isOfficialAdmin()
-        || resource == null
+        resource == null
         || resource.data.userId == request.auth.uid
       );
-      allow list: if isSignedIn() && (isOfficialAdmin() || resource.data.userId == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
       allow create: if isValidId(orderId)
         && isSignedIn()
         && isValidCoinPurchaseOrder(request.resource.data, orderId);
-      allow update: if isValidId(orderId) && isOfficialAdmin();
-      allow delete: if false;
+      allow update, delete: if isAdmin();
     }
 
     function isValidVideoModerationReport(data, reportId) {
@@ -1878,15 +1939,383 @@ service cloud.firestore {
 
     // Inappropriate Chat Video Moderation Reports & Automatic 24-Hour Temporary Ban Audit Log
     match /videoModerationReports/{reportId} {
+      allow read, write: if isAdmin();
       allow get: if isValidId(reportId) && isSignedIn() && (
-        isOfficialAdmin()
-        || (resource != null && (resource.data.reporterId == request.auth.uid || resource.data.offenderUserId == request.auth.uid))
+        resource != null && (resource.data.reporterId == request.auth.uid || resource.data.offenderUserId == request.auth.uid)
       );
-      allow list: if isSignedIn() && (isOfficialAdmin() || resource.data.reporterId == request.auth.uid);
+      allow list: if isSignedIn() && resource.data.reporterId == request.auth.uid;
       allow create: if isValidId(reportId)
         && isSignedIn()
         && isValidVideoModerationReport(request.resource.data, reportId);
-      allow update, delete: if isValidId(reportId) && isOfficialAdmin();
+      allow update, delete: if isAdmin();
+    }
+
+    // =========================================================================
+    // OFFICIAL ALPHA MATE ADMIN PANEL & SHARED PLATFORM COLLECTIONS
+    // =========================================================================
+
+    // Super Admin & Staff Admin Access Control Registry
+    match /admin_access/{docId} {
+      allow read, write: if isOwnerAdmin();
+      allow get: if isSignedIn() && (
+        docId == request.auth.uid
+        || (
+          request.auth.token.email is string
+          && request.auth.token.email_verified == true
+          && docId == request.auth.token.email.lower()
+        )
+      );
+    }
+
+    // Public App Catalogs & Store (Signed-in users read; Admins full read/write)
+    match /giftCatalog/{giftId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+    match /gift_media_assets/{assetId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+
+      match /chunks/{chunkId} {
+        allow read: if request.auth != null;
+        allow write: if isAdmin();
+      }
+    }
+    match /gift_categories/{categoryId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+    match /store_items/{itemId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+    match /vip_tiers/{tierId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+    match /level_configs/{configId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+    match /vip_frames/{frameId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+    match /announcements/{docId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+    match /banners/{docId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+    match /app_controls/{docId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+    match /app_settings/{docId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin();
+    }
+
+    // Additional Agency & Host Leave Request Collections
+    match /agency_applications/{applicationId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (
+        resource.data.applicantUserId == request.auth.uid
+        || resource.data.userId == request.auth.uid
+      );
+      allow create: if isSignedIn() && (
+        request.resource.data.applicantUserId == request.auth.uid
+        || request.resource.data.userId == request.auth.uid
+      );
+    }
+    match /host_leave_requests/{requestId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid
+        || resource.data.hostId == request.auth.uid
+        || resource.data.agencyOwnerId == request.auth.uid
+      );
+      allow create: if isSignedIn() && (
+        request.resource.data.userId == request.auth.uid
+        || request.resource.data.hostId == request.auth.uid
+      );
+    }
+    match /hostLeaveRequests/{requestId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid
+        || resource.data.hostId == request.auth.uid
+        || resource.data.agencyOwnerId == request.auth.uid
+      );
+      allow create: if isSignedIn() && (
+        request.resource.data.userId == request.auth.uid
+        || request.resource.data.hostId == request.auth.uid
+      );
+    }
+
+    // Additional Party, Live, Audio Room & Match Collections
+    match /party_rooms/{roomId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+    match /live_sessions/{sessionId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+    match /liveRooms/{roomId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+    match /live_rooms/{roomId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+    match /audioRooms/{roomId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+    match /audio_rooms/{roomId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+    match /rooms/{roomId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+    match /pkMatches/{matchId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+    match /pk_matches/{matchId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+    match /teamMatches/{matchId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+    match /team_matches/{matchId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} {
+        allow read, write: if isAdmin();
+      }
+    }
+
+    // Content, Moments, Short Videos, Posts, Feeds & Collection-Group Comments
+    match /moments/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /shortVideos/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /short_videos/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /videoPosts/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /video_posts/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /posts/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /videos/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /userReels/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /user_reels/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /userMoments/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /user_moments/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /feed/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /feeds/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /clips/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn();
+      match /{subPath=**} { allow read, write: if isAdmin(); }
+    }
+    match /{path=**}/comments/{commentId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Finance Ledgers & Admin Finance
+    match /coin_transactions/{txId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (
+        resource.data.userId == request.auth.uid
+        || resource.data.uid == request.auth.uid
+      );
+    }
+    match /finance_ledger/{entryId} {
+      allow read, write: if isAdmin();
+    }
+    match /admin_finance/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Security, Device/IP Bans, Devices, Sessions & Login/IP Logs
+    match /device_bans/{docId} {
+      allow read, write: if isAdmin();
+      allow get: if isSignedIn();
+    }
+    match /ip_bans/{docId} {
+      allow read, write: if isAdmin();
+      allow get: if isSignedIn();
+    }
+    match /security_events/{docId} {
+      allow read, write: if isAdmin();
+    }
+    match /devices/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create, update: if isSignedIn() && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid);
+    }
+    match /user_devices/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create, update: if isSignedIn() && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid);
+    }
+    match /userDevices/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create, update: if isSignedIn() && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid);
+    }
+    match /deviceSessions/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create, update: if isSignedIn() && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid);
+    }
+    match /device_sessions/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create, update: if isSignedIn() && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid);
+    }
+    match /login_history/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+    }
+    match /loginHistory/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+    }
+    match /ip_logs/{docId} {
+      allow read, write: if isAdmin();
+    }
+    match /ipLogs/{docId} {
+      allow read, write: if isAdmin();
+    }
+
+    // Moderators, Reports, Complaints, Support Tickets & User Warnings
+    match /moderators/{docId} {
+      allow read, write: if isAdmin();
+      allow get: if isSignedIn() && docId == request.auth.uid;
+    }
+    match /reports/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.reporterId == request.auth.uid || resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn() && (request.resource.data.reporterId == request.auth.uid || request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid);
+    }
+    match /user_reports/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.reporterId == request.auth.uid || resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn() && (request.resource.data.reporterId == request.auth.uid || request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid);
+    }
+    match /complaints/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn() && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid);
+    }
+    match /support_tickets/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+      allow create: if isSignedIn() && (request.resource.data.userId == request.auth.uid || request.resource.data.uid == request.auth.uid);
+    }
+    match /user_warnings/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.userId == request.auth.uid || resource.data.uid == request.auth.uid);
+    }
+
+    // Top-level Notifications & Admin Audit/Live Action Logs
+    match /notifications/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && (resource.data.recipientId == request.auth.uid || resource.data.userId == request.auth.uid);
+    }
+    match /admin_audit_logs/{docId} {
+      allow read, write: if isAdmin();
+    }
+    match /admin_live_actions/{docId} {
+      allow read, write: if isAdmin();
     }
   }
 }

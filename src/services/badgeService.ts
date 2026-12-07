@@ -560,6 +560,14 @@ export function subscribeToUserBadgeStats(
 
   const attach = () => {
     if (disposed) return;
+    if (activeUnsub) {
+      try {
+        activeUnsub();
+      } catch {
+        // ignore cleanup error
+      }
+      activeUnsub = null;
+    }
     activeUnsub = onSnapshot(
       doc(db, 'users', userId, 'badgeStats', 'summary'),
       (snap) => {

@@ -1,15 +1,15 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/vendor-firebase-C0sFCUbC.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/vendor-firebase-Bg6JgUV9.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $ as Repeat, $t as Flame, At as Lock, Bt as Image$1, C as Trash2, Ct as MessageCircle, E as Swords, Et as Mail, Fn as Check, Ft as Link2, G as Share2, Hn as Bot, It as LayoutGrid, Jt as Gift, L as SkipForward, M as Smile, Mn as ChevronRight, N as Smartphone, Nt as ListMusic, O as Star, On as CircleCheck, Ot as LogOut, Pn as ChevronDown, Q as Reply, S as TrendingUp, Sn as Clock, Ut as Heart, V as ShieldCheck, Wt as Headphones, Xn as AudioLines, Xt as FolderOpen, Yt as Gamepad2, Z as RotateCcw, a as Waves, at as Play, b as Trophy, bt as MicOff, c as VolumeX, dn as Disc3, dt as Pause, et as RefreshCw, f as Users, fn as Dices, ft as Palette, hn as Crown, ht as Music2, it as Plus, j as Sparkles, jn as ChevronUp, jt as LockOpen, k as Square, l as Volume2, m as UserX, mt as Music, n as X, o as WandSparkles, or as require_react, q as Send, rt as Power, sn as ExternalLink, t as Zap, tt as Radio, v as Upload, vn as Copy, vt as Minimize2, xt as MessageSquare, yn as Coins, yt as Mic } from "./vendor-icons-r8jka7Vp.js";
-import { A as uploadPartyRoomCover, G as audioFilter, H as agoraPartyEngine, K as realtimeSocket, W as VOICE_FILTER_PRESETS, at as DEFAULT_AVATAR_URL, ct as safeImageSrc, it as audioManager, n as useApp, nt as VIRTUAL_GIFTS, ot as getHdImageUrl } from "./AppContext-BwprPxnh.js";
-import { C as copyToClipboard, D as VipAvatarFrame, E as VIP_TIER_CONFIGS, F as isNativeShareSupported, I as triggerNativePartyShare, L as PullToRefresh, N as buildPartyRoomDeepLink, O as LevelBadgeIcon, P as buildSocialShareUrls, f as downloadGiftToLocalCache, s as formatGiftNumber, v as hydrateGiftMediaCacheIndex } from "./index-D-6A3Yep.js";
-import { A as handleSnapshotListenerError, E as getCanonicalPartyRoomId, F as isFirestoreQuotaExceeded, G as notifyFirestoreQuotaExceeded, I as isFirestoreQuotaExceededError, O as handleBackgroundWriteError, Pt as togglePartySeatLockInFirestore, Rt as updatePartyRoomFields, Wt as calculateGiftProgression, a as OperationType, fn as sanitizeAvatarString, h as db, r as HOST_LEFT_AUTO_CLOSE_MS, u as auth, zt as updatePartyRoomHeartbeat } from "./firebase-B2Za6DXl.js";
-import { $ as doc, B as orderBy, G as runTransaction, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, Q as collection, W as query, Y as writeBatch, it as serverTimestamp, j as addDoc, q as updateDoc, z as onSnapshot } from "./vendor-firebase-C0sFCUbC.js";
+import { A as uploadPartyRoomCover, G as audioFilter, H as agoraPartyEngine, K as realtimeSocket, W as VOICE_FILTER_PRESETS, at as DEFAULT_AVATAR_URL, ct as safeImageSrc, it as audioManager, n as useApp, nt as VIRTUAL_GIFTS, ot as getHdImageUrl } from "./AppContext-DM1ogRH7.js";
+import { C as copyToClipboard, D as VipAvatarFrame, E as VIP_TIER_CONFIGS, F as isNativeShareSupported, I as triggerNativePartyShare, L as PullToRefresh, N as buildPartyRoomDeepLink, O as LevelBadgeIcon, P as buildSocialShareUrls, f as downloadGiftToLocalCache, s as formatGiftNumber, v as hydrateGiftMediaCacheIndex } from "./index-CnXk5vyQ.js";
+import { A as handleSnapshotListenerError, E as getCanonicalPartyRoomId, F as isFirestoreQuotaExceeded, G as notifyFirestoreQuotaExceeded, I as isFirestoreQuotaExceededError, O as handleBackgroundWriteError, Pt as togglePartySeatLockInFirestore, Rt as updatePartyRoomFields, Wt as calculateGiftProgression, a as OperationType, fn as sanitizeAvatarString, h as db, r as HOST_LEFT_AUTO_CLOSE_MS, u as auth, zt as updatePartyRoomHeartbeat } from "./firebase-aVkCN-J6.js";
+import { $ as doc, B as orderBy, G as runTransaction, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, Q as collection, W as query, Y as writeBatch, j as addDoc, q as updateDoc, rt as serverTimestamp, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { r as require_jsx_runtime } from "./vendor-motion-Doj-B-Cr.js";
 import { a as __vitePreload, l as registerPlugin, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
-import { f as resolveGiftWithOfficialCatalog } from "./giftAnimationEngine-BTJM_NvG.js";
-import { a as FastGiftDrawer, i as partyRoomDataService, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-C2HZWn7R.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-DUXjRxci.js";
+import { f as resolveGiftWithOfficialCatalog } from "./giftAnimationEngine-DMl3dxYz.js";
+import { a as FastGiftDrawer, i as partyRoomDataService, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-BI1XOV-r.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-BszuHQqt.js";
 import "./geminiChatService-7okxSZpW.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-Ctujb__x.js";
 // src/components/party/PartyRoomAtmosphere.tsx
@@ -3299,7 +3299,7 @@ async function clearPartyRoomCommentHistory(roomId, sessionId) {
 	if (!roomId) throw new Error("Party room not found.");
 	const roomRef = doc(db, "partyRooms", roomId);
 	const roomSnap = await __vitePreload(async () => {
-		const { getDoc } = await import("./vendor-firebase-C0sFCUbC.js").then((n) => n.A);
+		const { getDoc } = await import("./vendor-firebase-Bg6JgUV9.js").then((n) => n.A);
 		return { getDoc };
 	}, __vite__mapDeps([0,1,2])).then(({ getDoc }) => getDoc(roomRef));
 	if (!roomSnap.exists()) throw new Error("Party room is no longer available.");

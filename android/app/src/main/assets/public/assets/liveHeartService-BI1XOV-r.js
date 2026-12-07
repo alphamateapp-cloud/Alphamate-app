@@ -1,11 +1,11 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { B as Shield, Ct as MessageCircle, Fn as Check, J as Search, Jt as Gift, Mn as ChevronRight, Qn as ArrowUp, V as ShieldCheck, _ as UserCheck, bt as MicOff, f as Users, g as UserPlus, hn as Crown, j as Sparkles, m as UserX, n as X, nr as ArrowDown, or as require_react, qn as Ban, sn as ExternalLink, vn as Copy, yt as Mic } from "./vendor-icons-r8jka7Vp.js";
-import { K as realtimeSocket, ct as safeImageSrc, j as fetchUserFollowCounts } from "./AppContext-BwprPxnh.js";
-import { $ as doc, B as orderBy, K as setDoc, L as limit, Q as collection, W as query, it as serverTimestamp, j as addDoc, nt as increment, z as onSnapshot } from "./vendor-firebase-C0sFCUbC.js";
-import { Dt as subscribeToPublicUserProfile, F as isFirestoreQuotaExceeded, G as notifyFirestoreQuotaExceeded, I as isFirestoreQuotaExceededError, a as OperationType, cn as resolveUserBlueTickVerified, h as db, k as handleFirestoreError, ln as resolveUserGreenTickVerified, u as auth } from "./firebase-B2Za6DXl.js";
+import { K as realtimeSocket, ct as safeImageSrc, j as fetchUserFollowCounts } from "./AppContext-DM1ogRH7.js";
+import { $ as doc, B as orderBy, K as setDoc, L as limit, Q as collection, W as query, j as addDoc, rt as serverTimestamp, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
+import { Dt as subscribeToPublicUserProfile, F as isFirestoreQuotaExceeded, G as notifyFirestoreQuotaExceeded, I as isFirestoreQuotaExceededError, a as OperationType, cn as resolveUserBlueTickVerified, h as db, k as handleFirestoreError, ln as resolveUserGreenTickVerified, u as auth } from "./firebase-aVkCN-J6.js";
 import { r as require_jsx_runtime } from "./vendor-motion-Doj-B-Cr.js";
-import { C as copyToClipboard, D as VipAvatarFrame, O as LevelBadgeIcon, S as subscribeGiftMediaCache, g as getGiftPrimaryAnimationUrl, h as getGiftMediaCacheSnapshot, n as VerificationTicks } from "./index-D-6A3Yep.js";
-import { n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-DUXjRxci.js";
+import { C as copyToClipboard, D as VipAvatarFrame, O as LevelBadgeIcon, S as subscribeGiftMediaCache, g as getGiftPrimaryAnimationUrl, h as getGiftMediaCacheSnapshot, n as VerificationTicks } from "./index-CnXk5vyQ.js";
+import { n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-BszuHQqt.js";
 // src/components/live/UserActionSheetModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

@@ -1,9 +1,9 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $t as Flame, Fn as Check, Kt as HardDrive, Mt as LoaderCircle, c as VolumeX, hn as Crown, j as Sparkles, l as Volume2, ln as Download, or as require_react } from "./vendor-icons-r8jka7Vp.js";
-import { it as audioManager, rt as virtualGiftDatabase } from "./AppContext-BwprPxnh.js";
+import { it as audioManager, rt as virtualGiftDatabase } from "./AppContext-DM1ogRH7.js";
 import { r as require_jsx_runtime } from "./vendor-motion-Doj-B-Cr.js";
-import { S as subscribeGiftMediaCache, b as isGiftAnimationDownloading, d as downloadAllGiftsToLocalCache, f as downloadGiftToLocalCache, g as getGiftPrimaryAnimationUrl, h as getGiftMediaCacheSnapshot, p as formatCacheBytes, y as isGiftAnimationCached } from "./index-D-6A3Yep.js";
-import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-BjyV8Akm.js";
+import { S as subscribeGiftMediaCache, b as isGiftAnimationDownloading, d as downloadAllGiftsToLocalCache, f as downloadGiftToLocalCache, g as getGiftPrimaryAnimationUrl, h as getGiftMediaCacheSnapshot, p as formatCacheBytes, y as isGiftAnimationCached } from "./index-CnXk5vyQ.js";
+import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-CAtK7yLP.js";
 // src/components/live/GiftAnimationOverlay.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

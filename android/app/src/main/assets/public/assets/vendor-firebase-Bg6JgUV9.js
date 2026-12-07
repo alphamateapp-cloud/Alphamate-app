@@ -32626,14 +32626,8 @@ async function __PRIVATE_setOnlineComponentProvider(e, t) {
 async function __PRIVATE_ensureOnlineComponents(e) {
 	return e._onlineComponents || (e._uninitializedComponentsProvider ? (__PRIVATE_logDebug(Jr, "Using user provided OnlineComponentProvider"), await __PRIVATE_setOnlineComponentProvider(e, e._uninitializedComponentsProvider._online)) : (__PRIVATE_logDebug(Jr, "Using default OnlineComponentProvider"), await __PRIVATE_setOnlineComponentProvider(e, new OnlineComponentProvider()))), e._onlineComponents;
 }
-function __PRIVATE_getPersistence(e) {
-	return __PRIVATE_ensureOfflineComponents(e).then(((e) => e.persistence));
-}
 function __PRIVATE_getLocalStore(e) {
 	return __PRIVATE_ensureOfflineComponents(e).then(((e) => e.localStore));
-}
-function __PRIVATE_getRemoteStore(e) {
-	return __PRIVATE_ensureOnlineComponents(e).then(((e) => e.remoteStore));
 }
 function __PRIVATE_getSyncEngine(e) {
 	return __PRIVATE_ensureOnlineComponents(e).then(((e) => e.syncEngine));
@@ -32644,15 +32638,6 @@ function __PRIVATE_getDatastore(e) {
 async function __PRIVATE_getEventManager(e) {
 	const t = await __PRIVATE_ensureOnlineComponents(e), n = t.eventManager;
 	return n.onListen = __PRIVATE_syncEngineListen.bind(null, t.syncEngine), n.onUnlisten = __PRIVATE_syncEngineUnlisten.bind(null, t.syncEngine), n.onFirstRemoteStoreListen = __PRIVATE_triggerRemoteStoreListen.bind(null, t.syncEngine), n.onLastRemoteStoreUnlisten = __PRIVATE_triggerRemoteStoreUnlisten.bind(null, t.syncEngine), n;
-}
-/** Enables the network connection and re-enqueues all pending operations. */ function __PRIVATE_firestoreClientEnableNetwork(e) {
-	return e.asyncQueue.enqueue((async () => {
-		const t = await __PRIVATE_getPersistence(e), n = await __PRIVATE_getRemoteStore(e);
-		return t.setNetworkEnabled(true), function __PRIVATE_remoteStoreEnableNetwork(e) {
-			const t = __PRIVATE_debugCast(e);
-			return t.xu.delete(0), __PRIVATE_enableNetworkInternal(t);
-		}(n);
-	}));
 }
 /**
 * Returns a Promise that resolves when all writes that were pending at the time
@@ -33263,14 +33248,6 @@ function __PRIVATE_configureFirestore(e) {
 			_online: t
 		};
 	}(e._componentsProvider));
-}
-/**
-* Re-enables use of the network for this {@link Firestore} instance after a prior
-* call to {@link disableNetwork}.
-*
-* @returns A `Promise` that is resolved once the network has been enabled.
-*/ function enableNetwork(e) {
-	return __PRIVATE_firestoreClientEnableNetwork(ha(e = ua(e, fa)));
 }
 /**
 * @license
@@ -46204,4 +46181,4 @@ FirebaseAuthenticationWeb.ERROR_NO_USER_SIGNED_IN = "No user is signed in.";
 FirebaseAuthenticationWeb.ERROR_PHONE_NUMBER_MISSING = "phoneNumber must be provided.";
 FirebaseAuthenticationWeb.ERROR_RECAPTCHA_VERIFIER_MISSING = "recaptchaVerifier must be provided and must be an instance of RecaptchaVerifier.";
 FirebaseAuthenticationWeb.ERROR_CONFIRMATION_RESULT_MISSING = "No confirmation result with this verification id was found.";
-export { doc as $, index_esm_exports as A, orderBy as B, signInWithEmailAndPassword as C, updateCurrentUser as D, signOut as E, getDocFromServer as F, runTransaction as G, persistentMultipleTabManager as H, getDocs as I, where as J, setDoc as K, limit as L, deleteDoc as M, getDoc as N, updatePassword as O, getDocFromCache as P, collection as Q, memoryLocalCache as R, signInWithCustomToken as S, signInWithRedirect as T, persistentSingleTabManager as U, persistentLocalCache as V, query as W, arrayRemove as X, writeBatch as Y, arrayUnion as Z, onIdTokenChanged as _, getFunctions as a, deleteApp as at, sendPasswordResetEmail as b, GoogleAuthProvider as c, initializeApp as ct, getAuth as d, enableNetwork as et, getRedirectResult as f, onAuthStateChanged as g, linkWithCredential as h, uploadBytes as i, serverTimestamp as it, addDoc as j, FirebaseAuthentication as k, browserLocalPersistence as l, initializeAuth as m, getStorage as n, increment as nt, httpsCallable as o, getApp as ot, indexedDBLocalPersistence as p, updateDoc as q, ref as r, initializeFirestore as rt, EmailAuthProvider as s, getApps as st, getDownloadURL as t, getFirestore as tt, createUserWithEmailAndPassword as u, reload as v, signInWithPopup as w, signInWithCredential as x, sendEmailVerification as y, onSnapshot as z };
+export { doc as $, index_esm_exports as A, orderBy as B, signInWithEmailAndPassword as C, updateCurrentUser as D, signOut as E, getDocFromServer as F, runTransaction as G, persistentMultipleTabManager as H, getDocs as I, where as J, setDoc as K, limit as L, deleteDoc as M, getDoc as N, updatePassword as O, getDocFromCache as P, collection as Q, memoryLocalCache as R, signInWithCustomToken as S, signInWithRedirect as T, persistentSingleTabManager as U, persistentLocalCache as V, query as W, arrayRemove as X, writeBatch as Y, arrayUnion as Z, onIdTokenChanged as _, getFunctions as a, getApp as at, sendPasswordResetEmail as b, GoogleAuthProvider as c, getAuth as d, getFirestore as et, getRedirectResult as f, onAuthStateChanged as g, linkWithCredential as h, uploadBytes as i, deleteApp as it, addDoc as j, FirebaseAuthentication as k, browserLocalPersistence as l, initializeAuth as m, getStorage as n, initializeFirestore as nt, httpsCallable as o, getApps as ot, indexedDBLocalPersistence as p, updateDoc as q, ref as r, serverTimestamp as rt, EmailAuthProvider as s, initializeApp as st, getDownloadURL as t, increment as tt, createUserWithEmailAndPassword as u, reload as v, signInWithPopup as w, signInWithCredential as x, sendEmailVerification as y, onSnapshot as z };

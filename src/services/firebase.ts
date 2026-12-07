@@ -53,7 +53,6 @@ import {
   writeBatch,
   getDocs,
   increment,
-  enableNetwork,
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { sanitizeAvatarString } from '../utils/imageCompressor';
@@ -251,7 +250,8 @@ export function isTransientFirestoreNetworkError(error: unknown): boolean {
     message.includes('the client is offline') ||
     message.includes('unavailable') ||
     message.includes('network error') ||
-    message.includes('failed to get document because the client is offline')
+    message.includes('failed to get document because the client is offline') ||
+    message.includes('target id already exists')
   );
 }
 
@@ -442,7 +442,8 @@ export async function testConnection(): Promise<boolean> {
         message.includes('unavailable');
 
       if (isOfflineOrTimeout && attempt === 1) {
-        await enableNetwork(db).catch(() => {});
+        // Do NOT call enableNetwork(db) when network was never disabled; redundant calls
+        // while WatchStream/WriteStream are active can trigger Target ID collisions or c050.
         await new Promise((resolve) => setTimeout(resolve, 2500));
         continue;
       }
@@ -453,7 +454,6 @@ export async function testConnection(): Promise<boolean> {
           console.warn(
             'Firestore WatchStream experienced a transient delay; configuration is valid and network sync will resume automatically.'
           );
-          enableNetwork(db).catch(() => {});
         } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
           console.error('Please check your Firebase configuration: client is offline.');
         }
@@ -493,9 +493,8 @@ if (typeof window !== 'undefined') {
     runBootConnectionTest();
   });
 
-  // Immediately re-enable Firestore transport when mobile internet recovers or tab wakes up
+  // Re-run boot check when internet recovers or tab returns to foreground
   window.addEventListener('online', () => {
-    enableNetwork(db).catch(() => {});
     if (!bootConnectionVerified) {
       runBootConnectionTest();
     }
@@ -503,7 +502,6 @@ if (typeof window !== 'undefined') {
   if (typeof document !== 'undefined') {
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'visible' && navigator.onLine !== false) {
-        enableNetwork(db).catch(() => {});
         if (!bootConnectionVerified) {
           runBootConnectionTest();
         }
@@ -1091,6 +1089,7 @@ const sharedUserDocListeners = new Map<
     subscribers: Set<(data: Record<string, any> | null) => void>;
     lastSnapshot?: Record<string, any> | null;
     hasSnapshot: boolean;
+    retryTimer?: ReturnType<typeof setTimeout> | null;
   }
 >();
 
@@ -1237,31 +1236,62 @@ function attachSharedUserDocListener(
       hasSnapshot: false,
       lastSnapshot: null,
       unsub: () => {},
+      retryTimer: null,
     };
     const currentEntry = entry;
-    currentEntry.unsub = onSnapshot(
-      doc(db, 'users', userId),
-      (snap) => {
-        const payload = snap.exists() ? ({ id: snap.id, ...snap.data() } as Record<string, any>) : null;
-        if (payload) cacheUserProfile(userId, payload);
-        currentEntry.lastSnapshot = payload;
-        currentEntry.hasSnapshot = true;
-        currentEntry.subscribers.forEach((cb) => {
-          try {
-            cb(payload);
-          } catch {
-            // ignore subscriber error
+    let transientRetries = 0;
+
+    const bindSnapshot = () => {
+      if (sharedUserDocListeners.get(userId) !== currentEntry) return;
+      if (currentEntry.subscribers.size === 0 || !auth.currentUser) return;
+      currentEntry.unsub = onSnapshot(
+        doc(db, 'users', userId),
+        (snap) => {
+          transientRetries = 0;
+          const payload = snap.exists()
+            ? ({ id: snap.id, ...snap.data() } as Record<string, any>)
+            : null;
+          if (payload) cacheUserProfile(userId, payload);
+          currentEntry.lastSnapshot = payload;
+          currentEntry.hasSnapshot = true;
+          currentEntry.subscribers.forEach((cb) => {
+            try {
+              cb(payload);
+            } catch {
+              // ignore subscriber error
+            }
+          });
+        },
+        (error) => {
+          // Auto-recover from transient WatchStream races (e.g. Target ID already exists)
+          if (
+            isTransientFirestoreNetworkError(error) &&
+            sharedUserDocListeners.get(userId) === currentEntry &&
+            currentEntry.subscribers.size > 0 &&
+            auth.currentUser &&
+            transientRetries < 3
+          ) {
+            transientRetries += 1;
+            const delayMs = 1200 * transientRetries;
+            console.warn(
+              `Transient user listener reset for users/${userId}; reattaching in ${delayMs}ms.`
+            );
+            currentEntry.retryTimer = setTimeout(() => {
+              currentEntry.retryTimer = null;
+              bindSnapshot();
+            }, delayMs);
+            return;
           }
-        });
-      },
-      (error) => {
-        if (sharedUserDocListeners.get(userId) === currentEntry) {
-          sharedUserDocListeners.delete(userId);
+          if (sharedUserDocListeners.get(userId) === currentEntry) {
+            sharedUserDocListeners.delete(userId);
+          }
+          onError(error);
         }
-        onError(error);
-      }
-    );
+      );
+    };
+
     sharedUserDocListeners.set(userId, currentEntry);
+    bindSnapshot();
   }
 
   let unsubscribed = false;
@@ -1272,6 +1302,10 @@ function attachSharedUserDocListener(
     if (!active) return;
     active.subscribers.delete(onUpdate);
     if (active.subscribers.size === 0) {
+      if (active.retryTimer) {
+        clearTimeout(active.retryTimer);
+        active.retryTimer = null;
+      }
       sharedUserDocListeners.delete(userId);
       try {
         active.unsub();

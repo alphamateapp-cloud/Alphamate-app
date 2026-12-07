@@ -1,7 +1,7 @@
 import "./rolldown-runtime-DQp2zzRu.js";
 import { Et as Mail, V as ShieldCheck, Y as Scale, nn as FileText, or as require_react, qt as Globe, tr as ArrowLeft } from "./vendor-icons-r8jka7Vp.js";
-import { n as useApp } from "./AppContext-BwprPxnh.js";
-import { j as AlphaMateLogo } from "./index-D-6A3Yep.js";
+import { n as useApp } from "./AppContext-DM1ogRH7.js";
+import { j as AlphaMateLogo } from "./index-CnXk5vyQ.js";
 import { r as require_jsx_runtime } from "./vendor-motion-Doj-B-Cr.js";
 require_react();
 var import_jsx_runtime = require_jsx_runtime();
