@@ -1,9 +1,10 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $t as Flame, Fn as Check, Kt as HardDrive, Mt as LoaderCircle, c as VolumeX, hn as Crown, j as Sparkles, l as Volume2, ln as Download, or as require_react } from "./vendor-icons-r8jka7Vp.js";
-import { it as audioManager, rt as virtualGiftDatabase } from "./AppContext-DM1ogRH7.js";
+import { T as toFirestoreGiftAssetUrl, u as normalizeDeployedAssetRuntimeUrl, x as isFirestoreGiftAssetUrl } from "./giftAnimationEngine-DPXZaBVM.js";
+import { it as audioManager, rt as virtualGiftDatabase } from "./AppContext-Dw8gOyWc.js";
 import { r as require_jsx_runtime } from "./vendor-motion-Doj-B-Cr.js";
-import { S as subscribeGiftMediaCache, b as isGiftAnimationDownloading, d as downloadAllGiftsToLocalCache, f as downloadGiftToLocalCache, g as getGiftPrimaryAnimationUrl, h as getGiftMediaCacheSnapshot, p as formatCacheBytes, y as isGiftAnimationCached } from "./index-CnXk5vyQ.js";
-import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-CAtK7yLP.js";
+import { C as subscribeGiftMediaCache, _ as getGiftPrimaryAnimationUrl, b as isGiftAnimationCached, d as downloadAllGiftsToLocalCache, f as downloadGiftToLocalCache, g as getGiftMediaCacheSnapshot, h as getCachedGiftMediaUrlSync, m as formatCacheBytes, p as downloadMediaUrlToCache, x as isGiftAnimationDownloading } from "./index-BgA88l0A.js";
+import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-D5FkUhys.js";
 // src/components/live/GiftAnimationOverlay.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();
@@ -664,22 +665,58 @@ var GiftAnimationOverlay = import_react.memo(({ currentEvent, onComplete, layer 
 */
 function resolveGiftThumbUrl(gift) {
 	if (!gift) return "";
-	return gift.thumbnailUrl || gift.advancedConfig?.thumbnailUrl || gift.advancedConfig?.previewImageUrl || "";
+	const raw = gift.thumbnailUrl || gift.advancedConfig?.thumbnailUrl || gift.advancedConfig?.previewImageUrl || (gift.advancedConfig?.thumbnailAssetId ? toFirestoreGiftAssetUrl(gift.advancedConfig.thumbnailAssetId) : "") || "";
+	return normalizeDeployedAssetRuntimeUrl(raw);
 }
 /**
-* Renders the gift's uploaded PNG picture in the Gift Box & footer, falling back
-* to the emoji icon only if no PNG exists or the image fails to load.
+* Renders the gift's uploaded PNG picture in the Gift Box & footer (supporting both
+* standard HTTP/bundled URLs and Firestore `gift_media_assets` chunked thumbnails),
+* falling back to the emoji icon only if no PNG exists or the image fails to load.
 */
 var GiftIconImage = import_react.memo(({ gift, className = "w-9 h-9 object-contain mb-1", emojiClassName = "text-2xl mb-1" }) => {
 	const thumbUrl = resolveGiftThumbUrl(gift);
+	const isFirestoreThumb = isFirestoreGiftAssetUrl(thumbUrl);
+	const [resolvedSrc, setResolvedSrc] = (0, import_react.useState)(() => {
+		if (!thumbUrl) return "";
+		const cached = getCachedGiftMediaUrlSync(thumbUrl);
+		if (cached) return cached;
+		return isFirestoreThumb ? "" : thumbUrl;
+	});
 	const [failedUrl, setFailedUrl] = (0, import_react.useState)("");
-	if (thumbUrl && failedUrl !== thumbUrl) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-		src: thumbUrl,
+	(0, import_react.useEffect)(() => {
+		if (!thumbUrl) {
+			setResolvedSrc("");
+			return;
+		}
+		const cached = getCachedGiftMediaUrlSync(thumbUrl);
+		if (cached) {
+			setResolvedSrc(cached);
+			return;
+		}
+		if (!isFirestoreThumb) {
+			setResolvedSrc(thumbUrl);
+			return;
+		}
+		let cancelled = false;
+		setResolvedSrc("");
+		downloadMediaUrlToCache(thumbUrl, `${gift.id}_thumb`).then((blobUrl) => {
+			if (!cancelled && blobUrl) setResolvedSrc(blobUrl);
+		});
+		return () => {
+			cancelled = true;
+		};
+	}, [
+		thumbUrl,
+		isFirestoreThumb,
+		gift.id
+	]);
+	if (resolvedSrc && failedUrl !== resolvedSrc) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+		src: resolvedSrc,
 		alt: gift.name,
 		loading: "lazy",
 		decoding: "async",
 		draggable: false,
-		onError: () => setFailedUrl(thumbUrl),
+		onError: () => setFailedUrl(resolvedSrc),
 		className
 	});
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {

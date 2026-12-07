@@ -25,10 +25,17 @@ import {
   UnifiedGiftKind,
 } from '../types';
 import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import firebaseConfig from '../../firebase-applet-config.json';
 import {
   ALPHA_MATE_10_ANIMATED_GIFTS,
   ALPHA_MATE_10_GIFT_BY_ID,
 } from '../data/alphaMateAnimatedGifts';
+import {
+  isFirestoreGiftAssetUrl,
+  normalizeFirestoreGiftAssetUrl,
+  parseFirestoreGiftAssetId,
+  toFirestoreGiftAssetUrl,
+} from './firestoreGiftMedia';
 
 export { ALPHA_MATE_10_ANIMATED_GIFTS, ALPHA_MATE_10_GIFT_BY_ID };
 
@@ -39,6 +46,10 @@ let alphaMate10SyncInFlight = false;
 export const UNIFIED_GIFT_SCHEMA_VERSION = 2;
 export const UNIFIED_GIFTS_COLLECTION = 'gifts';
 const LEGACY_ADVANCED_GIFTS_COLLECTION = 'advancedGifts';
+const LEGACY_GIFT_CATALOG_COLLECTION = 'giftCatalog';
+const DEFAULT_STORAGE_BUCKET =
+  String((firebaseConfig as { storageBucket?: string })?.storageBucket || '').trim() ||
+  'gen-lang-client-0468444352.firebasestorage.app';
 
 const VALID_ANIMATION_TYPES: GiftAnimationType[] = [
   'sparkle',
@@ -67,6 +78,36 @@ const FORMAT_ALIASES: Record<string, AdvancedGiftFormat> = {
   'image/gif': 'gif',
 };
 
+function convertGsUrlToHttps(gsUrl: string): string {
+  const match = gsUrl.trim().match(/^gs:\/\/([^/]+)\/(.+)$/i);
+  if (!match || !match[1] || !match[2]) return '';
+  const bucket = match[1].trim();
+  const objectPath = match[2].replace(/^\/+/, '');
+  return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(objectPath)}?alt=media`;
+}
+
+function convertStoragePathToHttps(rawPath: unknown): string {
+  if (typeof rawPath !== 'string') return '';
+  const trimmed = rawPath.trim();
+  if (!trimmed) return '';
+  if (trimmed.startsWith('gs://')) return convertGsUrlToHttps(trimmed);
+  if (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('data:') ||
+    isFirestoreGiftAssetUrl(trimmed)
+  ) {
+    return trimmed;
+  }
+  // Reject Windows drive letters or bare words with no slash/extension
+  if (/^[a-zA-Z]:[\\/]/.test(trimmed) || (!trimmed.includes('/') && !/\.[a-z0-9]{2,5}$/i.test(trimmed))) {
+    return '';
+  }
+  const cleanObjectPath = trimmed.replace(/^\/+/, '');
+  return `https://firebasestorage.googleapis.com/v0/b/${DEFAULT_STORAGE_BUCKET}/o/${encodeURIComponent(cleanObjectPath)}?alt=media`;
+}
+
 function isHttpOrAssetUrl(value: unknown): value is string {
   if (typeof value !== 'string') return false;
   const trimmed = value.trim();
@@ -82,11 +123,15 @@ function isHttpOrAssetUrl(value: unknown): value is string {
   ) {
     return false;
   }
+  if (isFirestoreGiftAssetUrl(trimmed)) return true;
+  if (trimmed.startsWith('gs://')) return true;
   return (
     trimmed.startsWith('https://') ||
     trimmed.startsWith('http://') ||
     trimmed.startsWith('/') ||
-    trimmed.startsWith('data:image/')
+    trimmed.startsWith('data:image/') ||
+    trimmed.startsWith('data:video/') ||
+    trimmed.startsWith('data:application/')
   );
 }
 
@@ -115,16 +160,26 @@ function isEphemeralPreviewOrigin(originOrUrl: string): boolean {
 }
 
 /**
- * Normalizes deployed `/assets/(aistudio|gifts|backgrounds|party-backgrounds)/...` URLs:
+ * Normalizes deployed `/assets/(aistudio|gifts|backgrounds|party-backgrounds)/...` URLs,
+ * Firestore `gift_media_assets` virtual URIs, and `gs://` Firebase Storage URIs:
  * - Strips ANY origin (including ephemeral AI Studio `ais-dev-*` / `ais-pre-*` preview origins
  *   persisted in Firestore) back to the portable local bundled `/assets/...` path so Play Store
  *   Android APKs, GitHub web builds, and all custom domains load animations from their own bundle
  *   with zero 401/403/CORS failures.
+ * - Canonicalizes any Firestore `gift_media_assets` reference to `firestore-asset://gift_media_assets/{id}`.
+ * - Converts `gs://{bucket}/{path}` to an HTTPS Firebase Storage media URL.
  */
 export function normalizeDeployedAssetRuntimeUrl(url: string): string {
   if (!url) return '';
   const trimmed = String(url).trim();
   if (!trimmed) return '';
+  const firestoreNormalized = normalizeFirestoreGiftAssetUrl(trimmed);
+  if (firestoreNormalized) {
+    return firestoreNormalized;
+  }
+  if (trimmed.startsWith('gs://')) {
+    return convertGsUrlToHttps(trimmed);
+  }
   const absAssetMatch = trimmed.match(
     /^https?:\/\/[^/]+(\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\/.+)$/i
   );
@@ -141,11 +196,19 @@ export function normalizeDeployedAssetRuntimeUrl(url: string): string {
  * Normalizes a gift asset URL before writing to Firestore.
  * - Bundled `/assets/...` files ALWAYS stay portable relative `/assets/...` paths (NEVER baked
  *   with ephemeral `ais-dev-*.run.app`, `ais-pre-*.run.app`, or `localhost` origins).
- * - External CDN/Firebase Storage/R2 HTTPS URLs are preserved verbatim.
+ * - External CDN/Firebase Storage/R2 HTTPS URLs and Firestore virtual asset URIs are preserved cleanly.
  */
 function toFirestorePublicAssetUrl(url: string, preferAbsoluteHttps = false): string {
   const trimmed = String(url || '').trim();
   if (!trimmed || !isHttpOrAssetUrl(trimmed)) return '';
+
+  const firestoreNormalized = normalizeFirestoreGiftAssetUrl(trimmed);
+  if (firestoreNormalized) {
+    return firestoreNormalized.slice(0, 2048);
+  }
+  if (trimmed.startsWith('gs://')) {
+    return convertGsUrlToHttps(trimmed).slice(0, 2048);
+  }
 
   // Strip any host from bundled `/assets/...` URLs so every deployment resolves its own local copy
   const bundledMatch = trimmed.match(
@@ -171,6 +234,8 @@ function toFirestorePublicAssetUrl(url: string, preferAbsoluteHttps = false): st
 }
 
 function isStaticRasterImageUrl(url: string): boolean {
+  if (!url) return false;
+  if (isFirestoreGiftAssetUrl(url)) return false;
   let clean = url;
   try {
     clean = decodeURIComponent(url.split('?')[0] || url).toLowerCase();
@@ -187,13 +252,21 @@ function isStaticRasterImageUrl(url: string): boolean {
 
 function inferAnimationFormatFromUrl(url: string): AdvancedGiftFormat | undefined {
   if (!url) return undefined;
+  const lowerRaw = url.trim().toLowerCase();
+  if (lowerRaw.startsWith('data:video/webm')) return 'webm';
+  if (lowerRaw.startsWith('data:video/mp4')) return 'mp4';
+  if (lowerRaw.startsWith('data:video/quicktime')) return 'mov';
+  if (lowerRaw.startsWith('data:image/gif')) return 'gif';
+  if (lowerRaw.startsWith('data:image/svg+xml')) return 'svg';
+  if (lowerRaw.startsWith('data:application/') && lowerRaw.includes('svga')) return 'svga';
+
   let decoded = url;
   try {
     decoded = decodeURIComponent(url);
   } catch {
     decoded = url;
   }
-  const cleanPath = decoded.split('?')[0].toLowerCase();
+  const cleanPath = decoded.split('?')[0].split('#')[0].toLowerCase();
   if (cleanPath.endsWith('.webm') || cleanPath.includes('.webm/')) return 'webm';
   if (cleanPath.endsWith('.svga') || cleanPath.includes('.svga/')) return 'svga';
   if (cleanPath.endsWith('.mp4') || cleanPath.includes('.mp4/')) return 'mp4';
@@ -204,10 +277,40 @@ function inferAnimationFormatFromUrl(url: string): AdvancedGiftFormat | undefine
 }
 
 function pickFirstValidUrl(candidates: unknown[], excludeStaticImages = false): string {
+  let ephemeralFallback = '';
   for (const candidate of candidates) {
     if (!isHttpOrAssetUrl(candidate)) continue;
     const trimmed = normalizeDeployedAssetRuntimeUrl(candidate.trim());
+    if (!trimmed) continue;
     if (excludeStaticImages && isStaticRasterImageUrl(trimmed)) continue;
+    // Prefer persistent URLs (Firebase Storage, CDN, Firestore asset, bundled /assets) over ephemeral preview origins
+    if (isEphemeralPreviewOrigin(trimmed)) {
+      if (!ephemeralFallback) ephemeralFallback = trimmed;
+      continue;
+    }
+    return trimmed;
+  }
+  return ephemeralFallback;
+}
+
+function pickFirstAssetId(candidates: unknown[]): string {
+  for (const candidate of candidates) {
+    if (typeof candidate !== 'string') continue;
+    const trimmed = candidate.trim();
+    if (!trimmed) continue;
+    const parsedFromUri = parseFirestoreGiftAssetId(trimmed);
+    if (parsedFromUri) return parsedFromUri;
+    // Reject HTTP/data/filesystem strings from assetId fields
+    if (
+      trimmed.startsWith('http://') ||
+      trimmed.startsWith('https://') ||
+      trimmed.startsWith('data:') ||
+      trimmed.startsWith('gs://') ||
+      trimmed.startsWith('/') ||
+      /^[a-zA-Z]:[\\/]/.test(trimmed)
+    ) {
+      continue;
+    }
     return trimmed;
   }
   return '';
@@ -249,10 +352,26 @@ function normalizeStatusValue(raw: Record<string, any>): AdvancedGiftStatus {
   const rawStr = String(raw.status || '').toLowerCase().trim();
   if (rawStr === 'draft') return 'draft';
   if (rawStr === 'processing') return 'processing';
-  if (rawStr === 'disabled' || rawStr === 'paused' || rawStr === 'inactive' || rawStr === 'hidden') {
+  if (
+    rawStr === 'disabled' ||
+    rawStr === 'paused' ||
+    rawStr === 'inactive' ||
+    rawStr === 'hidden' ||
+    rawStr === 'archived'
+  ) {
     return 'disabled';
   }
-  if (raw.show === false || raw.isActive === false) return 'disabled';
+  if (
+    raw.show === false ||
+    raw.isActive === false ||
+    raw.active === false ||
+    raw.enabled === false ||
+    raw.visible === false ||
+    raw.isVisible === false ||
+    raw.published === false
+  ) {
+    return 'disabled';
+  }
   return 'published';
 }
 
@@ -344,7 +463,7 @@ export const DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG: UnifiedGiftConfig = {
 export function normalizeUnifiedGiftDoc(
   id: string,
   raw: Record<string, any>,
-  sourceCollection: 'gifts' | 'advancedGifts' = 'gifts'
+  sourceCollection: 'gifts' | 'advancedGifts' | 'giftCatalog' = 'gifts'
 ): UnifiedGiftConfig {
   const coins = Math.max(
     1,
@@ -358,11 +477,117 @@ export function normalizeUnifiedGiftDoc(
     ? 'crown'
     : 'sparkle';
 
-  const rawFormat = String(raw.format || raw.animationFormat || raw.mediaType || raw.fileType || '')
+  const nestedAnimation = raw.animation && typeof raw.animation === 'object' ? raw.animation : undefined;
+  const nestedMedia = raw.media && typeof raw.media === 'object' ? raw.media : undefined;
+  const nestedAssets = raw.assets && typeof raw.assets === 'object' ? raw.assets : undefined;
+  const nestedAnimAsset =
+    raw.animationAsset && typeof raw.animationAsset === 'object' ? raw.animationAsset : undefined;
+  const nestedMediaAsset =
+    raw.mediaAsset && typeof raw.mediaAsset === 'object' ? raw.mediaAsset : undefined;
+  const nestedThumbAsset =
+    raw.thumbnailAsset && typeof raw.thumbnailAsset === 'object' ? raw.thumbnailAsset : undefined;
+  const nestedThumbObj =
+    raw.thumbnail && typeof raw.thumbnail === 'object' ? raw.thumbnail : undefined;
+
+  const rawFormat = String(
+    raw.format ||
+      raw.animationFormat ||
+      raw.mediaType ||
+      raw.fileType ||
+      raw.animationMimeType ||
+      raw.mimeType ||
+      raw.contentType ||
+      nestedAnimation?.format ||
+      nestedAnimation?.mimeType ||
+      nestedMedia?.format ||
+      nestedMedia?.mimeType ||
+      nestedAnimAsset?.format ||
+      nestedAnimAsset?.mimeType ||
+      raw.analysis?.format ||
+      ''
+  )
     .toLowerCase()
+    .split(';')[0]
     .trim();
 
-  // 1. Extract the Gift Box icon thumbnail (PNG/WebP/SVG)
+  const rawFileNameHint = String(
+    raw.animationFileName ||
+      raw.fileName ||
+      raw.filename ||
+      raw.originalFileName ||
+      nestedAnimation?.fileName ||
+      nestedMedia?.fileName ||
+      nestedAnimAsset?.fileName ||
+      ''
+  ).trim();
+
+  // 0. Extract Firestore `gift_media_assets` document IDs (when Admin Panel stores chunked assets in Firestore)
+  const thumbnailAssetId = pickFirstAssetId([
+    raw.thumbnailAssetId,
+    raw.iconAssetId,
+    raw.previewAssetId,
+    raw.imageAssetId,
+    raw.pngAssetId,
+    raw.thumbAssetId,
+    raw.thumbnailMediaId,
+    raw.iconMediaId,
+    raw.previewMediaId,
+    raw.thumbnailMediaAssetId,
+    raw.iconMediaAssetId,
+    nestedAssets?.thumbnailAssetId,
+    nestedAssets?.iconAssetId,
+    nestedAssets?.previewAssetId,
+    nestedMedia?.thumbnailAssetId,
+    nestedThumbAsset?.id,
+    nestedThumbAsset?.assetId,
+    nestedThumbObj?.assetId,
+    parseFirestoreGiftAssetId(raw.thumbnailUrl),
+    parseFirestoreGiftAssetId(raw.previewImageUrl),
+    parseFirestoreGiftAssetId(raw.iconUrl),
+  ]);
+  const thumbnailFirestoreUrl = thumbnailAssetId ? toFirestoreGiftAssetUrl(thumbnailAssetId) : '';
+
+  const animationAssetId = pickFirstAssetId([
+    raw.animationAssetId,
+    raw.mediaAssetId,
+    raw.giftMediaAssetId,
+    raw.videoAssetId,
+    raw.webmAssetId,
+    raw.svgaAssetId,
+    raw.mp4AssetId,
+    raw.animationMediaId,
+    raw.animationMediaAssetId,
+    raw.animationChunkAssetId,
+    raw.animationChunkId,
+    raw.fileAssetId,
+    raw.storageAssetId,
+    raw.assetId,
+    raw.mediaId,
+    nestedAnimation?.assetId,
+    nestedAnimation?.mediaAssetId,
+    nestedAnimation?.id,
+    nestedMedia?.animationAssetId,
+    nestedMedia?.assetId,
+    nestedMedia?.mediaAssetId,
+    nestedAssets?.animationAssetId,
+    nestedAssets?.mediaAssetId,
+    nestedAssets?.videoAssetId,
+    nestedAssets?.webmAssetId,
+    nestedAssets?.svgaAssetId,
+    nestedAnimAsset?.id,
+    nestedAnimAsset?.assetId,
+    nestedMediaAsset?.id,
+    nestedMediaAsset?.assetId,
+    parseFirestoreGiftAssetId(raw.optimizedFileUrl),
+    parseFirestoreGiftAssetId(raw.animationUrl),
+    parseFirestoreGiftAssetId(raw.videoUrl),
+    parseFirestoreGiftAssetId(raw.mediaUrl),
+    parseFirestoreGiftAssetId(raw.fileUrl),
+    parseFirestoreGiftAssetId(raw.originalFileUrl),
+  ]);
+  const animationFirestoreUrl = animationAssetId ? toFirestoreGiftAssetUrl(animationAssetId) : '';
+
+  // 1. Extract the Gift Box icon thumbnail (PNG/WebP/SVG/Firestore asset)
   const rawIconIsUrl = isHttpOrAssetUrl(raw.icon) ? raw.icon.trim() : '';
   const pngThumbnailUrl = pickFirstValidUrl([
     raw.thumbnailUrl,
@@ -375,11 +600,19 @@ export function normalizeUnifiedGiftDoc(
     raw.staticIconUrl,
     raw.cardImageUrl,
     raw.previewUrl,
-    raw.thumbnail,
+    typeof raw.thumbnail === 'string' ? raw.thumbnail : '',
     raw.image,
     raw.photoUrl,
     raw.photoURL,
     raw.coverUrl,
+    nestedAssets?.thumbnailUrl,
+    nestedAssets?.iconUrl,
+    nestedAssets?.previewImageUrl,
+    nestedMedia?.thumbnailUrl,
+    nestedThumbObj?.url,
+    nestedThumbAsset?.url,
+    convertStoragePathToHttps(raw.thumbnailStoragePath || raw.thumbnailPath || raw.iconStoragePath),
+    thumbnailFirestoreUrl,
     rawIconIsUrl,
     rawFormat === 'png' || rawFormat === 'static' ? raw.assetUrl : '',
     rawFormat === 'png' || rawFormat === 'static' ? raw.fileUrl : '',
@@ -393,10 +626,18 @@ export function normalizeUnifiedGiftDoc(
       raw.webmUrl,
       raw.videoUrl,
       raw.svgaUrl,
+      raw.svgaFileUrl,
       raw.mp4Url,
       raw.movUrl,
+      raw.gifUrl,
+      raw.lottieUrl,
       raw.animationFileUrl,
       raw.animationAssetUrl,
+      raw.animationSrc,
+      raw.videoSrc,
+      raw.playbackUrl,
+      raw.fullscreenUrl,
+      raw.fullScreenUrl,
       raw.effectUrl,
       raw.giftVideoUrl,
       raw.mediaUrl,
@@ -404,16 +645,37 @@ export function normalizeUnifiedGiftDoc(
       raw.downloadUrl,
       raw.fileUrl,
       raw.originalFileUrl,
+      nestedAnimation?.optimizedFileUrl,
+      nestedAnimation?.url,
+      nestedAnimation?.downloadUrl,
+      nestedAnimation?.fileUrl,
+      nestedMedia?.animationUrl,
+      nestedMedia?.videoUrl,
+      nestedMedia?.url,
+      nestedAssets?.optimizedFileUrl,
+      nestedAssets?.animationUrl,
+      nestedAssets?.videoUrl,
+      nestedAssets?.webmUrl,
+      nestedAssets?.svgaUrl,
+      nestedAnimAsset?.url,
+      nestedMediaAsset?.url,
+      convertStoragePathToHttps(
+        raw.animationStoragePath || raw.animationPath || raw.videoStoragePath || raw.storagePath || raw.filePath
+      ),
+      animationFirestoreUrl,
     ],
     true
   );
 
   // 3. Determine explicit giftKind ('animated' vs 'static') & playable format
-  const inferredFromUrl = inferAnimationFormatFromUrl(animationAssetUrl);
+  const inferredFromUrl =
+    inferAnimationFormatFromUrl(animationAssetUrl) || inferAnimationFormatFromUrl(rawFileNameHint);
   const explicitAnimatedFormat: AdvancedGiftFormat | undefined =
     FORMAT_ALIASES[rawFormat] ||
     inferredFromUrl ||
-    (animationAssetUrl && (rawFormat === 'video' || rawFormat === 'animation') ? 'webm' : undefined) ||
+    (animationAssetUrl && (rawFormat === 'video' || rawFormat === 'animation' || rawFormat === 'animated')
+      ? 'webm'
+      : undefined) ||
     (animationAssetUrl && !isStaticRasterImageUrl(animationAssetUrl) ? 'webm' : undefined);
 
   const giftKind: UnifiedGiftKind =
@@ -488,6 +750,20 @@ export function normalizeUnifiedGiftDoc(
     typeof raw.updatedAtMs !== 'number' ||
     !['draft', 'processing', 'published', 'disabled', 'Active', 'Paused'].includes(String(raw.status || ''));
 
+  const normalizedOptimizedUrl =
+    giftKind === 'animated' && typeof raw.optimizedFileUrl === 'string' && isHttpOrAssetUrl(raw.optimizedFileUrl)
+      ? normalizeDeployedAssetRuntimeUrl(raw.optimizedFileUrl)
+      : giftKind === 'animated'
+      ? animationAssetUrl
+      : undefined;
+
+  const normalizedOriginalUrl =
+    giftKind === 'animated' && typeof raw.originalFileUrl === 'string' && isHttpOrAssetUrl(raw.originalFileUrl)
+      ? normalizeDeployedAssetRuntimeUrl(raw.originalFileUrl)
+      : giftKind === 'animated'
+      ? animationAssetUrl
+      : '';
+
   return {
     id,
     schemaVersion: Number(raw.schemaVersion) || 1,
@@ -500,14 +776,11 @@ export function normalizeUnifiedGiftDoc(
     icon: sanitizeEmojiIcon(raw.icon, giftKind === 'animated' ? '🎬' : '🎁'),
     thumbnailUrl: pngThumbnailUrl || undefined,
     previewImageUrl: pngThumbnailUrl || undefined,
-    originalFileUrl: giftKind === 'animated' ? String(raw.originalFileUrl || animationAssetUrl) : '',
-    optimizedFileUrl:
-      giftKind === 'animated' && typeof raw.optimizedFileUrl === 'string' && raw.optimizedFileUrl.trim()
-        ? raw.optimizedFileUrl.trim()
-        : giftKind === 'animated'
-        ? animationAssetUrl
-        : undefined,
+    thumbnailAssetId: thumbnailAssetId || undefined,
+    originalFileUrl: normalizedOriginalUrl,
+    optimizedFileUrl: normalizedOptimizedUrl,
     animationUrl: giftKind === 'animated' ? animationAssetUrl : '',
+    animationAssetId: animationAssetId || undefined,
     format,
     animationType,
     displayMode,
@@ -784,6 +1057,7 @@ export function subscribeToUnifiedGiftCatalog(
 ): () => void {
   let canonicalById = new Map<string, UnifiedGiftConfig>();
   let legacyById = new Map<string, UnifiedGiftConfig>();
+  let giftCatalogById = new Map<string, UnifiedGiftConfig>();
   let catalogReady = false;
   let explicitlyInitialized = false;
   let disposed = false;
@@ -805,22 +1079,29 @@ export function subscribeToUnifiedGiftCatalog(
     if (disposed) return;
     const merged = new Map<string, UnifiedGiftConfig>();
 
-    // 1. Seed the official Alpha Mate animated gift catalog first so all 10 PNG thumbnails & WEBM
+    // 1. Seed the official Alpha Mate animated gift catalog first so all PNG thumbnails & WEBM
     //    animations are immediately live for every room participant (independent of Admin Panel).
     for (const packGift of ALPHA_MATE_10_ANIMATED_GIFTS) {
       merged.set(packGift.id, packGift);
     }
 
-    // 2. Seed legacy `/advancedGifts` records ONLY when not yet present in canonical `/gifts`
+    // 2. Seed Admin Panel `/giftCatalog` records when present
+    giftCatalogById.forEach((catDoc, id) => {
+      if (!merged.has(id) || catDoc.giftKind === 'animated') {
+        merged.set(id, catDoc);
+      }
+    });
+
+    // 3. Seed `/advancedGifts` records (live Admin additions or unmigrated animated gifts)
     legacyById.forEach((legacyDoc, id) => {
       if (!merged.has(id) || legacyDoc.giftKind === 'animated') {
         merged.set(id, legacyDoc);
       }
     });
 
-    // 3. Canonical `/gifts` records ALWAYS preserve existing gifts and take precedence
+    // 4. Canonical `/gifts` records ALWAYS preserve existing gifts and take precedence
     canonicalById.forEach((docItem, id) => {
-      const legacyMatch = legacyById.get(id);
+      const legacyMatch = legacyById.get(id) || giftCatalogById.get(id);
       const officialPackMatch = ALPHA_MATE_10_GIFT_BY_ID.get(id);
 
       if (officialPackMatch) {
@@ -862,11 +1143,10 @@ export function subscribeToUnifiedGiftCatalog(
       } else if (
         legacyMatch &&
         docItem.giftKind === 'static' &&
-        docItem.needsSchemaSync &&
         legacyMatch.giftKind === 'animated'
       ) {
-        // If a legacy `/gifts` sticker doc shares an ID with an unmigrated `/advancedGifts` doc
-        // and the `/gifts` doc doesn't have the animation URL yet, preserve the animation until synced.
+        // If a `/gifts` doc shares an ID with an animated `/advancedGifts` or `/giftCatalog` doc
+        // and the `/gifts` doc doesn't have the animation URL yet, preserve the animation while respecting status/price.
         merged.set(id, {
           ...legacyMatch,
           name: docItem.name || legacyMatch.name,
@@ -883,7 +1163,7 @@ export function subscribeToUnifiedGiftCatalog(
       }
     });
 
-    // 4. Ensure default 10,000-coin Alpha Mate Test Gift is always present if not overridden in `/gifts`
+    // 5. Ensure default 10,000-coin Alpha Mate Test Gift is always present if not overridden in `/gifts`
     if (!merged.has(ALPHA_MATE_TEST_GIFT_ID)) {
       merged.set(ALPHA_MATE_TEST_GIFT_ID, DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG);
     }
@@ -892,7 +1172,9 @@ export function subscribeToUnifiedGiftCatalog(
     preloadGiftAnimationAssets(sorted, 14);
     onUpdate({
       gifts: sorted,
-      initialized: explicitlyInitialized || (catalogReady && canonicalById.size > 0),
+      initialized:
+        explicitlyInitialized ||
+        (catalogReady && (canonicalById.size > 0 || legacyById.size > 0 || giftCatalogById.size > 0)),
       stats: computeSyncStats(sorted),
     });
 
@@ -905,6 +1187,8 @@ export function subscribeToUnifiedGiftCatalog(
   emit();
 
   let unsubscribeCatalog: (() => void) | null = null;
+  let unsubscribeAdvanced: (() => void) | null = null;
+  let unsubscribeGiftCatalog: (() => void) | null = null;
   let unsubscribeMeta: (() => void) | null = null;
   let activeUid: string | null = null;
   let retriedAfterTokenRefresh = false;
@@ -912,6 +1196,10 @@ export function subscribeToUnifiedGiftCatalog(
   const detachFirestoreListeners = () => {
     unsubscribeCatalog?.();
     unsubscribeCatalog = null;
+    unsubscribeAdvanced?.();
+    unsubscribeAdvanced = null;
+    unsubscribeGiftCatalog?.();
+    unsubscribeGiftCatalog = null;
     unsubscribeMeta?.();
     unsubscribeMeta = null;
   };
@@ -978,10 +1266,11 @@ export function subscribeToUnifiedGiftCatalog(
       }
     );
 
-    // One-time read-only discovery of any unmigrated legacy `/advancedGifts` documents
-    getDocs(collection(db, LEGACY_ADVANCED_GIFTS_COLLECTION))
-      .then((snap) => {
-        if (disposed || snap.empty) return;
+    // Real-time listener on `/advancedGifts` so Admin-added advanced gifts appear & update immediately
+    unsubscribeAdvanced = onSnapshot(
+      collection(db, LEGACY_ADVANCED_GIFTS_COLLECTION),
+      (snap) => {
+        if (disposed) return;
         const nextLegacy = new Map<string, UnifiedGiftConfig>();
         snap.forEach((docSnap) => {
           const data = docSnap.data();
@@ -993,10 +1282,33 @@ export function subscribeToUnifiedGiftCatalog(
         });
         legacyById = nextLegacy;
         emit();
-      })
-      .catch(() => {
-        // Legacy collection empty or unavailable — safe to ignore
-      });
+      },
+      () => {
+        // Optional legacy collection; ignore when empty or restricted
+      }
+    );
+
+    // Real-time listener on `/giftCatalog` (shared Admin Panel catalog collection)
+    unsubscribeGiftCatalog = onSnapshot(
+      collection(db, LEGACY_GIFT_CATALOG_COLLECTION),
+      (snap) => {
+        if (disposed) return;
+        const nextCat = new Map<string, UnifiedGiftConfig>();
+        snap.forEach((docSnap) => {
+          const data = docSnap.data();
+          if (!data) return;
+          nextCat.set(
+            docSnap.id,
+            normalizeUnifiedGiftDoc(docSnap.id, data as Record<string, any>, 'giftCatalog')
+          );
+        });
+        giftCatalogById = nextCat;
+        emit();
+      },
+      () => {
+        // Optional shared catalog collection; ignore when empty or restricted
+      }
+    );
   };
 
   // Attach Firestore gift catalog listeners only once Firebase Auth is ready,
@@ -1141,14 +1453,18 @@ export function preloadGiftAnimationAssets(configs: UnifiedGiftConfig[], maxPrel
     .slice(0, maxPreload);
 
   for (const gift of published) {
-    if (gift.thumbnailUrl && !preloadedAssetUrls.has(gift.thumbnailUrl)) {
+    if (
+      gift.thumbnailUrl &&
+      !isFirestoreGiftAssetUrl(gift.thumbnailUrl) &&
+      !preloadedAssetUrls.has(gift.thumbnailUrl)
+    ) {
       preloadedAssetUrls.add(gift.thumbnailUrl);
       const thumb = new Image();
       thumb.decoding = 'async';
       thumb.src = gift.thumbnailUrl;
     }
     const url = gift.optimizedFileUrl || gift.animationUrl;
-    if (!url || preloadedAssetUrls.has(url)) continue;
+    if (!url || isFirestoreGiftAssetUrl(url) || preloadedAssetUrls.has(url)) continue;
     if (gift.format === 'svg' || gift.format === 'gif') {
       preloadedAssetUrls.add(url);
       const img = new Image();
@@ -1167,18 +1483,15 @@ export function resolvePlayableGiftUrl(config: AdvancedGiftConfig): {
   usedOptimized: boolean;
 } {
   const officialFallback = config.id ? ALPHA_MATE_10_GIFT_BY_ID.get(config.id) : undefined;
+  const assetFallbackUrl = config.animationAssetId
+    ? toFirestoreGiftAssetUrl(config.animationAssetId)
+    : '';
 
   if (config.optimizedFileUrl && config.conversionStatus === 'completed') {
     const normalizedOpt = normalizeDeployedAssetRuntimeUrl(config.optimizedFileUrl);
     if (normalizedOpt && !isEphemeralPreviewOrigin(normalizedOpt)) {
-      const ext = normalizedOpt.toLowerCase().split('?')[0];
-      const effectiveFormat: AdvancedGiftFormat = ext.endsWith('.webm')
-        ? 'webm'
-        : ext.endsWith('.svga')
-        ? 'svga'
-        : ext.endsWith('.mp4')
-        ? 'mp4'
-        : config.format;
+      const effectiveFormat: AdvancedGiftFormat =
+        inferAnimationFormatFromUrl(normalizedOpt) || config.format;
       return {
         url: normalizedOpt,
         effectiveFormat,
@@ -1188,29 +1501,19 @@ export function resolvePlayableGiftUrl(config: AdvancedGiftConfig): {
   }
 
   const candidateUrl = normalizeDeployedAssetRuntimeUrl(
-    config.animationUrl || config.optimizedFileUrl || config.originalFileUrl || ''
+    config.animationUrl || config.optimizedFileUrl || config.originalFileUrl || assetFallbackUrl || ''
   );
   const rawUrl =
     candidateUrl && !isEphemeralPreviewOrigin(candidateUrl)
       ? candidateUrl
+      : assetFallbackUrl
+      ? assetFallbackUrl
       : officialFallback
       ? normalizeDeployedAssetRuntimeUrl(officialFallback.animationUrl)
       : candidateUrl;
 
-  const rawExt = rawUrl.toLowerCase().split('?')[0];
-  const inferredFormat: AdvancedGiftFormat = rawExt.endsWith('.svga')
-    ? 'svga'
-    : rawExt.endsWith('.webm')
-    ? 'webm'
-    : rawExt.endsWith('.mp4')
-    ? 'mp4'
-    : rawExt.endsWith('.mov')
-    ? 'mov'
-    : rawExt.endsWith('.gif')
-    ? 'gif'
-    : rawExt.endsWith('.svg')
-    ? 'svg'
-    : config.format;
+  const inferredFormat: AdvancedGiftFormat =
+    inferAnimationFormatFromUrl(rawUrl) || config.format;
   return {
     url: rawUrl,
     effectiveFormat: inferredFormat,
@@ -1244,6 +1547,17 @@ export function resolveGiftWithOfficialCatalog(
   );
   if (fromCatalog?.advancedConfig) {
     return fromCatalog;
+  }
+
+  // Preserve Admin-added gift animation config already attached on the incoming WebSocket/event payload
+  if (incoming.gift?.advancedConfig) {
+    const cfg = incoming.gift.advancedConfig;
+    const hasPlayableUrl = Boolean(
+      cfg.animationUrl || cfg.optimizedFileUrl || cfg.originalFileUrl || cfg.animationAssetId
+    );
+    if (hasPlayableUrl) {
+      return incoming.gift;
+    }
   }
 
   const fromOfficialById = targetId ? ALPHA_MATE_10_GIFT_BY_ID.get(targetId) : undefined;
@@ -1431,12 +1745,14 @@ export function buildUnifiedGiftFirestorePayload(
     previewImageUrl: safeThumb,
     iconUrl: safeThumb,
     imageUrl: safeThumb,
+    thumbnailAssetId: config.thumbnailAssetId || undefined,
     format: giftKind === 'animated' ? safeAnimFormat : 'static',
     animationFormat: giftKind === 'animated' ? safeAnimFormat : 'static',
     animationType: safeAnimType,
     originalFileUrl: resolvedOriginalAnimUrl,
     optimizedFileUrl: resolvedOptimizedAnimUrl,
     animationUrl: giftKind === 'animated' ? rawAnimUrl : '',
+    animationAssetId: giftKind === 'animated' ? config.animationAssetId || undefined : undefined,
     videoUrl:
       giftKind === 'animated' && (safeAnimFormat === 'webm' || safeAnimFormat === 'mp4' || safeAnimFormat === 'mov')
         ? rawAnimUrl

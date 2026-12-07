@@ -1,11 +1,11 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { B as Shield, Ct as MessageCircle, Fn as Check, J as Search, Jt as Gift, Mn as ChevronRight, Qn as ArrowUp, V as ShieldCheck, _ as UserCheck, bt as MicOff, f as Users, g as UserPlus, hn as Crown, j as Sparkles, m as UserX, n as X, nr as ArrowDown, or as require_react, qn as Ban, sn as ExternalLink, vn as Copy, yt as Mic } from "./vendor-icons-r8jka7Vp.js";
-import { K as realtimeSocket, ct as safeImageSrc, j as fetchUserFollowCounts } from "./AppContext-DM1ogRH7.js";
+import { K as realtimeSocket, ct as safeImageSrc, j as fetchUserFollowCounts } from "./AppContext-Dw8gOyWc.js";
 import { $ as doc, B as orderBy, K as setDoc, L as limit, Q as collection, W as query, j as addDoc, rt as serverTimestamp, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
-import { Dt as subscribeToPublicUserProfile, F as isFirestoreQuotaExceeded, G as notifyFirestoreQuotaExceeded, I as isFirestoreQuotaExceededError, a as OperationType, cn as resolveUserBlueTickVerified, h as db, k as handleFirestoreError, ln as resolveUserGreenTickVerified, u as auth } from "./firebase-aVkCN-J6.js";
+import { Dt as subscribeToPublicUserProfile, F as isFirestoreQuotaExceeded, G as notifyFirestoreQuotaExceeded, I as isFirestoreQuotaExceededError, a as OperationType, cn as resolveUserBlueTickVerified, h as db, k as handleFirestoreError, ln as resolveUserGreenTickVerified, u as auth } from "./firebase-xnpQw33-.js";
 import { r as require_jsx_runtime } from "./vendor-motion-Doj-B-Cr.js";
-import { C as copyToClipboard, D as VipAvatarFrame, O as LevelBadgeIcon, S as subscribeGiftMediaCache, g as getGiftPrimaryAnimationUrl, h as getGiftMediaCacheSnapshot, n as VerificationTicks } from "./index-CnXk5vyQ.js";
-import { n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-BszuHQqt.js";
+import { C as subscribeGiftMediaCache, O as VipAvatarFrame, _ as getGiftPrimaryAnimationUrl, b as isGiftAnimationCached, g as getGiftMediaCacheSnapshot, k as LevelBadgeIcon, n as VerificationTicks, w as copyToClipboard } from "./index-BgA88l0A.js";
+import { n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-CrNJG5_v.js";
 // src/components/live/UserActionSheetModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();
@@ -805,7 +805,7 @@ var FastGiftDrawerInner = ({ isOpen, mode, gifts, selectedGift, coins, recipient
 						return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(FastGiftCard, {
 							gift: g,
 							isSelected: selectedGift.id === g.id,
-							isCached: Boolean(animUrl && cacheSnapshot.cachedUrls.has(animUrl)),
+							isCached: Boolean(animUrl && (cacheSnapshot.cachedUrls.has(animUrl) || isGiftAnimationCached(g))),
 							isDownloading: Boolean(animUrl && cacheSnapshot.downloadingUrls.has(animUrl)),
 							showTierBadges: mode === "live",
 							onSelect: handleSelectGift
@@ -916,8 +916,15 @@ function compactGiftForSocket(gift) {
 			"giftKind",
 			"format",
 			"animationFormat",
+			"animationAssetId",
+			"thumbnailAssetId",
+			"displayMode",
+			"transparencyStatus",
+			"conversionStatus",
 			"durationMs",
 			"loop",
+			"playbackSpeed",
+			"position",
 			"placement",
 			"scale",
 			"opacity",
@@ -927,16 +934,22 @@ function compactGiftForSocket(gift) {
 			"rarity",
 			"playbackMode",
 			"blendMode",
+			"edgeFeather",
+			"enableParticles",
+			"enableSound",
 			"chromaKey"
 		]) if (cfg[k] !== void 0) compactCfg[k] = cfg[k];
 		for (const k of [
 			"assetUrl",
 			"animationUrl",
+			"optimizedFileUrl",
+			"originalFileUrl",
 			"mediaUrl",
 			"videoUrl",
 			"svgaUrl",
 			"lottieUrl",
 			"thumbnailUrl",
+			"previewImageUrl",
 			"soundUrl"
 		]) {
 			const cleaned = sanitizeSocketMediaUrl(cfg[k]);

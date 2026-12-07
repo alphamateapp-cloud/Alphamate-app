@@ -1,7 +1,16 @@
-import { Capacitor } from '@capacitor/core';
+import { Capacitor, CapacitorHttp } from '@capacitor/core';
 import { Gift } from '../types';
 import { smartNetworkService } from './smartNetworkService';
 import { normalizeDeployedAssetRuntimeUrl } from './giftAnimationEngine';
+import {
+  dataUriToBlob,
+  decodeBase64ToUint8Array,
+  isFirestoreGiftAssetUrl,
+  loadFirestoreGiftMediaAsset,
+  parseFirestoreGiftAssetId,
+  sniffMimeTypeFromBytes,
+  toFirestoreGiftAssetUrl,
+} from './firestoreGiftMedia';
 
 /**
  * Persistent On-Device Gift Media Cache (IndexedDB + In-Memory Blob URL Registry).
@@ -81,11 +90,25 @@ function isInvalidMediaMimeType(mimeType: string | undefined | null): boolean {
   );
 }
 
+function isCacheableDataUri(url: string): boolean {
+  const lower = url.toLowerCase();
+  return (
+    lower.startsWith('data:video/') ||
+    lower.startsWith('data:image/gif') ||
+    lower.startsWith('data:image/svg+xml') ||
+    lower.startsWith('data:application/')
+  );
+}
+
 function isCacheableUrl(url: string | undefined | null): url is string {
   if (!url || typeof url !== 'string') return false;
   const trimmed = normalizeDeployedAssetRuntimeUrl(url.trim());
   if (!trimmed) return false;
-  if (trimmed.startsWith('blob:') || trimmed.startsWith('data:')) return false;
+  if (trimmed.startsWith('blob:')) return false;
+  if (isFirestoreGiftAssetUrl(trimmed)) return true;
+  if (trimmed.startsWith('data:')) {
+    return isCacheableDataUri(trimmed);
+  }
   // On native Android/iOS Capacitor, `/assets/...` files are ALREADY stored locally inside the APK.
   // Streaming them directly avoids 10MB RAM/IndexedDB cloning and OOM stalls.
   if (Capacitor.isNativePlatform() && isBundledLocalAssetUrl(trimmed)) {
@@ -238,7 +261,8 @@ async function writeRecordToDb(record: CachedMediaRecord): Promise<void> {
  */
 export function getCachedGiftMediaUrlSync(remoteUrl: string): string | null {
   if (!remoteUrl) return null;
-  return memoryObjectUrls.get(remoteUrl) || null;
+  const normalized = normalizeDeployedAssetRuntimeUrl(remoteUrl);
+  return memoryObjectUrls.get(normalized) || memoryObjectUrls.get(remoteUrl) || null;
 }
 
 /**
@@ -247,9 +271,10 @@ export function getCachedGiftMediaUrlSync(remoteUrl: string): string | null {
  * so the next play is 100% instant and never hits the network.
  */
 export async function resolveCachedGiftMediaUrl(
-  remoteUrl: string,
-  options?: { giftId?: string; autoCache?: boolean }
+  rawRemoteUrl: string,
+  options?: { giftId?: string; autoCache?: boolean; awaitVirtualAsset?: boolean }
 ): Promise<{ playableUrl: string; fromCache: boolean }> {
+  const remoteUrl = normalizeDeployedAssetRuntimeUrl(rawRemoteUrl);
   if (!isCacheableUrl(remoteUrl)) {
     return { playableUrl: remoteUrl, fromCache: false };
   }
@@ -269,6 +294,16 @@ export async function resolveCachedGiftMediaUrl(
     return { playableUrl: objectUrl, fromCache: true };
   }
 
+  // Virtual Firestore `gift_media_assets` URIs cannot be passed directly to <video>/<img>;
+  // materialize & cache them to a local Blob URL when requested.
+  if (isFirestoreGiftAssetUrl(remoteUrl) && options?.awaitVirtualAsset !== false) {
+    const materialized = await downloadMediaUrlToCache(remoteUrl, options?.giftId || 'gift');
+    if (materialized) {
+      return { playableUrl: materialized, fromCache: true };
+    }
+    return { playableUrl: '', fromCache: false };
+  }
+
   if (options?.autoCache !== false) {
     // Download & persist in background without blocking first playback
     void downloadMediaUrlToCache(remoteUrl, options?.giftId || 'gift');
@@ -277,8 +312,115 @@ export async function resolveCachedGiftMediaUrl(
   return { playableUrl: remoteUrl, fromCache: false };
 }
 
+async function fetchRemoteMediaBlobWithFallbacks(
+  remoteUrl: string
+): Promise<{ blob: Blob; contentType: string } | null> {
+  const maxAttempts = 2;
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timeoutHandle = controller ? setTimeout(() => controller.abort(), 28_000) : null;
+    try {
+      const response = await fetch(remoteUrl, {
+        mode: 'cors',
+        credentials: 'omit',
+        signal: controller?.signal,
+      }).catch(() =>
+        fetch(remoteUrl, {
+          signal: controller?.signal,
+        })
+      );
+      if (response.ok) {
+        const headerContentType = response.headers.get('content-type') || '';
+        if (isInvalidMediaMimeType(headerContentType)) {
+          // Never cache SPA HTML fallback pages or JSON errors as media blobs
+          break;
+        }
+        const downloaded = await response.blob();
+        const resolvedMime = downloaded?.type || headerContentType || 'application/octet-stream';
+        if (downloaded && downloaded.size > 0 && !isInvalidMediaMimeType(resolvedMime)) {
+          return { blob: downloaded, contentType: resolvedMime };
+        }
+      }
+    } catch {
+      // Fall through to CORS-proof fallback or retry
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
+
+    // Fallback for CORS-restricted Firebase Storage / R2 / CDN HTTPS URLs
+    if (/^https:\/\//i.test(remoteUrl)) {
+      if (Capacitor.isNativePlatform()) {
+        try {
+          const nativeRes = await CapacitorHttp.get({
+            url: remoteUrl,
+            responseType: 'blob',
+          });
+          if (nativeRes.status >= 200 && nativeRes.status < 300 && nativeRes.data) {
+            const ct =
+              nativeRes.headers?.['content-type'] ||
+              nativeRes.headers?.['Content-Type'] ||
+              'application/octet-stream';
+            if (!isInvalidMediaMimeType(ct)) {
+              if (typeof nativeRes.data === 'string' && nativeRes.data.length > 0) {
+                const bytes = decodeBase64ToUint8Array(nativeRes.data);
+                if (bytes.byteLength > 0) {
+                  const sniffedMime = sniffMimeTypeFromBytes(bytes, ct);
+                  const copy = new Uint8Array(bytes.byteLength);
+                  copy.set(bytes);
+                  return {
+                    blob: new Blob([copy.buffer], { type: sniffedMime }),
+                    contentType: sniffedMime,
+                  };
+                }
+              } else if (nativeRes.data instanceof Blob && nativeRes.data.size > 0) {
+                return { blob: nativeRes.data, contentType: nativeRes.data.type || ct };
+              }
+            }
+          }
+        } catch {
+          // ignore native fallback failure and retry
+        }
+      } else {
+        try {
+          const proxyController = typeof AbortController !== 'undefined' ? new AbortController() : null;
+          const proxyTimeout = proxyController ? setTimeout(() => proxyController.abort(), 28_000) : null;
+          try {
+            const proxyUrl = `/api/gifts/media-proxy?url=${encodeURIComponent(remoteUrl)}`;
+            const proxyRes = await fetch(proxyUrl, {
+              credentials: 'omit',
+              signal: proxyController?.signal,
+            });
+            if (proxyRes.ok) {
+              const headerCt = proxyRes.headers.get('content-type') || '';
+              if (!isInvalidMediaMimeType(headerCt)) {
+                const downloaded = await proxyRes.blob();
+                const resolvedMime = downloaded?.type || headerCt || 'application/octet-stream';
+                if (downloaded && downloaded.size > 0 && !isInvalidMediaMimeType(resolvedMime)) {
+                  return { blob: downloaded, contentType: resolvedMime };
+                }
+              }
+            }
+          } finally {
+            if (proxyTimeout) clearTimeout(proxyTimeout);
+          }
+        } catch {
+          // ignore proxy fallback error
+        }
+      }
+    }
+
+    if (attempt < maxAttempts) {
+      await new Promise((r) => setTimeout(r, 700 * attempt));
+    }
+  }
+
+  return null;
+}
+
 /**
- * Downloads a single remote media URL into persistent IndexedDB cache and returns its Blob URL.
+ * Downloads a single remote media URL, Firestore `gift_media_assets` chunked asset, or data URI
+ * into persistent IndexedDB cache and returns its local Blob ObjectURL.
  */
 export async function downloadMediaUrlToCache(
   rawRemoteUrl: string,
@@ -295,7 +437,7 @@ export async function downloadMediaUrlToCache(
 
   const task = (async (): Promise<string | null> => {
     try {
-      // Check IndexedDB first before hitting network
+      // Check IndexedDB first before hitting Firestore / network
       const existingDb = await readRecordFromDb(remoteUrl);
       if (existingDb?.blob) {
         const objUrl = URL.createObjectURL(existingDb.blob);
@@ -309,46 +451,34 @@ export async function downloadMediaUrlToCache(
       downloadingUrls.add(remoteUrl);
       notifyListeners();
 
-      // Retry up to 2 times with a generous per-attempt timeout so slow 2G/3G networks
-      // still download the complete WebM blob reliably for stutter-free full-duration playback.
       let blob: Blob | null = null;
       let contentType = 'application/octet-stream';
-      const maxAttempts = 2;
 
-      for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-        const timeoutHandle = controller ? setTimeout(() => controller.abort(), 28_000) : null;
-        try {
-          const response = await fetch(remoteUrl, {
-            mode: 'cors',
-            credentials: 'omit',
-            signal: controller?.signal,
-          }).catch(() =>
-            fetch(remoteUrl, {
-              signal: controller?.signal,
-            })
-          );
-          if (response.ok) {
-            const headerContentType = response.headers.get('content-type') || '';
-            if (isInvalidMediaMimeType(headerContentType)) {
-              // Never cache SPA HTML fallback pages or JSON errors as media blobs
-              break;
-            }
-            const downloaded = await response.blob();
-            const resolvedMime = downloaded?.type || headerContentType || 'application/octet-stream';
-            if (downloaded && downloaded.size > 0 && !isInvalidMediaMimeType(resolvedMime)) {
-              blob = downloaded;
-              contentType = resolvedMime;
-              break;
-            }
+      const firestoreAssetId = parseFirestoreGiftAssetId(remoteUrl);
+      if (firestoreAssetId) {
+        // Reassemble Admin-uploaded media from Firestore `gift_media_assets/{assetId}` + `chunks`
+        const loaded = await loadFirestoreGiftMediaAsset(firestoreAssetId);
+        if (loaded?.blob && loaded.blob.size > 0 && !isInvalidMediaMimeType(loaded.mimeType)) {
+          blob = loaded.blob;
+          contentType = loaded.mimeType || loaded.blob.type || 'application/octet-stream';
+        } else if (loaded?.remoteUrl) {
+          const fetched = await fetchRemoteMediaBlobWithFallbacks(loaded.remoteUrl);
+          if (fetched) {
+            blob = fetched.blob;
+            contentType = fetched.contentType;
           }
-        } catch {
-          // Retry once after short backoff on weak network drop
-        } finally {
-          if (timeoutHandle) clearTimeout(timeoutHandle);
         }
-        if (attempt < maxAttempts) {
-          await new Promise((r) => setTimeout(r, 700 * attempt));
+      } else if (remoteUrl.startsWith('data:')) {
+        const decoded = dataUriToBlob(remoteUrl);
+        if (decoded && decoded.blob.size > 0 && !isInvalidMediaMimeType(decoded.mimeType)) {
+          blob = decoded.blob;
+          contentType = decoded.mimeType;
+        }
+      } else {
+        const fetched = await fetchRemoteMediaBlobWithFallbacks(remoteUrl);
+        if (fetched) {
+          blob = fetched.blob;
+          contentType = fetched.contentType;
         }
       }
 
@@ -392,17 +522,24 @@ export function getGiftPrimaryAnimationUrl(gift: Gift): string {
   if (cfg.optimizedFileUrl && cfg.conversionStatus === 'completed') {
     return normalizeDeployedAssetRuntimeUrl(cfg.optimizedFileUrl);
   }
+  const fallbackAsset = cfg.animationAssetId ? toFirestoreGiftAssetUrl(cfg.animationAssetId) : '';
   return normalizeDeployedAssetRuntimeUrl(
-    cfg.animationUrl || cfg.optimizedFileUrl || cfg.originalFileUrl || ''
+    cfg.animationUrl || cfg.optimizedFileUrl || cfg.originalFileUrl || fallbackAsset || ''
   );
 }
 
 /**
- * Downloads a gift's animation asset (and PNG thumbnail if present) into local device cache.
+ * Downloads a gift's animation asset (and PNG/Firestore thumbnail if present) into local device cache.
  */
 export async function downloadGiftToLocalCache(gift: Gift): Promise<boolean> {
   const animUrl = getGiftPrimaryAnimationUrl(gift);
-  const thumbUrl = gift.thumbnailUrl || gift.advancedConfig?.thumbnailUrl || '';
+  const rawThumbUrl =
+    gift.thumbnailUrl ||
+    gift.advancedConfig?.thumbnailUrl ||
+    (gift.advancedConfig?.thumbnailAssetId
+      ? toFirestoreGiftAssetUrl(gift.advancedConfig.thumbnailAssetId)
+      : '');
+  const thumbUrl = normalizeDeployedAssetRuntimeUrl(rawThumbUrl);
   const tasks: Array<Promise<string | null>> = [];
 
   if (isCacheableUrl(animUrl)) {
@@ -412,7 +549,10 @@ export async function downloadGiftToLocalCache(gift: Gift): Promise<boolean> {
     tasks.push(downloadMediaUrlToCache(thumbUrl, `${gift.id}_thumb`));
   }
 
-  if (tasks.length === 0) return false;
+  if (tasks.length === 0) {
+    // Bundled local APK assets on native Capacitor are already stored on device
+    return Capacitor.isNativePlatform() && isBundledLocalAssetUrl(animUrl);
+  }
   const results = await Promise.all(tasks);
   return results.some((r) => Boolean(r));
 }
@@ -603,6 +743,9 @@ export function cacheMediaUrlAfterPlayback(remoteUrl: string, giftId: string): v
 export function isGiftAnimationCached(gift: Gift): boolean {
   const animUrl = getGiftPrimaryAnimationUrl(gift);
   if (!animUrl) return false;
+  if (Capacitor.isNativePlatform() && isBundledLocalAssetUrl(animUrl)) {
+    return true;
+  }
   return cachedUrls.has(animUrl) || memoryObjectUrls.has(animUrl);
 }
 

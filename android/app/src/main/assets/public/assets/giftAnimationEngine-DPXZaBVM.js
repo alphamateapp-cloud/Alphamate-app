@@ -1,7 +1,7 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { or as require_react } from "./vendor-icons-r8jka7Vp.js";
-import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, Q as collection, Y as writeBatch, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
-import { a as OperationType, h as db, k as handleFirestoreError, u as auth } from "./firebase-aVkCN-J6.js";
+import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, N as getDoc, Q as collection, Y as writeBatch, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
+import { a as OperationType, h as db, k as handleFirestoreError, pn as firebase_applet_config_default, u as auth } from "./firebase-xnpQw33-.js";
 // src/services/smartNetworkService.ts
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var POLICIES = {
@@ -944,12 +944,447 @@ var ALPHA_MATE_10_ANIMATED_GIFTS = ALPHA_MATE_10_GIFT_SEEDS.map((seed) => ({
 	needsSchemaSync: true
 }));
 var ALPHA_MATE_10_GIFT_BY_ID = new Map(ALPHA_MATE_10_ANIMATED_GIFTS.map((gift) => [gift.id, gift]));
+// src/services/firestoreGiftMedia.ts
+/**
+* Canonical virtual URI scheme representing a gift animation or thumbnail stored in
+* Firestore's shared `gift_media_assets/{assetId}` collection (with optional `chunks` subcollection).
+*
+* Used by the shared Alpha Mate Admin Panel when uploading WebM / MP4 / MOV / SVGA / GIF / SVG / PNG
+* assets directly into Firestore without requiring external object storage.
+*/
+var FIRESTORE_GIFT_MEDIA_COLLECTION = "gift_media_assets";
+var FIRESTORE_GIFT_MEDIA_SCHEME = "firestore-asset://gift_media_assets/";
+var ASSET_URI_PATTERNS = [
+	/^firestore-asset:\/\/gift_media_assets\/([^?#]+)/i,
+	/^firestore:\/\/gift_media_assets\/([^?#]+)/i,
+	/^firestore-media:\/\/(?:gift_media_assets\/)?([^?#]+)/i,
+	/^firestore-chunk:\/\/(?:gift_media_assets\/)?([^?#]+)/i,
+	/^gift-media-asset:\/\/([^?#]+)/i,
+	/^gift-media:\/\/([^?#]+)/i,
+	/^gift-asset:\/\/([^?#]+)/i,
+	/^media-asset:\/\/([^?#]+)/i,
+	/^asset:\/\/(?:gift_media_assets\/)?([^?#]+)/i,
+	/^\/?gift_media_assets\/([^?#]+)/i
+];
+function toFirestoreGiftAssetUrl(assetId) {
+	const cleanId = parseFirestoreGiftAssetId(assetId) || String(assetId || "").trim();
+	if (!cleanId) return "";
+	return `${FIRESTORE_GIFT_MEDIA_SCHEME}${encodeURIComponent(cleanId)}`;
+}
+function parseFirestoreGiftAssetId(raw) {
+	if (typeof raw !== "string") return null;
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	for (const pattern of ASSET_URI_PATTERNS) {
+		const match = trimmed.match(pattern);
+		if (match && match[1]) {
+			const candidate = match[1].replace(/\/+$/, "").trim();
+			if (!candidate) continue;
+			try {
+				return decodeURIComponent(candidate);
+			} catch {
+				return candidate;
+			}
+		}
+	}
+	return null;
+}
+function isFirestoreGiftAssetUrl(raw) {
+	return parseFirestoreGiftAssetId(raw) !== null;
+}
+function normalizeFirestoreGiftAssetUrl(raw) {
+	const id = parseFirestoreGiftAssetId(raw);
+	return id ? toFirestoreGiftAssetUrl(id) : null;
+}
+function inferMimeTypeFromHints(mimeHint, fileName, formatHint) {
+	const mime = String(mimeHint || "").toLowerCase().trim();
+	if (mime && mime !== "application/octet-stream" && mime !== "binary/octet-stream" && (mime.startsWith("video/") || mime.startsWith("image/") || mime.includes("svga"))) return mime.split(";")[0].trim();
+	const fmt = String(formatHint || "").toLowerCase().trim();
+	const lowerName = String(fileName || "").toLowerCase().trim();
+	const combined = `${fmt} ${lowerName}`;
+	if (fmt === "webm" || lowerName.endsWith(".webm")) return "video/webm";
+	if (fmt === "mp4" || lowerName.endsWith(".mp4")) return "video/mp4";
+	if (fmt === "mov" || lowerName.endsWith(".mov")) return "video/quicktime";
+	if (fmt === "gif" || lowerName.endsWith(".gif")) return "image/gif";
+	if (fmt === "svg" || lowerName.endsWith(".svg")) return "image/svg+xml";
+	if (fmt === "png" || lowerName.endsWith(".png")) return "image/png";
+	if (fmt === "jpg" || fmt === "jpeg" || lowerName.endsWith(".jpg") || lowerName.endsWith(".jpeg")) return "image/jpeg";
+	if (fmt === "webp" || lowerName.endsWith(".webp")) return "image/webp";
+	if (fmt === "svga" || lowerName.endsWith(".svga") || combined.includes("svga")) return "application/octet-stream";
+	return mime || "application/octet-stream";
+}
+function sniffMimeTypeFromBytes(bytes, fallbackMime = "application/octet-stream") {
+	if (!bytes || bytes.length < 4) return fallbackMime;
+	const b0 = bytes[0];
+	const b1 = bytes[1];
+	const b2 = bytes[2];
+	const b3 = bytes[3];
+	if (b0 === 26 && b1 === 69 && b2 === 223 && b3 === 163) return "video/webm";
+	if (bytes.length >= 12 && bytes[4] === 102 && bytes[5] === 116 && bytes[6] === 121 && bytes[7] === 112) return String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]).toLowerCase() === "qt  " ? "video/quicktime" : "video/mp4";
+	if (b0 === 137 && b1 === 80 && b2 === 78 && b3 === 71) return "image/png";
+	if (b0 === 71 && b1 === 73 && b2 === 70 && b3 === 56) return "image/gif";
+	if (b0 === 255 && b1 === 216 && b2 === 255) return "image/jpeg";
+	if (bytes.length >= 12 && b0 === 82 && b1 === 73 && b2 === 70 && b3 === 70 && bytes[8] === 87 && bytes[9] === 69 && bytes[10] === 66 && bytes[11] === 80) return "image/webp";
+	try {
+		const head = new TextDecoder("utf-8", { fatal: false }).decode(bytes.subarray(0, Math.min(256, bytes.length))).trim().toLowerCase();
+		if (head.startsWith("<svg") || head.startsWith("<?xml") && head.includes("<svg")) return "image/svg+xml";
+	} catch {}
+	return fallbackMime;
+}
+function hasRecognizableMediaSignature(bytes) {
+	if (!bytes || bytes.length < 4) return false;
+	if (sniffMimeTypeFromBytes(bytes, "")) return true;
+	if (bytes[0] === 120 && (bytes[1] === 1 || bytes[1] === 94 || bytes[1] === 156 || bytes[1] === 218)) return true;
+	if (bytes[0] === 80 && bytes[1] === 75 && bytes[2] === 3 && bytes[3] === 4) return true;
+	return false;
+}
+function inferFormatFromMimeType(mimeType) {
+	const clean = String(mimeType || "").toLowerCase().split(";")[0].trim();
+	if (clean === "video/webm") return "webm";
+	if (clean === "video/mp4") return "mp4";
+	if (clean === "video/quicktime") return "mov";
+	if (clean === "image/gif") return "gif";
+	if (clean === "image/svg+xml") return "svg";
+	if (clean.includes("svga")) return "svga";
+}
+function decodeBase64ToUint8Array(rawBase64) {
+	let clean = rawBase64.trim();
+	const dataHeaderIdx = clean.indexOf(",");
+	if (clean.startsWith("data:") && dataHeaderIdx !== -1) clean = clean.slice(dataHeaderIdx + 1);
+	clean = clean.replace(/\s+/g, "").replace(/-/g, "+").replace(/_/g, "/");
+	const mod = clean.length % 4;
+	if (mod === 2) clean += "==";
+	else if (mod === 3) clean += "=";
+	const binaryStr = atob(clean);
+	const len = binaryStr.length;
+	const out = new Uint8Array(len);
+	for (let i = 0; i < len; i += 1) out[i] = binaryStr.charCodeAt(i);
+	return out;
+}
+function dataUriToBlob(dataUri) {
+	try {
+		const trimmed = String(dataUri || "").trim();
+		if (!trimmed.startsWith("data:")) return null;
+		const commaIdx = trimmed.indexOf(",");
+		if (commaIdx === -1) return null;
+		const header = trimmed.slice(5, commaIdx);
+		const payload = trimmed.slice(commaIdx + 1);
+		const isBase64 = /;base64$/i.test(header) || header.toLowerCase().includes(";base64");
+		const rawMime = header.split(";")[0]?.trim() || "application/octet-stream";
+		if (isBase64) {
+			const bytes = decodeBase64ToUint8Array(payload);
+			const mimeType = sniffMimeTypeFromBytes(bytes, rawMime);
+			const copy = new Uint8Array(bytes.byteLength);
+			copy.set(bytes);
+			return {
+				blob: new Blob([copy.buffer], { type: mimeType }),
+				mimeType
+			};
+		}
+		return {
+			blob: new Blob([decodeURIComponent(payload)], { type: rawMime || "text/plain;charset=utf-8" }),
+			mimeType: rawMime || "text/plain"
+		};
+	} catch {
+		return null;
+	}
+}
+function concatUint8Arrays(parts) {
+	let total = 0;
+	for (const part of parts) total += part.byteLength;
+	const merged = new Uint8Array(total);
+	let offset = 0;
+	for (const part of parts) {
+		merged.set(part, offset);
+		offset += part.byteLength;
+	}
+	return merged;
+}
+function extractChunkOrder(docId, data, fallbackIndex) {
+	const numericCandidates = [
+		data.index,
+		data.chunkIndex,
+		data.order,
+		data.seq,
+		data.sequence,
+		data.part,
+		data.partIndex,
+		data.chunkNumber,
+		data.number
+	];
+	for (const cand of numericCandidates) {
+		const n = Number(cand);
+		if (Number.isFinite(n)) return n;
+	}
+	const idDigits = docId.match(/(\d+)$/);
+	if (idDigits && idDigits[1]) {
+		const parsed = Number(idDigits[1]);
+		if (Number.isFinite(parsed)) return parsed;
+	}
+	return fallbackIndex;
+}
+function extractChunkPayload(data) {
+	const candidates = [
+		data.data,
+		data.chunk,
+		data.chunkData,
+		data.base64,
+		data.base64Chunk,
+		data.content,
+		data.payload,
+		data.bytes,
+		data.binary,
+		data.value,
+		data.text
+	];
+	for (const cand of candidates) {
+		if (typeof cand === "string" && cand.length > 0) return cand;
+		if (cand instanceof Uint8Array && cand.byteLength > 0) return cand;
+		if (cand && typeof cand.toUint8Array === "function") {
+			const bytes = cand.toUint8Array();
+			if (bytes && bytes.byteLength > 0) return bytes;
+		}
+	}
+	return null;
+}
+function decodeStringChunksToBytes(chunks, preferPerChunk = false) {
+	if (chunks.length === 0) return null;
+	let headerMime;
+	const cleanedChunks = chunks.map((chunk, idx) => {
+		let s = chunk.trim();
+		if (idx === 0 && s.startsWith("data:")) {
+			const match = s.match(/^data:([^;,\s]+)(?:;base64)?,/i);
+			if (match && match[1]) headerMime = match[1].toLowerCase().trim();
+			const commaIdx = s.indexOf(",");
+			if (commaIdx !== -1) s = s.slice(commaIdx + 1);
+		}
+		return s;
+	});
+	const intermediateHasPadding = cleanedChunks.slice(0, Math.max(0, cleanedChunks.length - 1)).some((c) => c.trim().endsWith("="));
+	const tryConcatenated = () => {
+		try {
+			const joined = cleanedChunks.join("");
+			if (!joined) return null;
+			return decodeBase64ToUint8Array(joined);
+		} catch {
+			return null;
+		}
+	};
+	const tryPerChunk = () => {
+		try {
+			const arrays = [];
+			for (const c of cleanedChunks) {
+				if (!c) continue;
+				arrays.push(decodeBase64ToUint8Array(c));
+			}
+			if (arrays.length === 0) return null;
+			return concatUint8Arrays(arrays);
+		} catch {
+			return null;
+		}
+	};
+	if (preferPerChunk || intermediateHasPadding) {
+		const perChunkBytes = tryPerChunk();
+		if (perChunkBytes && perChunkBytes.byteLength > 0) return {
+			bytes: perChunkBytes,
+			headerMime
+		};
+		const concatBytes = tryConcatenated();
+		if (concatBytes && concatBytes.byteLength > 0) return {
+			bytes: concatBytes,
+			headerMime
+		};
+		return null;
+	}
+	const concatBytes = tryConcatenated();
+	if (concatBytes && concatBytes.byteLength > 0) {
+		if (hasRecognizableMediaSignature(concatBytes) || chunks.length === 1) return {
+			bytes: concatBytes,
+			headerMime
+		};
+		const perChunkBytes = tryPerChunk();
+		if (perChunkBytes && perChunkBytes.byteLength > 0 && hasRecognizableMediaSignature(perChunkBytes)) return {
+			bytes: perChunkBytes,
+			headerMime
+		};
+		return {
+			bytes: concatBytes,
+			headerMime
+		};
+	}
+	const perChunkBytes = tryPerChunk();
+	if (perChunkBytes && perChunkBytes.byteLength > 0) return {
+		bytes: perChunkBytes,
+		headerMime
+	};
+	return null;
+}
+/**
+* Loads and reassembles a gift media asset stored in Firestore `gift_media_assets/{assetId}`
+* (supporting both inline payloads and chunked `gift_media_assets/{assetId}/chunks/*` subcollections).
+*/
+async function loadFirestoreGiftMediaAsset(assetIdOrUrl) {
+	const assetId = parseFirestoreGiftAssetId(assetIdOrUrl) || String(assetIdOrUrl || "").trim();
+	if (!assetId) return null;
+	try {
+		const metaRef = doc(db, FIRESTORE_GIFT_MEDIA_COLLECTION, assetId);
+		const metaSnap = await getDoc(metaRef);
+		const meta = metaSnap.exists() ? metaSnap.data() : {};
+		const fileName = String(meta.fileName || meta.filename || meta.originalFileName || meta.name || "").trim();
+		const formatHint = String(meta.format || meta.animationFormat || meta.ext || meta.extension || "").toLowerCase().replace(/^\./, "").trim();
+		const baseMime = inferMimeTypeFromHints(meta.mimeType || meta.contentType || meta.type || meta.fileType, fileName, formatHint);
+		const redirectUrl = [
+			meta.downloadUrl,
+			meta.url,
+			meta.fileUrl,
+			meta.publicUrl,
+			meta.storageUrl
+		].find((u) => typeof u === "string" && /^https?:\/\//i.test(u.trim()));
+		if (typeof redirectUrl === "string" && redirectUrl.trim()) return {
+			remoteUrl: redirectUrl.trim(),
+			mimeType: baseMime,
+			fileName: fileName || void 0,
+			format: inferFormatFromMimeType(baseMime)
+		};
+		const inlinePayload = extractChunkPayload({
+			data: meta.dataUrl || meta.base64Data || meta.data || meta.base64 || meta.content || meta.payload,
+			bytes: meta.bytes || meta.binary
+		});
+		const declaredChunks = Number(meta.chunkCount ?? meta.totalChunks ?? meta.chunksCount ?? 0);
+		if (inlinePayload && (!Number.isFinite(declaredChunks) || declaredChunks <= 1)) {
+			if (inlinePayload instanceof Uint8Array) {
+				const mimeType = sniffMimeTypeFromBytes(inlinePayload, baseMime);
+				const copy = new Uint8Array(inlinePayload.byteLength);
+				copy.set(inlinePayload);
+				return {
+					blob: new Blob([copy.buffer], { type: mimeType }),
+					mimeType,
+					fileName: fileName || void 0,
+					format: inferFormatFromMimeType(mimeType)
+				};
+			}
+			if (inlinePayload.startsWith("data:")) {
+				const decoded = dataUriToBlob(inlinePayload);
+				if (decoded && decoded.blob.size > 0) return {
+					blob: decoded.blob,
+					mimeType: decoded.mimeType || baseMime,
+					fileName: fileName || void 0,
+					format: inferFormatFromMimeType(decoded.mimeType || baseMime)
+				};
+			} else {
+				const bytes = decodeBase64ToUint8Array(inlinePayload);
+				if (bytes.byteLength > 0) {
+					const mimeType = sniffMimeTypeFromBytes(bytes, baseMime);
+					const copy = new Uint8Array(bytes.byteLength);
+					copy.set(bytes);
+					return {
+						blob: new Blob([copy.buffer], { type: mimeType }),
+						mimeType,
+						fileName: fileName || void 0,
+						format: inferFormatFromMimeType(mimeType)
+					};
+				}
+			}
+		}
+		if (Array.isArray(meta.chunks) && meta.chunks.length > 0) {
+			const normalizedEntries = meta.chunks.map((entry, idx) => {
+				if (typeof entry === "string") return {
+					order: idx,
+					payload: entry
+				};
+				if (entry && typeof entry === "object") {
+					const payload = extractChunkPayload(entry);
+					if (payload) return {
+						order: extractChunkOrder(String(idx), entry, idx),
+						payload
+					};
+				}
+				return null;
+			}).filter((x) => x !== null).sort((a, b) => a.order - b.order);
+			if (normalizedEntries.length > 0) {
+				if (normalizedEntries.every((e) => e.payload instanceof Uint8Array)) {
+					const merged = concatUint8Arrays(normalizedEntries.map((e) => e.payload));
+					const mimeType = sniffMimeTypeFromBytes(merged, baseMime);
+					const copy = new Uint8Array(merged.byteLength);
+					copy.set(merged);
+					return {
+						blob: new Blob([copy.buffer], { type: mimeType }),
+						mimeType,
+						fileName: fileName || void 0,
+						format: inferFormatFromMimeType(mimeType)
+					};
+				}
+				const decoded = decodeStringChunksToBytes(normalizedEntries.filter((e) => typeof e.payload === "string").map((e) => e.payload), meta.chunkMode === "binary" || meta.encoding === "chunk-base64");
+				if (decoded && decoded.bytes.byteLength > 0) {
+					const mimeType = sniffMimeTypeFromBytes(decoded.bytes, decoded.headerMime || baseMime);
+					const copy = new Uint8Array(decoded.bytes.byteLength);
+					copy.set(decoded.bytes);
+					return {
+						blob: new Blob([copy.buffer], { type: mimeType }),
+						mimeType,
+						fileName: fileName || void 0,
+						format: inferFormatFromMimeType(mimeType)
+					};
+				}
+			}
+		}
+		const chunksSnap = await getDocs(collection(db, FIRESTORE_GIFT_MEDIA_COLLECTION, assetId, "chunks"));
+		if (chunksSnap.empty) return null;
+		const orderedChunks = [];
+		let fallbackIdx = 0;
+		chunksSnap.forEach((chunkDoc) => {
+			const chunkData = chunkDoc.data();
+			if (!chunkData) return;
+			const payload = extractChunkPayload(chunkData);
+			if (!payload) return;
+			orderedChunks.push({
+				order: extractChunkOrder(chunkDoc.id, chunkData, fallbackIdx),
+				payload
+			});
+			fallbackIdx += 1;
+		});
+		if (orderedChunks.length === 0) return null;
+		orderedChunks.sort((a, b) => a.order - b.order);
+		if (orderedChunks.some((c) => c.payload instanceof Uint8Array)) {
+			const parts = [];
+			for (const item of orderedChunks) if (item.payload instanceof Uint8Array) parts.push(item.payload);
+			else parts.push(decodeBase64ToUint8Array(item.payload));
+			const merged = concatUint8Arrays(parts);
+			if (merged.byteLength === 0) return null;
+			const mimeType = sniffMimeTypeFromBytes(merged, baseMime);
+			const copy = new Uint8Array(merged.byteLength);
+			copy.set(merged);
+			return {
+				blob: new Blob([copy.buffer], { type: mimeType }),
+				mimeType,
+				fileName: fileName || void 0,
+				format: inferFormatFromMimeType(mimeType)
+			};
+		}
+		const decoded = decodeStringChunksToBytes(orderedChunks.map((c) => c.payload), meta.chunkMode === "binary" || meta.encoding === "chunk-base64");
+		if (!decoded || decoded.bytes.byteLength === 0) return null;
+		const finalMime = sniffMimeTypeFromBytes(decoded.bytes, decoded.headerMime || baseMime);
+		const copy = new Uint8Array(decoded.bytes.byteLength);
+		copy.set(decoded.bytes);
+		return {
+			blob: new Blob([copy.buffer], { type: finalMime }),
+			mimeType: finalMime,
+			fileName: fileName || void 0,
+			format: inferFormatFromMimeType(finalMime)
+		};
+	} catch (err) {
+		console.warn(`[FirestoreGiftMedia] Failed to load asset "${assetId}":`, err);
+		return null;
+	}
+}
 // src/services/giftAnimationEngine.ts
 var OFFICIAL_ADMIN_EMAIL = "alphamateapp@gmail.com";
 var alphaMate10SyncAttemptedForUid = null;
 var alphaMate10SyncInFlight = false;
 var UNIFIED_GIFTS_COLLECTION = "gifts";
 var LEGACY_ADVANCED_GIFTS_COLLECTION = "advancedGifts";
+var LEGACY_GIFT_CATALOG_COLLECTION = "giftCatalog";
+var DEFAULT_STORAGE_BUCKET = String(firebase_applet_config_default?.storageBucket || "").trim() || "gen-lang-client-0468444352.firebasestorage.app";
 var VALID_ANIMATION_TYPES = [
 	"sparkle",
 	"heart",
@@ -975,12 +1410,31 @@ var FORMAT_ALIASES = {
 	gif: "gif",
 	"image/gif": "gif"
 };
+function convertGsUrlToHttps(gsUrl) {
+	const match = gsUrl.trim().match(/^gs:\/\/([^/]+)\/(.+)$/i);
+	if (!match || !match[1] || !match[2]) return "";
+	const bucket = match[1].trim();
+	const objectPath = match[2].replace(/^\/+/, "");
+	return `https://firebasestorage.googleapis.com/v0/b/${bucket}/o/${encodeURIComponent(objectPath)}?alt=media`;
+}
+function convertStoragePathToHttps(rawPath) {
+	if (typeof rawPath !== "string") return "";
+	const trimmed = rawPath.trim();
+	if (!trimmed) return "";
+	if (trimmed.startsWith("gs://")) return convertGsUrlToHttps(trimmed);
+	if (trimmed.startsWith("https://") || trimmed.startsWith("http://") || trimmed.startsWith("/") || trimmed.startsWith("data:") || isFirestoreGiftAssetUrl(trimmed)) return trimmed;
+	if (/^[a-zA-Z]:[\\/]/.test(trimmed) || !trimmed.includes("/") && !/\.[a-z0-9]{2,5}$/i.test(trimmed)) return "";
+	const cleanObjectPath = trimmed.replace(/^\/+/, "");
+	return `https://firebasestorage.googleapis.com/v0/b/${DEFAULT_STORAGE_BUCKET}/o/${encodeURIComponent(cleanObjectPath)}?alt=media`;
+}
 function isHttpOrAssetUrl(value) {
 	if (typeof value !== "string") return false;
 	const trimmed = value.trim();
 	if (!trimmed) return false;
 	if (/^[a-zA-Z]:[\\/]/.test(trimmed) || trimmed.startsWith("file://") || trimmed.startsWith("/Users/") || trimmed.startsWith("/home/") || trimmed.startsWith("/var/") || trimmed.startsWith("/tmp/")) return false;
-	return trimmed.startsWith("https://") || trimmed.startsWith("http://") || trimmed.startsWith("/") || trimmed.startsWith("data:image/");
+	if (isFirestoreGiftAssetUrl(trimmed)) return true;
+	if (trimmed.startsWith("gs://")) return true;
+	return trimmed.startsWith("https://") || trimmed.startsWith("http://") || trimmed.startsWith("/") || trimmed.startsWith("data:image/") || trimmed.startsWith("data:video/") || trimmed.startsWith("data:application/");
 }
 /**
 * Resolves a bundled `/assets/...` path against Vite's `BASE_URL` so both root deployments
@@ -994,16 +1448,22 @@ function isEphemeralPreviewOrigin(originOrUrl) {
 	return /^https?:\/\/(ais-dev-|ais-pre-|localhost(?::\d+)?|127\.0\.0\.1(?::\d+)?)/i.test(originOrUrl.trim());
 }
 /**
-* Normalizes deployed `/assets/(aistudio|gifts|backgrounds|party-backgrounds)/...` URLs:
+* Normalizes deployed `/assets/(aistudio|gifts|backgrounds|party-backgrounds)/...` URLs,
+* Firestore `gift_media_assets` virtual URIs, and `gs://` Firebase Storage URIs:
 * - Strips ANY origin (including ephemeral AI Studio `ais-dev-*` / `ais-pre-*` preview origins
 *   persisted in Firestore) back to the portable local bundled `/assets/...` path so Play Store
 *   Android APKs, GitHub web builds, and all custom domains load animations from their own bundle
 *   with zero 401/403/CORS failures.
+* - Canonicalizes any Firestore `gift_media_assets` reference to `firestore-asset://gift_media_assets/{id}`.
+* - Converts `gs://{bucket}/{path}` to an HTTPS Firebase Storage media URL.
 */
 function normalizeDeployedAssetRuntimeUrl(url) {
 	if (!url) return "";
 	const trimmed = String(url).trim();
 	if (!trimmed) return "";
+	const firestoreNormalized = normalizeFirestoreGiftAssetUrl(trimmed);
+	if (firestoreNormalized) return firestoreNormalized;
+	if (trimmed.startsWith("gs://")) return convertGsUrlToHttps(trimmed);
 	const absAssetMatch = trimmed.match(/^https?:\/\/[^/]+(\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\/.+)$/i);
 	if (absAssetMatch && absAssetMatch[1]) return resolveBundledAssetPath(absAssetMatch[1]);
 	if (/^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(trimmed)) return resolveBundledAssetPath(trimmed);
@@ -1013,11 +1473,14 @@ function normalizeDeployedAssetRuntimeUrl(url) {
 * Normalizes a gift asset URL before writing to Firestore.
 * - Bundled `/assets/...` files ALWAYS stay portable relative `/assets/...` paths (NEVER baked
 *   with ephemeral `ais-dev-*.run.app`, `ais-pre-*.run.app`, or `localhost` origins).
-* - External CDN/Firebase Storage/R2 HTTPS URLs are preserved verbatim.
+* - External CDN/Firebase Storage/R2 HTTPS URLs and Firestore virtual asset URIs are preserved cleanly.
 */
 function toFirestorePublicAssetUrl(url, preferAbsoluteHttps = false) {
 	const trimmed = String(url || "").trim();
 	if (!trimmed || !isHttpOrAssetUrl(trimmed)) return "";
+	const firestoreNormalized = normalizeFirestoreGiftAssetUrl(trimmed);
+	if (firestoreNormalized) return firestoreNormalized.slice(0, 2048);
+	if (trimmed.startsWith("gs://")) return convertGsUrlToHttps(trimmed).slice(0, 2048);
 	const bundledMatch = trimmed.match(/^https?:\/\/[^/]+(\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\/.+)$/i);
 	const portable = bundledMatch && bundledMatch[1] ? bundledMatch[1] : trimmed;
 	if (/^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(portable)) return portable.slice(0, 2048);
@@ -1025,6 +1488,8 @@ function toFirestorePublicAssetUrl(url, preferAbsoluteHttps = false) {
 	return portable.slice(0, 2048);
 }
 function isStaticRasterImageUrl(url) {
+	if (!url) return false;
+	if (isFirestoreGiftAssetUrl(url)) return false;
 	let clean = url;
 	try {
 		clean = decodeURIComponent(url.split("?")[0] || url).toLowerCase();
@@ -1035,13 +1500,20 @@ function isStaticRasterImageUrl(url) {
 }
 function inferAnimationFormatFromUrl(url) {
 	if (!url) return void 0;
+	const lowerRaw = url.trim().toLowerCase();
+	if (lowerRaw.startsWith("data:video/webm")) return "webm";
+	if (lowerRaw.startsWith("data:video/mp4")) return "mp4";
+	if (lowerRaw.startsWith("data:video/quicktime")) return "mov";
+	if (lowerRaw.startsWith("data:image/gif")) return "gif";
+	if (lowerRaw.startsWith("data:image/svg+xml")) return "svg";
+	if (lowerRaw.startsWith("data:application/") && lowerRaw.includes("svga")) return "svga";
 	let decoded = url;
 	try {
 		decoded = decodeURIComponent(url);
 	} catch {
 		decoded = url;
 	}
-	const cleanPath = decoded.split("?")[0].toLowerCase();
+	const cleanPath = decoded.split("?")[0].split("#")[0].toLowerCase();
 	if (cleanPath.endsWith(".webm") || cleanPath.includes(".webm/")) return "webm";
 	if (cleanPath.endsWith(".svga") || cleanPath.includes(".svga/")) return "svga";
 	if (cleanPath.endsWith(".mp4") || cleanPath.includes(".mp4/")) return "mp4";
@@ -1050,10 +1522,28 @@ function inferAnimationFormatFromUrl(url) {
 	if (cleanPath.endsWith(".svg") || cleanPath.includes(".svg/")) return "svg";
 }
 function pickFirstValidUrl(candidates, excludeStaticImages = false) {
+	let ephemeralFallback = "";
 	for (const candidate of candidates) {
 		if (!isHttpOrAssetUrl(candidate)) continue;
 		const trimmed = normalizeDeployedAssetRuntimeUrl(candidate.trim());
+		if (!trimmed) continue;
 		if (excludeStaticImages && isStaticRasterImageUrl(trimmed)) continue;
+		if (isEphemeralPreviewOrigin(trimmed)) {
+			if (!ephemeralFallback) ephemeralFallback = trimmed;
+			continue;
+		}
+		return trimmed;
+	}
+	return ephemeralFallback;
+}
+function pickFirstAssetId(candidates) {
+	for (const candidate of candidates) {
+		if (typeof candidate !== "string") continue;
+		const trimmed = candidate.trim();
+		if (!trimmed) continue;
+		const parsedFromUri = parseFirestoreGiftAssetId(trimmed);
+		if (parsedFromUri) return parsedFromUri;
+		if (trimmed.startsWith("http://") || trimmed.startsWith("https://") || trimmed.startsWith("data:") || trimmed.startsWith("gs://") || trimmed.startsWith("/") || /^[a-zA-Z]:[\\/]/.test(trimmed)) continue;
 		return trimmed;
 	}
 	return "";
@@ -1099,8 +1589,8 @@ function normalizeStatusValue(raw) {
 	const rawStr = String(raw.status || "").toLowerCase().trim();
 	if (rawStr === "draft") return "draft";
 	if (rawStr === "processing") return "processing";
-	if (rawStr === "disabled" || rawStr === "paused" || rawStr === "inactive" || rawStr === "hidden") return "disabled";
-	if (raw.show === false || raw.isActive === false) return "disabled";
+	if (rawStr === "disabled" || rawStr === "paused" || rawStr === "inactive" || rawStr === "hidden" || rawStr === "archived") return "disabled";
+	if (raw.show === false || raw.isActive === false || raw.active === false || raw.enabled === false || raw.visible === false || raw.isVisible === false || raw.published === false) return "disabled";
 	return "published";
 }
 var ALPHA_MATE_TEST_GIFT_ID = "test_gift_alpha_mate_10000";
@@ -1178,7 +1668,78 @@ var DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG = {
 function normalizeUnifiedGiftDoc(id, raw, sourceCollection = "gifts") {
 	const coins = Math.max(1, Math.min(1e7, Math.floor(Number(raw.coins ?? raw.costInCoins ?? raw.price ?? 100) || 100)));
 	const animationType = VALID_ANIMATION_TYPES.includes(raw.animationType) ? raw.animationType : coins >= 1e4 ? "dragon" : coins >= 1e3 ? "crown" : "sparkle";
-	const rawFormat = String(raw.format || raw.animationFormat || raw.mediaType || raw.fileType || "").toLowerCase().trim();
+	const nestedAnimation = raw.animation && typeof raw.animation === "object" ? raw.animation : void 0;
+	const nestedMedia = raw.media && typeof raw.media === "object" ? raw.media : void 0;
+	const nestedAssets = raw.assets && typeof raw.assets === "object" ? raw.assets : void 0;
+	const nestedAnimAsset = raw.animationAsset && typeof raw.animationAsset === "object" ? raw.animationAsset : void 0;
+	const nestedMediaAsset = raw.mediaAsset && typeof raw.mediaAsset === "object" ? raw.mediaAsset : void 0;
+	const nestedThumbAsset = raw.thumbnailAsset && typeof raw.thumbnailAsset === "object" ? raw.thumbnailAsset : void 0;
+	const nestedThumbObj = raw.thumbnail && typeof raw.thumbnail === "object" ? raw.thumbnail : void 0;
+	const rawFormat = String(raw.format || raw.animationFormat || raw.mediaType || raw.fileType || raw.animationMimeType || raw.mimeType || raw.contentType || nestedAnimation?.format || nestedAnimation?.mimeType || nestedMedia?.format || nestedMedia?.mimeType || nestedAnimAsset?.format || nestedAnimAsset?.mimeType || raw.analysis?.format || "").toLowerCase().split(";")[0].trim();
+	const rawFileNameHint = String(raw.animationFileName || raw.fileName || raw.filename || raw.originalFileName || nestedAnimation?.fileName || nestedMedia?.fileName || nestedAnimAsset?.fileName || "").trim();
+	const thumbnailAssetId = pickFirstAssetId([
+		raw.thumbnailAssetId,
+		raw.iconAssetId,
+		raw.previewAssetId,
+		raw.imageAssetId,
+		raw.pngAssetId,
+		raw.thumbAssetId,
+		raw.thumbnailMediaId,
+		raw.iconMediaId,
+		raw.previewMediaId,
+		raw.thumbnailMediaAssetId,
+		raw.iconMediaAssetId,
+		nestedAssets?.thumbnailAssetId,
+		nestedAssets?.iconAssetId,
+		nestedAssets?.previewAssetId,
+		nestedMedia?.thumbnailAssetId,
+		nestedThumbAsset?.id,
+		nestedThumbAsset?.assetId,
+		nestedThumbObj?.assetId,
+		parseFirestoreGiftAssetId(raw.thumbnailUrl),
+		parseFirestoreGiftAssetId(raw.previewImageUrl),
+		parseFirestoreGiftAssetId(raw.iconUrl)
+	]);
+	const thumbnailFirestoreUrl = thumbnailAssetId ? toFirestoreGiftAssetUrl(thumbnailAssetId) : "";
+	const animationAssetId = pickFirstAssetId([
+		raw.animationAssetId,
+		raw.mediaAssetId,
+		raw.giftMediaAssetId,
+		raw.videoAssetId,
+		raw.webmAssetId,
+		raw.svgaAssetId,
+		raw.mp4AssetId,
+		raw.animationMediaId,
+		raw.animationMediaAssetId,
+		raw.animationChunkAssetId,
+		raw.animationChunkId,
+		raw.fileAssetId,
+		raw.storageAssetId,
+		raw.assetId,
+		raw.mediaId,
+		nestedAnimation?.assetId,
+		nestedAnimation?.mediaAssetId,
+		nestedAnimation?.id,
+		nestedMedia?.animationAssetId,
+		nestedMedia?.assetId,
+		nestedMedia?.mediaAssetId,
+		nestedAssets?.animationAssetId,
+		nestedAssets?.mediaAssetId,
+		nestedAssets?.videoAssetId,
+		nestedAssets?.webmAssetId,
+		nestedAssets?.svgaAssetId,
+		nestedAnimAsset?.id,
+		nestedAnimAsset?.assetId,
+		nestedMediaAsset?.id,
+		nestedMediaAsset?.assetId,
+		parseFirestoreGiftAssetId(raw.optimizedFileUrl),
+		parseFirestoreGiftAssetId(raw.animationUrl),
+		parseFirestoreGiftAssetId(raw.videoUrl),
+		parseFirestoreGiftAssetId(raw.mediaUrl),
+		parseFirestoreGiftAssetId(raw.fileUrl),
+		parseFirestoreGiftAssetId(raw.originalFileUrl)
+	]);
+	const animationFirestoreUrl = animationAssetId ? toFirestoreGiftAssetUrl(animationAssetId) : "";
 	const rawIconIsUrl = isHttpOrAssetUrl(raw.icon) ? raw.icon.trim() : "";
 	const pngThumbnailUrl = pickFirstValidUrl([
 		raw.thumbnailUrl,
@@ -1191,11 +1752,19 @@ function normalizeUnifiedGiftDoc(id, raw, sourceCollection = "gifts") {
 		raw.staticIconUrl,
 		raw.cardImageUrl,
 		raw.previewUrl,
-		raw.thumbnail,
+		typeof raw.thumbnail === "string" ? raw.thumbnail : "",
 		raw.image,
 		raw.photoUrl,
 		raw.photoURL,
 		raw.coverUrl,
+		nestedAssets?.thumbnailUrl,
+		nestedAssets?.iconUrl,
+		nestedAssets?.previewImageUrl,
+		nestedMedia?.thumbnailUrl,
+		nestedThumbObj?.url,
+		nestedThumbAsset?.url,
+		convertStoragePathToHttps(raw.thumbnailStoragePath || raw.thumbnailPath || raw.iconStoragePath),
+		thumbnailFirestoreUrl,
 		rawIconIsUrl,
 		rawFormat === "png" || rawFormat === "static" ? raw.assetUrl : "",
 		rawFormat === "png" || rawFormat === "static" ? raw.fileUrl : ""
@@ -1206,20 +1775,44 @@ function normalizeUnifiedGiftDoc(id, raw, sourceCollection = "gifts") {
 		raw.webmUrl,
 		raw.videoUrl,
 		raw.svgaUrl,
+		raw.svgaFileUrl,
 		raw.mp4Url,
 		raw.movUrl,
+		raw.gifUrl,
+		raw.lottieUrl,
 		raw.animationFileUrl,
 		raw.animationAssetUrl,
+		raw.animationSrc,
+		raw.videoSrc,
+		raw.playbackUrl,
+		raw.fullscreenUrl,
+		raw.fullScreenUrl,
 		raw.effectUrl,
 		raw.giftVideoUrl,
 		raw.mediaUrl,
 		raw.assetUrl,
 		raw.downloadUrl,
 		raw.fileUrl,
-		raw.originalFileUrl
+		raw.originalFileUrl,
+		nestedAnimation?.optimizedFileUrl,
+		nestedAnimation?.url,
+		nestedAnimation?.downloadUrl,
+		nestedAnimation?.fileUrl,
+		nestedMedia?.animationUrl,
+		nestedMedia?.videoUrl,
+		nestedMedia?.url,
+		nestedAssets?.optimizedFileUrl,
+		nestedAssets?.animationUrl,
+		nestedAssets?.videoUrl,
+		nestedAssets?.webmUrl,
+		nestedAssets?.svgaUrl,
+		nestedAnimAsset?.url,
+		nestedMediaAsset?.url,
+		convertStoragePathToHttps(raw.animationStoragePath || raw.animationPath || raw.videoStoragePath || raw.storagePath || raw.filePath),
+		animationFirestoreUrl
 	], true);
-	const inferredFromUrl = inferAnimationFormatFromUrl(animationAssetUrl);
-	const explicitAnimatedFormat = FORMAT_ALIASES[rawFormat] || inferredFromUrl || (animationAssetUrl && (rawFormat === "video" || rawFormat === "animation") ? "webm" : void 0) || (animationAssetUrl && !isStaticRasterImageUrl(animationAssetUrl) ? "webm" : void 0);
+	const inferredFromUrl = inferAnimationFormatFromUrl(animationAssetUrl) || inferAnimationFormatFromUrl(rawFileNameHint);
+	const explicitAnimatedFormat = FORMAT_ALIASES[rawFormat] || inferredFromUrl || (animationAssetUrl && (rawFormat === "video" || rawFormat === "animation" || rawFormat === "animated") ? "webm" : void 0) || (animationAssetUrl && !isStaticRasterImageUrl(animationAssetUrl) ? "webm" : void 0);
 	const giftKind = raw.giftKind === "static" && !animationAssetUrl ? "static" : animationAssetUrl && explicitAnimatedFormat ? "animated" : "static";
 	const format = explicitAnimatedFormat || "webm";
 	const isVideoLike = giftKind === "animated" && (format === "webm" || format === "mp4" || format === "mov");
@@ -1249,6 +1842,8 @@ function normalizeUnifiedGiftDoc(id, raw, sourceCollection = "gifts") {
 		"Active",
 		"Paused"
 	].includes(String(raw.status || ""));
+	const normalizedOptimizedUrl = giftKind === "animated" && typeof raw.optimizedFileUrl === "string" && isHttpOrAssetUrl(raw.optimizedFileUrl) ? normalizeDeployedAssetRuntimeUrl(raw.optimizedFileUrl) : giftKind === "animated" ? animationAssetUrl : void 0;
+	const normalizedOriginalUrl = giftKind === "animated" && typeof raw.originalFileUrl === "string" && isHttpOrAssetUrl(raw.originalFileUrl) ? normalizeDeployedAssetRuntimeUrl(raw.originalFileUrl) : giftKind === "animated" ? animationAssetUrl : "";
 	return {
 		id,
 		schemaVersion: Number(raw.schemaVersion) || 1,
@@ -1261,9 +1856,11 @@ function normalizeUnifiedGiftDoc(id, raw, sourceCollection = "gifts") {
 		icon: sanitizeEmojiIcon(raw.icon, giftKind === "animated" ? "🎬" : "🎁"),
 		thumbnailUrl: pngThumbnailUrl || void 0,
 		previewImageUrl: pngThumbnailUrl || void 0,
-		originalFileUrl: giftKind === "animated" ? String(raw.originalFileUrl || animationAssetUrl) : "",
-		optimizedFileUrl: giftKind === "animated" && typeof raw.optimizedFileUrl === "string" && raw.optimizedFileUrl.trim() ? raw.optimizedFileUrl.trim() : giftKind === "animated" ? animationAssetUrl : void 0,
+		thumbnailAssetId: thumbnailAssetId || void 0,
+		originalFileUrl: normalizedOriginalUrl,
+		optimizedFileUrl: normalizedOptimizedUrl,
 		animationUrl: giftKind === "animated" ? animationAssetUrl : "",
+		animationAssetId: animationAssetId || void 0,
 		format,
 		animationType,
 		displayMode,
@@ -1438,6 +2035,7 @@ async function syncAlphaMate10GiftsToFirestoreIfAdmin(canonicalById) {
 function subscribeToUnifiedGiftCatalog(onUpdate, onError) {
 	let canonicalById = /* @__PURE__ */ new Map();
 	let legacyById = /* @__PURE__ */ new Map();
+	let giftCatalogById = /* @__PURE__ */ new Map();
 	let catalogReady = false;
 	let explicitlyInitialized = false;
 	let disposed = false;
@@ -1455,11 +2053,14 @@ function subscribeToUnifiedGiftCatalog(onUpdate, onError) {
 		if (disposed) return;
 		const merged = /* @__PURE__ */ new Map();
 		for (const packGift of ALPHA_MATE_10_ANIMATED_GIFTS) merged.set(packGift.id, packGift);
+		giftCatalogById.forEach((catDoc, id) => {
+			if (!merged.has(id) || catDoc.giftKind === "animated") merged.set(id, catDoc);
+		});
 		legacyById.forEach((legacyDoc, id) => {
 			if (!merged.has(id) || legacyDoc.giftKind === "animated") merged.set(id, legacyDoc);
 		});
 		canonicalById.forEach((docItem, id) => {
-			const legacyMatch = legacyById.get(id);
+			const legacyMatch = legacyById.get(id) || giftCatalogById.get(id);
 			const officialPackMatch = ALPHA_MATE_10_GIFT_BY_ID.get(id);
 			if (officialPackMatch) {
 				const docAnimUrl = normalizeDeployedAssetRuntimeUrl(docItem.optimizedFileUrl || docItem.animationUrl || docItem.originalFileUrl || "");
@@ -1481,7 +2082,7 @@ function subscribeToUnifiedGiftCatalog(onUpdate, onError) {
 					analysis: docItem.analysis || officialPackMatch.analysis,
 					needsSchemaSync: docItem.needsSchemaSync || !docHasValidCustomAnim || (docItem.schemaVersion ?? 1) < 2
 				});
-			} else if (legacyMatch && docItem.giftKind === "static" && docItem.needsSchemaSync && legacyMatch.giftKind === "animated") merged.set(id, {
+			} else if (legacyMatch && docItem.giftKind === "static" && legacyMatch.giftKind === "animated") merged.set(id, {
 				...legacyMatch,
 				name: docItem.name || legacyMatch.name,
 				coins: docItem.coins || legacyMatch.coins,
@@ -1499,19 +2100,25 @@ function subscribeToUnifiedGiftCatalog(onUpdate, onError) {
 		preloadGiftAnimationAssets(sorted, 14);
 		onUpdate({
 			gifts: sorted,
-			initialized: explicitlyInitialized || catalogReady && canonicalById.size > 0,
+			initialized: explicitlyInitialized || catalogReady && (canonicalById.size > 0 || legacyById.size > 0 || giftCatalogById.size > 0),
 			stats: computeSyncStats(sorted)
 		});
 		if (catalogReady) scheduleAdminPackSync();
 	};
 	emit();
 	let unsubscribeCatalog = null;
+	let unsubscribeAdvanced = null;
+	let unsubscribeGiftCatalog = null;
 	let unsubscribeMeta = null;
 	let activeUid = null;
 	let retriedAfterTokenRefresh = false;
 	const detachFirestoreListeners = () => {
 		unsubscribeCatalog?.();
 		unsubscribeCatalog = null;
+		unsubscribeAdvanced?.();
+		unsubscribeAdvanced = null;
+		unsubscribeGiftCatalog?.();
+		unsubscribeGiftCatalog = null;
 		unsubscribeMeta?.();
 		unsubscribeMeta = null;
 	};
@@ -1556,8 +2163,8 @@ function subscribeToUnifiedGiftCatalog(onUpdate, onError) {
 			explicitlyInitialized = snapshot.exists() && snapshot.data()?.initialized === true;
 			emit();
 		}, () => {});
-		getDocs(collection(db, LEGACY_ADVANCED_GIFTS_COLLECTION)).then((snap) => {
-			if (disposed || snap.empty) return;
+		unsubscribeAdvanced = onSnapshot(collection(db, LEGACY_ADVANCED_GIFTS_COLLECTION), (snap) => {
+			if (disposed) return;
 			const nextLegacy = /* @__PURE__ */ new Map();
 			snap.forEach((docSnap) => {
 				const data = docSnap.data();
@@ -1566,7 +2173,18 @@ function subscribeToUnifiedGiftCatalog(onUpdate, onError) {
 			});
 			legacyById = nextLegacy;
 			emit();
-		}).catch(() => {});
+		}, () => {});
+		unsubscribeGiftCatalog = onSnapshot(collection(db, LEGACY_GIFT_CATALOG_COLLECTION), (snap) => {
+			if (disposed) return;
+			const nextCat = /* @__PURE__ */ new Map();
+			snap.forEach((docSnap) => {
+				const data = docSnap.data();
+				if (!data) return;
+				nextCat.set(docSnap.id, normalizeUnifiedGiftDoc(docSnap.id, data, "giftCatalog"));
+			});
+			giftCatalogById = nextCat;
+			emit();
+		}, () => {});
 	};
 	const unsubscribeAuthSync = auth.onAuthStateChanged((user) => {
 		if (disposed) return;
@@ -1631,14 +2249,14 @@ function preloadGiftAnimationAssets(configs, maxPreload = 14) {
 	if (typeof document === "undefined" || typeof window === "undefined") return;
 	const published = configs.filter((g) => g.status === "published").sort((a, b) => (a.priority || 50) - (b.priority || 50)).slice(0, maxPreload);
 	for (const gift of published) {
-		if (gift.thumbnailUrl && !preloadedAssetUrls.has(gift.thumbnailUrl)) {
+		if (gift.thumbnailUrl && !isFirestoreGiftAssetUrl(gift.thumbnailUrl) && !preloadedAssetUrls.has(gift.thumbnailUrl)) {
 			preloadedAssetUrls.add(gift.thumbnailUrl);
 			const thumb = new Image();
 			thumb.decoding = "async";
 			thumb.src = gift.thumbnailUrl;
 		}
 		const url = gift.optimizedFileUrl || gift.animationUrl;
-		if (!url || preloadedAssetUrls.has(url)) continue;
+		if (!url || isFirestoreGiftAssetUrl(url) || preloadedAssetUrls.has(url)) continue;
 		if (gift.format === "svg" || gift.format === "gif") {
 			preloadedAssetUrls.add(url);
 			const img = new Image();
@@ -1652,23 +2270,20 @@ function preloadGiftAnimationAssets(configs, maxPreload = 14) {
 */
 function resolvePlayableGiftUrl(config) {
 	const officialFallback = config.id ? ALPHA_MATE_10_GIFT_BY_ID.get(config.id) : void 0;
+	const assetFallbackUrl = config.animationAssetId ? toFirestoreGiftAssetUrl(config.animationAssetId) : "";
 	if (config.optimizedFileUrl && config.conversionStatus === "completed") {
 		const normalizedOpt = normalizeDeployedAssetRuntimeUrl(config.optimizedFileUrl);
-		if (normalizedOpt && !isEphemeralPreviewOrigin(normalizedOpt)) {
-			const ext = normalizedOpt.toLowerCase().split("?")[0];
-			return {
-				url: normalizedOpt,
-				effectiveFormat: ext.endsWith(".webm") ? "webm" : ext.endsWith(".svga") ? "svga" : ext.endsWith(".mp4") ? "mp4" : config.format,
-				usedOptimized: true
-			};
-		}
+		if (normalizedOpt && !isEphemeralPreviewOrigin(normalizedOpt)) return {
+			url: normalizedOpt,
+			effectiveFormat: inferAnimationFormatFromUrl(normalizedOpt) || config.format,
+			usedOptimized: true
+		};
 	}
-	const candidateUrl = normalizeDeployedAssetRuntimeUrl(config.animationUrl || config.optimizedFileUrl || config.originalFileUrl || "");
-	const rawUrl = candidateUrl && !isEphemeralPreviewOrigin(candidateUrl) ? candidateUrl : officialFallback ? normalizeDeployedAssetRuntimeUrl(officialFallback.animationUrl) : candidateUrl;
-	const rawExt = rawUrl.toLowerCase().split("?")[0];
+	const candidateUrl = normalizeDeployedAssetRuntimeUrl(config.animationUrl || config.optimizedFileUrl || config.originalFileUrl || assetFallbackUrl || "");
+	const rawUrl = candidateUrl && !isEphemeralPreviewOrigin(candidateUrl) ? candidateUrl : assetFallbackUrl ? assetFallbackUrl : officialFallback ? normalizeDeployedAssetRuntimeUrl(officialFallback.animationUrl) : candidateUrl;
 	return {
 		url: rawUrl,
-		effectiveFormat: rawExt.endsWith(".svga") ? "svga" : rawExt.endsWith(".webm") ? "webm" : rawExt.endsWith(".mp4") ? "mp4" : rawExt.endsWith(".mov") ? "mov" : rawExt.endsWith(".gif") ? "gif" : rawExt.endsWith(".svg") ? "svg" : config.format,
+		effectiveFormat: inferAnimationFormatFromUrl(rawUrl) || config.format,
 		usedOptimized: false
 	};
 }
@@ -1682,6 +2297,10 @@ function resolveGiftWithOfficialCatalog(incoming, catalogGifts) {
 	const targetName = String(incoming.name || incoming.gift?.name || "").trim().toLowerCase();
 	const fromCatalog = catalogGifts.find((g) => targetId && g.id === targetId || targetName && g.name.trim().toLowerCase() === targetName);
 	if (fromCatalog?.advancedConfig) return fromCatalog;
+	if (incoming.gift?.advancedConfig) {
+		const cfg = incoming.gift.advancedConfig;
+		if (Boolean(cfg.animationUrl || cfg.optimizedFileUrl || cfg.originalFileUrl || cfg.animationAssetId)) return incoming.gift;
+	}
 	const fromOfficialById = targetId ? ALPHA_MATE_10_GIFT_BY_ID.get(targetId) : void 0;
 	const fromOfficialByName = !fromOfficialById && targetName ? ALPHA_MATE_10_ANIMATED_GIFTS.find((g) => g.name.trim().toLowerCase() === targetName) : void 0;
 	const officialMatch = fromOfficialById || fromOfficialByName;
@@ -1784,12 +2403,14 @@ function buildUnifiedGiftFirestorePayload(config, options) {
 		previewImageUrl: safeThumb,
 		iconUrl: safeThumb,
 		imageUrl: safeThumb,
+		thumbnailAssetId: config.thumbnailAssetId || void 0,
 		format: giftKind === "animated" ? safeAnimFormat : "static",
 		animationFormat: giftKind === "animated" ? safeAnimFormat : "static",
 		animationType: safeAnimType,
 		originalFileUrl: resolvedOriginalAnimUrl,
 		optimizedFileUrl: resolvedOptimizedAnimUrl,
 		animationUrl: giftKind === "animated" ? rawAnimUrl : "",
+		animationAssetId: giftKind === "animated" ? config.animationAssetId || void 0 : void 0,
 		videoUrl: giftKind === "animated" && (safeAnimFormat === "webm" || safeAnimFormat === "mp4" || safeAnimFormat === "mov") ? rawAnimUrl : void 0,
 		webmUrl: giftKind === "animated" && safeAnimFormat === "webm" ? rawAnimUrl : void 0,
 		svgaUrl: giftKind === "animated" && safeAnimFormat === "svga" ? rawAnimUrl : void 0,
@@ -2011,4 +2632,4 @@ async function validateGiftSendOnServer(params) {
 		return { success: true };
 	}
 }
-export { uploadAdminGiftFile as _, advancedGiftConfigToGift as a, smartNetworkService as b, detectDeviceGiftCapabilities as c, probeAdminLocalGiftFile as d, resolveGiftWithOfficialCatalog as f, unifiedGiftToGift as g, subscribeToUnifiedGiftCatalog as h, UPLOADED_TEST_WEBM_URL as i, migrateLegacyGiftsToUnifiedCatalog as l, saveUnifiedGiftToFirestore as m, DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG as n, convertAdminGiftToWebm as o, resolvePlayableGiftUrl as p, SAMPLE_TRANSPARENT_SVG_URL as r, deleteUnifiedGiftFromFirestore as s, ALPHA_MATE_TEST_GIFT_ID as t, normalizeDeployedAssetRuntimeUrl as u, validateGiftSendOnServer as v, useSmartNetworkMode as x, ALPHA_MATE_10_ANIMATED_GIFTS as y };
+export { parseFirestoreGiftAssetId as C, smartNetworkService as D, ALPHA_MATE_10_ANIMATED_GIFTS as E, useSmartNetworkMode as O, loadFirestoreGiftMediaAsset as S, toFirestoreGiftAssetUrl as T, uploadAdminGiftFile as _, advancedGiftConfigToGift as a, decodeBase64ToUint8Array as b, detectDeviceGiftCapabilities as c, probeAdminLocalGiftFile as d, resolveGiftWithOfficialCatalog as f, unifiedGiftToGift as g, subscribeToUnifiedGiftCatalog as h, UPLOADED_TEST_WEBM_URL as i, migrateLegacyGiftsToUnifiedCatalog as l, saveUnifiedGiftToFirestore as m, DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG as n, convertAdminGiftToWebm as o, resolvePlayableGiftUrl as p, SAMPLE_TRANSPARENT_SVG_URL as r, deleteUnifiedGiftFromFirestore as s, ALPHA_MATE_TEST_GIFT_ID as t, normalizeDeployedAssetRuntimeUrl as u, validateGiftSendOnServer as v, sniffMimeTypeFromBytes as w, isFirestoreGiftAssetUrl as x, dataUriToBlob as y };

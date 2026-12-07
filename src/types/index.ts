@@ -499,9 +499,11 @@ export interface AdvancedGiftConfig {
   icon?: string;
   thumbnailUrl?: string;
   previewImageUrl?: string;
+  thumbnailAssetId?: string;
   originalFileUrl: string;
   optimizedFileUrl?: string;
   animationUrl: string;
+  animationAssetId?: string;
   format: AdvancedGiftFormat;
   animationType?: GiftAnimationType;
   displayMode: GiftDisplayMode;
@@ -530,7 +532,7 @@ export interface AdvancedGiftConfig {
   updatedAtMs?: number;
   createdBy?: string;
   /** Client-only telemetry: where this record was hydrated from before v2 unification */
-  sourceCollection?: 'gifts' | 'advancedGifts' | 'default';
+  sourceCollection?: 'gifts' | 'advancedGifts' | 'giftCatalog' | 'default';
   /** Client-only flag: true if record lacks v2 unified schema or required index fields */
   needsSchemaSync?: boolean;
 }

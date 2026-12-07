@@ -1,8 +1,8 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { An as CircleAlert, At as Lock, Et as Mail, Mn as ChevronRight, Mt as LoaderCircle, On as CircleCheck, Rt as KeyRound, Sn as Clock, V as ShieldCheck, an as Eye, f as Users, j as Sparkles, on as EyeOff, or as require_react, tr as ArrowLeft } from "./vendor-icons-r8jka7Vp.js";
-import { n as useApp } from "./AppContext-DM1ogRH7.js";
-import { j as AlphaMateLogo } from "./index-CnXk5vyQ.js";
-import { t as LegalConsentCheckboxes } from "./LegalConsentCheckboxes-CPx25Okk.js";
+import { n as useApp } from "./AppContext-Dw8gOyWc.js";
+import { M as AlphaMateLogo } from "./index-BgA88l0A.js";
+import { t as LegalConsentCheckboxes } from "./LegalConsentCheckboxes-CyOM8Cl4.js";
 import { r as require_jsx_runtime } from "./vendor-motion-Doj-B-Cr.js";
 // src/screens/RegisterScreen.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);

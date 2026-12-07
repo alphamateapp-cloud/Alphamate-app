@@ -721,4 +721,98 @@ export function registerGiftMediaRoutes(app, { requireFirebaseAuth, requireAdmin
       });
     }
   });
+
+  // 5. Safe HTTPS Media Proxy for CORS-restricted Admin-uploaded Gift Assets (Firebase Storage / R2 / CDN)
+  const ALLOWED_PROXY_HOST_SUFFIXES = [
+    'firebasestorage.googleapis.com',
+    'storage.googleapis.com',
+    '.firebasestorage.app',
+    '.appspot.com',
+    '.r2.dev',
+    '.r2.cloudflarestorage.com',
+    'media.alphamate.app',
+    '.googleusercontent.com',
+    'res.cloudinary.com',
+    'cdn.jsdelivr.net',
+  ];
+
+  const isAllowedGiftProxyUrl = (rawUrl) => {
+    try {
+      const parsed = new URL(String(rawUrl || '').trim());
+      if (parsed.protocol !== 'https:') return false;
+      const host = parsed.hostname.toLowerCase();
+      if (
+        !host ||
+        host === 'localhost' ||
+        host.endsWith('.local') ||
+        host.endsWith('.internal') ||
+        /^(?:\d{1,3}\.){3}\d{1,3}$/.test(host) ||
+        host.includes(':')
+      ) {
+        return false;
+      }
+      return ALLOWED_PROXY_HOST_SUFFIXES.some((suffix) =>
+        suffix.startsWith('.') ? host.endsWith(suffix) : host === suffix
+      );
+    } catch {
+      return false;
+    }
+  };
+
+  app.get('/api/gifts/media-proxy', async (req, res) => {
+    try {
+      const targetUrl = String(req.query?.url || '').trim();
+      if (!targetUrl || targetUrl.length > 2048 || !isAllowedGiftProxyUrl(targetUrl)) {
+        return res.status(400).json({ success: false, error: 'Disallowed or invalid gift media URL.' });
+      }
+
+      const controller = new AbortController();
+      const timeoutHandle = setTimeout(() => controller.abort(), 30_000);
+      try {
+        const upstream = await fetch(targetUrl, {
+          method: 'GET',
+          redirect: 'follow',
+          signal: controller.signal,
+        });
+        if (!upstream.ok) {
+          return res.status(upstream.status).json({
+            success: false,
+            error: `Upstream media fetch failed (${upstream.status}).`,
+          });
+        }
+
+        const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+        const lowerCt = contentType.toLowerCase();
+        if (
+          lowerCt.startsWith('text/html') ||
+          lowerCt.startsWith('text/plain') ||
+          lowerCt.startsWith('application/json')
+        ) {
+          return res.status(415).json({ success: false, error: 'Unsupported non-media response.' });
+        }
+
+        const contentLength = Number(upstream.headers.get('content-length') || 0);
+        if (Number.isFinite(contentLength) && contentLength > 50 * 1024 * 1024) {
+          return res.status(413).json({ success: false, error: 'Gift media exceeds 50 MB limit.' });
+        }
+
+        const arrayBuf = await upstream.arrayBuffer();
+        if (!arrayBuf || arrayBuf.byteLength === 0 || arrayBuf.byteLength > 50 * 1024 * 1024) {
+          return res.status(413).json({ success: false, error: 'Empty or oversized media payload.' });
+        }
+
+        res.setHeader('Content-Type', contentType);
+        res.setHeader('Cache-Control', 'public, max-age=86400, stale-while-revalidate=604800');
+        res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+        return res.status(200).send(Buffer.from(arrayBuf));
+      } finally {
+        clearTimeout(timeoutHandle);
+      }
+    } catch (err) {
+      return res.status(502).json({
+        success: false,
+        error: err?.message || 'Unable to proxy gift media asset.',
+      });
+    }
+  });
 }

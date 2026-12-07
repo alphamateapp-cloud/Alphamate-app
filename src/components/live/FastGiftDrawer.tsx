@@ -5,6 +5,7 @@ import { GiftCacheBadge, GiftCacheBar, GiftIconImage } from './GiftBoxMedia';
 import {
   getGiftMediaCacheSnapshot,
   getGiftPrimaryAnimationUrl,
+  isGiftAnimationCached,
   subscribeGiftMediaCache,
 } from '../../services/giftMediaCache';
 
@@ -303,7 +304,7 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
                 key={g.id}
                 gift={g}
                 isSelected={selectedGift.id === g.id}
-                isCached={Boolean(animUrl && cacheSnapshot.cachedUrls.has(animUrl))}
+                isCached={Boolean(animUrl && (cacheSnapshot.cachedUrls.has(animUrl) || isGiftAnimationCached(g)))}
                 isDownloading={Boolean(animUrl && cacheSnapshot.downloadingUrls.has(animUrl))}
                 showTierBadges={mode === 'live'}
                 onSelect={handleSelectGift}

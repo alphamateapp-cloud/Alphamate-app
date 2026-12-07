@@ -126,8 +126,15 @@ function compactGiftForSocket(gift: Gift): Record<string, any> {
       'giftKind',
       'format',
       'animationFormat',
+      'animationAssetId',
+      'thumbnailAssetId',
+      'displayMode',
+      'transparencyStatus',
+      'conversionStatus',
       'durationMs',
       'loop',
+      'playbackSpeed',
+      'position',
       'placement',
       'scale',
       'opacity',
@@ -137,12 +144,27 @@ function compactGiftForSocket(gift: Gift): Record<string, any> {
       'rarity',
       'playbackMode',
       'blendMode',
+      'edgeFeather',
+      'enableParticles',
+      'enableSound',
       'chromaKey',
     ];
     for (const k of scalarKeys) {
       if (cfg[k] !== undefined) compactCfg[k] = cfg[k];
     }
-    const urlKeys = ['assetUrl', 'animationUrl', 'mediaUrl', 'videoUrl', 'svgaUrl', 'lottieUrl', 'thumbnailUrl', 'soundUrl'];
+    const urlKeys = [
+      'assetUrl',
+      'animationUrl',
+      'optimizedFileUrl',
+      'originalFileUrl',
+      'mediaUrl',
+      'videoUrl',
+      'svgaUrl',
+      'lottieUrl',
+      'thumbnailUrl',
+      'previewImageUrl',
+      'soundUrl',
+    ];
     for (const k of urlKeys) {
       const cleaned = sanitizeSocketMediaUrl(cfg[k]);
       if (cleaned) compactCfg[k] = cleaned;

@@ -1,13 +1,13 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/RegisterScreen-Dd5METd8.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-icons-r8jka7Vp.js","assets/AppContext-DM1ogRH7.js","assets/giftAnimationEngine-DMl3dxYz.js","assets/vendor-firebase-Bg6JgUV9.js","assets/vendor-capacitor-BGfyiHk1.js","assets/firebase-aVkCN-J6.js","assets/leaderboardService-DlbNFncE.js","assets/vendor-motion-Doj-B-Cr.js","assets/LegalConsentCheckboxes-CPx25Okk.js","assets/SignInScreen-YQWcwvR2.js","assets/LiveStreamScreen-CALr4SCt.js","assets/chatTextHelper-Ctujb__x.js","assets/liveHeartService-BI1XOV-r.js","assets/GiftBoxMedia-BszuHQqt.js","assets/UniversalGiftPlayer-CAtK7yLP.js","assets/vendor-svga-BQr-DHsV.js","assets/geminiChatService-7okxSZpW.js","assets/PKBattleScreen-CAEykvdW.js","assets/PartyRoomsScreen-BF4O58Ld.js","assets/ChatScreen-D6BX9y9N.js","assets/VideoUploadScreen-DgJ04mkp.js","assets/storeAudio-3aSVjyw0.js","assets/UserProfileScreen-Ba5gTdb1.js","assets/WalletScreen-sCdd2uIF.js","assets/LevelSystemScreen-CpAJLJsu.js","assets/NotificationsScreen-C_2wtV6D.js","assets/SearchScreen-5B49Clvu.js","assets/SettingsScreen-DkyoH7Nj.js","assets/MomentsScreen-BqWyuPV-.js","assets/StoreScreen-BUW7B3Oo.js","assets/AdminDashboard-B7oFRNQ7.js","assets/AgencyManagementScreen--eIEXIdB.js","assets/PrivacyPolicyScreen-DbVtb7tt.js","assets/TermsConditionsScreen-DnvLrtHt.js","assets/DeleteAccountScreen-DBGLoeOd.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/RegisterScreen-_OzCqWK7.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-icons-r8jka7Vp.js","assets/AppContext-Dw8gOyWc.js","assets/giftAnimationEngine-DPXZaBVM.js","assets/vendor-firebase-Bg6JgUV9.js","assets/vendor-capacitor-BGfyiHk1.js","assets/firebase-xnpQw33-.js","assets/leaderboardService-CIUIgDaD.js","assets/vendor-motion-Doj-B-Cr.js","assets/LegalConsentCheckboxes-CyOM8Cl4.js","assets/SignInScreen-BHp1omDD.js","assets/LiveStreamScreen-BMbayu4K.js","assets/chatTextHelper-Ctujb__x.js","assets/liveHeartService-CooLKERU.js","assets/GiftBoxMedia-CrNJG5_v.js","assets/UniversalGiftPlayer-D5FkUhys.js","assets/vendor-svga-BQr-DHsV.js","assets/geminiChatService-7okxSZpW.js","assets/PKBattleScreen-6VkTxwoN.js","assets/PartyRoomsScreen-BlFEx8gd.js","assets/ChatScreen-BVl0BBSj.js","assets/VideoUploadScreen-inSPLtwo.js","assets/storeAudio-3aSVjyw0.js","assets/UserProfileScreen-DCibA-5e.js","assets/WalletScreen-BQxGL3Z5.js","assets/LevelSystemScreen-CgeTXlyE.js","assets/NotificationsScreen-B_6dJZYo.js","assets/SearchScreen-Cowxju1w.js","assets/SettingsScreen-BPhKOcEi.js","assets/MomentsScreen-DdRCeMKZ.js","assets/StoreScreen-DT7zuNba.js","assets/AdminDashboard-C13lMLkh.js","assets/AgencyManagementScreen-exfWEQ-f.js","assets/PrivacyPolicyScreen-yHMYG3On.js","assets/TermsConditionsScreen-WI2J2ScY.js","assets/DeleteAccountScreen-Ck6l0Vr5.js"])))=>i.map(i=>d[i]);
 import { a as __toESM, r as __exportAll } from "./rolldown-runtime-DQp2zzRu.js";
 import { n as require_react_dom, t as require_client } from "./vendor-react-DoZETLlV.js";
 import { $n as ArrowUpRight, $t as Flame, A as SquarePlus, An as CircleAlert, At as Lock, B as Shield, Bn as Calendar, Bt as Image$1, C as Trash2, Cn as Clapperboard, Ct as MessageCircle, D as Sun, Dn as CirclePause, E as Swords, Et as Mail, Fn as Check, Gn as Battery, Gt as Hash, H as ShieldBan, J as Search, Jn as BadgeCheck, Jt as Gift, Kn as BatteryWarning, Mn as ChevronRight, Mt as LoaderCircle, N as Smartphone, Nn as ChevronLeft, On as CircleCheck, Ot as LogOut, R as Signal, Sn as Clock, St as MessageSquareText, Tt as MapPin, U as ShieldAlert, Ut as Heart, V as ShieldCheck, Vt as House, W as Share, Wn as Bell, X as Save, Yn as Award, Z as RotateCcw, Zn as AtSign, _ as UserCheck, _t as Monitor, an as Eye, at as Play, b as Trophy, bn as Cloud, cn as EllipsisVertical, er as ArrowRight, et as RefreshCw, f as Users, g as UserPlus, gt as Moon, hn as Crown, i as WifiOff, in as FileCheck, it as Plus, j as Sparkles, kn as CircleCheckBig, kt as LogIn, mt as Music, n as X, nn as FileText, nr as ArrowDown, on as EyeOff, or as require_react, p as User, q as Send, qt as Globe, r as Wifi, rr as ArrowDownToLine, sn as ExternalLink, t as Zap, tn as Film, tr as ArrowLeft, tt as Radio, u as Video, un as DollarSign, v as Upload, vn as Copy, x as TriangleAlert, xt as MessageSquare, yn as Coins, yt as Mic, z as ShoppingBag, zn as Camera } from "./vendor-icons-r8jka7Vp.js";
-import { B as isOfficialAdminNotificationType, F as getCachedUserProfileSnippet, I as BADGE_BY_ID, L as subscribeToUserBadgeStats, N as cacheUserProfileSnippet, Q as subscribeToCreatorReels, R as NOTIFICATION_CATEGORY_META, V as pushService, at as DEFAULT_AVATAR_URL, ct as safeImageSrc, et as buildWhatsAppUrl, it as audioManager, j as fetchUserFollowCounts, n as useApp, rt as virtualGiftDatabase, st as getThumbnailImageUrl, t as AppProvider, tt as openExternalWhatsApp } from "./AppContext-DM1ogRH7.js";
+import { B as isOfficialAdminNotificationType, F as getCachedUserProfileSnippet, I as BADGE_BY_ID, L as subscribeToUserBadgeStats, N as cacheUserProfileSnippet, Q as subscribeToCreatorReels, R as NOTIFICATION_CATEGORY_META, V as pushService, at as DEFAULT_AVATAR_URL, ct as safeImageSrc, et as buildWhatsAppUrl, it as audioManager, j as fetchUserFollowCounts, n as useApp, rt as virtualGiftDatabase, st as getThumbnailImageUrl, t as AppProvider, tt as openExternalWhatsApp } from "./AppContext-Dw8gOyWc.js";
 import { n as AnimatePresence, r as require_jsx_runtime, t as motion } from "./vendor-motion-Doj-B-Cr.js";
-import { a as __vitePreload, l as registerPlugin, n as Style, o as Capacitor, r as App$1, t as StatusBar } from "./vendor-capacitor-BGfyiHk1.js";
-import { Dt as subscribeToPublicUserProfile, Lt as updateLiveStreamFields, Nt as syncUserProfileToFirestore, Rt as updatePartyRoomFields, T as getCanonicalLiveStreamId, Zt as getTierGroupForLevel, cn as resolveUserBlueTickVerified, dn as compressImage, ln as resolveUserGreenTickVerified, n as FIRESTORE_PROJECT_ID, nn as formatRemainingTime, t as FIRESTORE_DATABASE_ID, tn as formatAdminDateTime, u as auth, vt as subscribeToFirestoreQuotaExceeded } from "./firebase-aVkCN-J6.js";
-import { b as smartNetworkService, p as resolvePlayableGiftUrl, u as normalizeDeployedAssetRuntimeUrl } from "./giftAnimationEngine-DMl3dxYz.js";
-import { a as formatDurationMinutes, c as formatWeekLabel, d as getCountdownUntilWeekReset, f as getCurrentHourKey, l as getCountdownUntilHourReset, o as formatHourLabel, r as buildMergedLeaderboardList, s as formatMonthLabel, u as getCountdownUntilMonthReset } from "./leaderboardService-DlbNFncE.js";
+import { a as __vitePreload, l as registerPlugin, n as Style, o as Capacitor, r as App$1, s as CapacitorHttp, t as StatusBar } from "./vendor-capacitor-BGfyiHk1.js";
+import { Dt as subscribeToPublicUserProfile, Lt as updateLiveStreamFields, Nt as syncUserProfileToFirestore, Rt as updatePartyRoomFields, T as getCanonicalLiveStreamId, Zt as getTierGroupForLevel, cn as resolveUserBlueTickVerified, dn as compressImage, ln as resolveUserGreenTickVerified, n as FIRESTORE_PROJECT_ID, nn as formatRemainingTime, t as FIRESTORE_DATABASE_ID, tn as formatAdminDateTime, u as auth, vt as subscribeToFirestoreQuotaExceeded } from "./firebase-xnpQw33-.js";
+import { C as parseFirestoreGiftAssetId, D as smartNetworkService, S as loadFirestoreGiftMediaAsset, T as toFirestoreGiftAssetUrl, b as decodeBase64ToUint8Array, p as resolvePlayableGiftUrl, u as normalizeDeployedAssetRuntimeUrl, w as sniffMimeTypeFromBytes, x as isFirestoreGiftAssetUrl, y as dataUriToBlob } from "./giftAnimationEngine-DPXZaBVM.js";
+import { a as formatDurationMinutes, c as formatWeekLabel, d as getCountdownUntilWeekReset, f as getCurrentHourKey, l as getCountdownUntilHourReset, o as formatHourLabel, r as buildMergedLeaderboardList, s as formatMonthLabel, u as getCountdownUntilMonthReset } from "./leaderboardService-CIUIgDaD.js";
 // \0vite/modulepreload-polyfill.js
 (function polyfill() {
 	const relList = document.createElement("link").relList;
@@ -10650,11 +10650,17 @@ function isInvalidMediaMimeType(mimeType) {
 	if (!clean) return false;
 	return clean.startsWith("text/html") || clean.startsWith("text/plain") || clean.startsWith("application/json") || clean.startsWith("application/xhtml");
 }
+function isCacheableDataUri(url) {
+	const lower = url.toLowerCase();
+	return lower.startsWith("data:video/") || lower.startsWith("data:image/gif") || lower.startsWith("data:image/svg+xml") || lower.startsWith("data:application/");
+}
 function isCacheableUrl(url) {
 	if (!url || typeof url !== "string") return false;
 	const trimmed = normalizeDeployedAssetRuntimeUrl(url.trim());
 	if (!trimmed) return false;
-	if (trimmed.startsWith("blob:") || trimmed.startsWith("data:")) return false;
+	if (trimmed.startsWith("blob:")) return false;
+	if (isFirestoreGiftAssetUrl(trimmed)) return true;
+	if (trimmed.startsWith("data:")) return isCacheableDataUri(trimmed);
 	if (Capacitor.isNativePlatform() && isBundledLocalAssetUrl(trimmed)) return false;
 	return trimmed.startsWith("https://") || trimmed.startsWith("http://") || trimmed.startsWith("/");
 }
@@ -10764,14 +10770,16 @@ async function writeRecordToDb(record) {
 */
 function getCachedGiftMediaUrlSync(remoteUrl) {
 	if (!remoteUrl) return null;
-	return memoryObjectUrls.get(remoteUrl) || null;
+	const normalized = normalizeDeployedAssetRuntimeUrl(remoteUrl);
+	return memoryObjectUrls.get(normalized) || memoryObjectUrls.get(remoteUrl) || null;
 }
 /**
 * Resolves a gift media URL to an instant local Blob URL if stored in IndexedDB.
 * If not yet cached locally, triggers a background download (when `autoCache` is true)
 * so the next play is 100% instant and never hits the network.
 */
-async function resolveCachedGiftMediaUrl(remoteUrl, options) {
+async function resolveCachedGiftMediaUrl(rawRemoteUrl, options) {
+	const remoteUrl = normalizeDeployedAssetRuntimeUrl(rawRemoteUrl);
 	if (!isCacheableUrl(remoteUrl)) return {
 		playableUrl: remoteUrl,
 		fromCache: false
@@ -10793,14 +10801,106 @@ async function resolveCachedGiftMediaUrl(remoteUrl, options) {
 			fromCache: true
 		};
 	}
+	if (isFirestoreGiftAssetUrl(remoteUrl) && options?.awaitVirtualAsset !== false) {
+		const materialized = await downloadMediaUrlToCache(remoteUrl, options?.giftId || "gift");
+		if (materialized) return {
+			playableUrl: materialized,
+			fromCache: true
+		};
+		return {
+			playableUrl: "",
+			fromCache: false
+		};
+	}
 	if (options?.autoCache !== false) downloadMediaUrlToCache(remoteUrl, options?.giftId || "gift");
 	return {
 		playableUrl: remoteUrl,
 		fromCache: false
 	};
 }
+async function fetchRemoteMediaBlobWithFallbacks(remoteUrl) {
+	const maxAttempts = 2;
+	for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+		const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
+		const timeoutHandle = controller ? setTimeout(() => controller.abort(), 28e3) : null;
+		try {
+			const response = await fetch(remoteUrl, {
+				mode: "cors",
+				credentials: "omit",
+				signal: controller?.signal
+			}).catch(() => fetch(remoteUrl, { signal: controller?.signal }));
+			if (response.ok) {
+				const headerContentType = response.headers.get("content-type") || "";
+				if (isInvalidMediaMimeType(headerContentType)) break;
+				const downloaded = await response.blob();
+				const resolvedMime = downloaded?.type || headerContentType || "application/octet-stream";
+				if (downloaded && downloaded.size > 0 && !isInvalidMediaMimeType(resolvedMime)) return {
+					blob: downloaded,
+					contentType: resolvedMime
+				};
+			}
+		} catch {} finally {
+			if (timeoutHandle) clearTimeout(timeoutHandle);
+		}
+		if (/^https:\/\//i.test(remoteUrl)) {
+			if (Capacitor.isNativePlatform()) try {
+				const nativeRes = await CapacitorHttp.get({
+					url: remoteUrl,
+					responseType: "blob"
+				});
+				if (nativeRes.status >= 200 && nativeRes.status < 300 && nativeRes.data) {
+					const ct = nativeRes.headers?.["content-type"] || nativeRes.headers?.["Content-Type"] || "application/octet-stream";
+					if (!isInvalidMediaMimeType(ct)) {
+						if (typeof nativeRes.data === "string" && nativeRes.data.length > 0) {
+							const bytes = decodeBase64ToUint8Array(nativeRes.data);
+							if (bytes.byteLength > 0) {
+								const sniffedMime = sniffMimeTypeFromBytes(bytes, ct);
+								const copy = new Uint8Array(bytes.byteLength);
+								copy.set(bytes);
+								return {
+									blob: new Blob([copy.buffer], { type: sniffedMime }),
+									contentType: sniffedMime
+								};
+							}
+						} else if (nativeRes.data instanceof Blob && nativeRes.data.size > 0) return {
+							blob: nativeRes.data,
+							contentType: nativeRes.data.type || ct
+						};
+					}
+				}
+			} catch {}
+			else try {
+				const proxyController = typeof AbortController !== "undefined" ? new AbortController() : null;
+				const proxyTimeout = proxyController ? setTimeout(() => proxyController.abort(), 28e3) : null;
+				try {
+					const proxyUrl = `/api/gifts/media-proxy?url=${encodeURIComponent(remoteUrl)}`;
+					const proxyRes = await fetch(proxyUrl, {
+						credentials: "omit",
+						signal: proxyController?.signal
+					});
+					if (proxyRes.ok) {
+						const headerCt = proxyRes.headers.get("content-type") || "";
+						if (!isInvalidMediaMimeType(headerCt)) {
+							const downloaded = await proxyRes.blob();
+							const resolvedMime = downloaded?.type || headerCt || "application/octet-stream";
+							if (downloaded && downloaded.size > 0 && !isInvalidMediaMimeType(resolvedMime)) return {
+								blob: downloaded,
+								contentType: resolvedMime
+							};
+						}
+					}
+				} finally {
+					if (proxyTimeout) clearTimeout(proxyTimeout);
+				}
+			} catch {}
+		}
+		if (attempt < maxAttempts) await new Promise((r) => setTimeout(r, 700 * attempt));
+	}
+	return null;
+}
 /**
-* Downloads a single remote media URL into persistent IndexedDB cache and returns its Blob URL.
+* Downloads a single remote media URL, Firestore `gift_media_assets` chunked asset, or data URI
+* into persistent IndexedDB cache and returns its local Blob ObjectURL.
 */
 async function downloadMediaUrlToCache(rawRemoteUrl, giftId = "gift") {
 	const remoteUrl = normalizeDeployedAssetRuntimeUrl(rawRemoteUrl);
@@ -10824,31 +10924,31 @@ async function downloadMediaUrlToCache(rawRemoteUrl, giftId = "gift") {
 			notifyListeners();
 			let blob = null;
 			let contentType = "application/octet-stream";
-			const maxAttempts = 2;
-			for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
-				const controller = typeof AbortController !== "undefined" ? new AbortController() : null;
-				const timeoutHandle = controller ? setTimeout(() => controller.abort(), 28e3) : null;
-				try {
-					const response = await fetch(remoteUrl, {
-						mode: "cors",
-						credentials: "omit",
-						signal: controller?.signal
-					}).catch(() => fetch(remoteUrl, { signal: controller?.signal }));
-					if (response.ok) {
-						const headerContentType = response.headers.get("content-type") || "";
-						if (isInvalidMediaMimeType(headerContentType)) break;
-						const downloaded = await response.blob();
-						const resolvedMime = downloaded?.type || headerContentType || "application/octet-stream";
-						if (downloaded && downloaded.size > 0 && !isInvalidMediaMimeType(resolvedMime)) {
-							blob = downloaded;
-							contentType = resolvedMime;
-							break;
-						}
+			const firestoreAssetId = parseFirestoreGiftAssetId(remoteUrl);
+			if (firestoreAssetId) {
+				const loaded = await loadFirestoreGiftMediaAsset(firestoreAssetId);
+				if (loaded?.blob && loaded.blob.size > 0 && !isInvalidMediaMimeType(loaded.mimeType)) {
+					blob = loaded.blob;
+					contentType = loaded.mimeType || loaded.blob.type || "application/octet-stream";
+				} else if (loaded?.remoteUrl) {
+					const fetched = await fetchRemoteMediaBlobWithFallbacks(loaded.remoteUrl);
+					if (fetched) {
+						blob = fetched.blob;
+						contentType = fetched.contentType;
 					}
-				} catch {} finally {
-					if (timeoutHandle) clearTimeout(timeoutHandle);
 				}
-				if (attempt < maxAttempts) await new Promise((r) => setTimeout(r, 700 * attempt));
+			} else if (remoteUrl.startsWith("data:")) {
+				const decoded = dataUriToBlob(remoteUrl);
+				if (decoded && decoded.blob.size > 0 && !isInvalidMediaMimeType(decoded.mimeType)) {
+					blob = decoded.blob;
+					contentType = decoded.mimeType;
+				}
+			} else {
+				const fetched = await fetchRemoteMediaBlobWithFallbacks(remoteUrl);
+				if (fetched) {
+					blob = fetched.blob;
+					contentType = fetched.contentType;
+				}
 			}
 			if (!blob || blob.size === 0) return null;
 			await writeRecordToDb({
@@ -10882,18 +10982,20 @@ function getGiftPrimaryAnimationUrl(gift) {
 	const cfg = gift.advancedConfig;
 	if (!cfg) return "";
 	if (cfg.optimizedFileUrl && cfg.conversionStatus === "completed") return normalizeDeployedAssetRuntimeUrl(cfg.optimizedFileUrl);
-	return normalizeDeployedAssetRuntimeUrl(cfg.animationUrl || cfg.optimizedFileUrl || cfg.originalFileUrl || "");
+	const fallbackAsset = cfg.animationAssetId ? toFirestoreGiftAssetUrl(cfg.animationAssetId) : "";
+	return normalizeDeployedAssetRuntimeUrl(cfg.animationUrl || cfg.optimizedFileUrl || cfg.originalFileUrl || fallbackAsset || "");
 }
 /**
-* Downloads a gift's animation asset (and PNG thumbnail if present) into local device cache.
+* Downloads a gift's animation asset (and PNG/Firestore thumbnail if present) into local device cache.
 */
 async function downloadGiftToLocalCache(gift) {
 	const animUrl = getGiftPrimaryAnimationUrl(gift);
-	const thumbUrl = gift.thumbnailUrl || gift.advancedConfig?.thumbnailUrl || "";
+	const rawThumbUrl = gift.thumbnailUrl || gift.advancedConfig?.thumbnailUrl || (gift.advancedConfig?.thumbnailAssetId ? toFirestoreGiftAssetUrl(gift.advancedConfig.thumbnailAssetId) : "");
+	const thumbUrl = normalizeDeployedAssetRuntimeUrl(rawThumbUrl);
 	const tasks = [];
 	if (isCacheableUrl(animUrl)) tasks.push(downloadMediaUrlToCache(animUrl, gift.id));
 	if (isCacheableUrl(thumbUrl) && thumbUrl !== animUrl) tasks.push(downloadMediaUrlToCache(thumbUrl, `${gift.id}_thumb`));
-	if (tasks.length === 0) return false;
+	if (tasks.length === 0) return Capacitor.isNativePlatform() && isBundledLocalAssetUrl(animUrl);
 	return (await Promise.all(tasks)).some((r) => Boolean(r));
 }
 /**
@@ -10946,6 +11048,7 @@ function cacheMediaUrlAfterPlayback(remoteUrl, giftId) {
 function isGiftAnimationCached(gift) {
 	const animUrl = getGiftPrimaryAnimationUrl(gift);
 	if (!animUrl) return false;
+	if (Capacitor.isNativePlatform() && isBundledLocalAssetUrl(animUrl)) return true;
 	return cachedUrls.has(animUrl) || memoryObjectUrls.has(animUrl);
 }
 function isGiftAnimationDownloading(gift) {
@@ -15741,26 +15844,26 @@ var ModerationGuard = ({ children, scope = "app", onRestrictedClose }) => {
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_jsx_runtime.Fragment, { children });
 };
 // src/App.tsx
-var RegisterScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./RegisterScreen-Dd5METd8.js").then((m) => ({ default: m.RegisterScreen })), __vite__mapDeps([0,1,2,3,4,5,6,7,8,9,10])));
-var SignInScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SignInScreen-YQWcwvR2.js").then((m) => ({ default: m.SignInScreen })), __vite__mapDeps([11,1,2,3,4,5,6,7,8,9,10])));
-var LiveStreamScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LiveStreamScreen-CALr4SCt.js").then((m) => ({ default: m.LiveStreamScreen })), __vite__mapDeps([12,1,2,3,4,5,6,7,8,9,13,14,15,16,17,18])));
-var PKBattleScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PKBattleScreen-CAEykvdW.js").then((m) => ({ default: m.PKBattleScreen })), __vite__mapDeps([19,1,2,3,4,5,6,7,8,9])));
-var PartyRoomsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PartyRoomsScreen-BF4O58Ld.js").then((m) => ({ default: m.PartyRoomsScreen })), __vite__mapDeps([20,1,2,3,4,5,6,7,8,9,14,15,16,17,18,13])));
-var ChatScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./ChatScreen-D6BX9y9N.js").then((m) => ({ default: m.ChatScreen })), __vite__mapDeps([21,1,2,3,4,5,6,7,8,9,13,18])));
-var VideoUploadScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./VideoUploadScreen-DgJ04mkp.js").then((m) => ({ default: m.VideoUploadScreen })), __vite__mapDeps([22,1,2,3,4,5,6,7,8,9,23])));
-var UserProfileScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./UserProfileScreen-Ba5gTdb1.js").then((m) => ({ default: m.UserProfileScreen })), __vite__mapDeps([24,1,2,3,4,5,6,7,8,9])));
-var WalletScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./WalletScreen-sCdd2uIF.js").then((m) => ({ default: m.WalletScreen })), __vite__mapDeps([25,1,2,3,4,5,6,7,8,9])));
-var LevelSystemScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LevelSystemScreen-CpAJLJsu.js").then((m) => ({ default: m.LevelSystemScreen })), __vite__mapDeps([26,1,2,3,4,5,6,7,8,9])));
-var NotificationsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./NotificationsScreen-C_2wtV6D.js").then((m) => ({ default: m.NotificationsScreen })), __vite__mapDeps([27,1,2,3,4,5,6,7,8,9])));
-var SearchScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SearchScreen-5B49Clvu.js").then((m) => ({ default: m.SearchScreen })), __vite__mapDeps([28,1,2,3,4,5,6,7,8,9])));
-var SettingsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SettingsScreen-DkyoH7Nj.js").then((m) => ({ default: m.SettingsScreen })), __vite__mapDeps([29,1,2,3,4,5,6,7,8,9])));
-var MomentsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./MomentsScreen-BqWyuPV-.js").then((m) => ({ default: m.MomentsScreen })), __vite__mapDeps([30,1,2,3,4,5,6,7,8,9,15,16,17,13])));
-var StoreScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./StoreScreen-BUW7B3Oo.js").then((m) => ({ default: m.StoreScreen })), __vite__mapDeps([31,1,2,3,4,5,6,7,8,9,23])));
-var AdminDashboard = (0, import_react.lazy)(() => __vitePreload(() => import("./AdminDashboard-B7oFRNQ7.js").then((m) => ({ default: m.AdminDashboard })), __vite__mapDeps([32,1,2,3,4,5,6,7,8,9,16,17])));
-var AgencyManagementScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./AgencyManagementScreen--eIEXIdB.js").then((m) => ({ default: m.AgencyManagementScreen })), __vite__mapDeps([33,1,2,3,4,5,6,7,8,9])));
-var PrivacyPolicyScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PrivacyPolicyScreen-DbVtb7tt.js").then((m) => ({ default: m.PrivacyPolicyScreen })), __vite__mapDeps([34,1,2,3,4,5,6,7,8,9])));
-var TermsConditionsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./TermsConditionsScreen-DnvLrtHt.js").then((m) => ({ default: m.TermsConditionsScreen })), __vite__mapDeps([35,1,2,3,4,5,6,7,8,9])));
-var DeleteAccountScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./DeleteAccountScreen-DBGLoeOd.js").then((m) => ({ default: m.DeleteAccountScreen })), __vite__mapDeps([36,1,2,3,4,5,6,7,8,9])));
+var RegisterScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./RegisterScreen-_OzCqWK7.js").then((m) => ({ default: m.RegisterScreen })), __vite__mapDeps([0,1,2,3,4,5,6,7,8,9,10])));
+var SignInScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SignInScreen-BHp1omDD.js").then((m) => ({ default: m.SignInScreen })), __vite__mapDeps([11,1,2,3,4,5,6,7,8,9,10])));
+var LiveStreamScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LiveStreamScreen-BMbayu4K.js").then((m) => ({ default: m.LiveStreamScreen })), __vite__mapDeps([12,1,2,3,4,5,6,7,8,9,13,14,15,16,17,18])));
+var PKBattleScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PKBattleScreen-6VkTxwoN.js").then((m) => ({ default: m.PKBattleScreen })), __vite__mapDeps([19,1,2,3,4,5,6,7,8,9])));
+var PartyRoomsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PartyRoomsScreen-BlFEx8gd.js").then((m) => ({ default: m.PartyRoomsScreen })), __vite__mapDeps([20,1,2,3,4,5,6,7,8,9,14,15,16,17,18,13])));
+var ChatScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./ChatScreen-BVl0BBSj.js").then((m) => ({ default: m.ChatScreen })), __vite__mapDeps([21,1,2,3,4,5,6,7,8,9,13,18])));
+var VideoUploadScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./VideoUploadScreen-inSPLtwo.js").then((m) => ({ default: m.VideoUploadScreen })), __vite__mapDeps([22,1,2,3,4,5,6,7,8,9,23])));
+var UserProfileScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./UserProfileScreen-DCibA-5e.js").then((m) => ({ default: m.UserProfileScreen })), __vite__mapDeps([24,1,2,3,4,5,6,7,8,9])));
+var WalletScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./WalletScreen-BQxGL3Z5.js").then((m) => ({ default: m.WalletScreen })), __vite__mapDeps([25,1,2,3,4,5,6,7,8,9])));
+var LevelSystemScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LevelSystemScreen-CgeTXlyE.js").then((m) => ({ default: m.LevelSystemScreen })), __vite__mapDeps([26,1,2,3,4,5,6,7,8,9])));
+var NotificationsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./NotificationsScreen-B_6dJZYo.js").then((m) => ({ default: m.NotificationsScreen })), __vite__mapDeps([27,1,2,3,4,5,6,7,8,9])));
+var SearchScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SearchScreen-Cowxju1w.js").then((m) => ({ default: m.SearchScreen })), __vite__mapDeps([28,1,2,3,4,5,6,7,8,9])));
+var SettingsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SettingsScreen-BPhKOcEi.js").then((m) => ({ default: m.SettingsScreen })), __vite__mapDeps([29,1,2,3,4,5,6,7,8,9])));
+var MomentsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./MomentsScreen-DdRCeMKZ.js").then((m) => ({ default: m.MomentsScreen })), __vite__mapDeps([30,1,2,3,4,5,6,7,8,9,15,16,17,13])));
+var StoreScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./StoreScreen-DT7zuNba.js").then((m) => ({ default: m.StoreScreen })), __vite__mapDeps([31,1,2,3,4,5,6,7,8,9,23])));
+var AdminDashboard = (0, import_react.lazy)(() => __vitePreload(() => import("./AdminDashboard-C13lMLkh.js").then((m) => ({ default: m.AdminDashboard })), __vite__mapDeps([32,1,2,3,4,5,6,7,8,9,16,17])));
+var AgencyManagementScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./AgencyManagementScreen-exfWEQ-f.js").then((m) => ({ default: m.AgencyManagementScreen })), __vite__mapDeps([33,1,2,3,4,5,6,7,8,9])));
+var PrivacyPolicyScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PrivacyPolicyScreen-yHMYG3On.js").then((m) => ({ default: m.PrivacyPolicyScreen })), __vite__mapDeps([34,1,2,3,4,5,6,7,8,9])));
+var TermsConditionsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./TermsConditionsScreen-WI2J2ScY.js").then((m) => ({ default: m.TermsConditionsScreen })), __vite__mapDeps([35,1,2,3,4,5,6,7,8,9])));
+var DeleteAccountScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./DeleteAccountScreen-Ck6l0Vr5.js").then((m) => ({ default: m.DeleteAccountScreen })), __vite__mapDeps([36,1,2,3,4,5,6,7,8,9])));
 var AccountRecoveryScreen = (0, import_react.lazy)(() => __vitePreload(() => Promise.resolve().then(() => AccountRecoveryScreen_exports).then((m) => ({ default: m.AccountRecoveryScreen })), void 0));
 /**
 * Keeps native platform integrations (screen wake lock, FCM push setup, Android StatusBar & hardware back button)
@@ -16313,4 +16416,4 @@ function initServiceWorker() {
 // src/main.tsx
 initServiceWorker();
 (0, import_client.createRoot)(document.getElementById("root")).render(/* @__PURE__ */ (0, import_jsx_runtime.jsx)(App, {}));
-export { usePWAInstall as A, getLanguageOption as B, copyToClipboard as C, VipAvatarFrame as D, VIP_TIER_CONFIGS as E, isNativeShareSupported as F, useTranslation as H, triggerNativePartyShare as I, PullToRefresh as L, ThemeToggle as M, buildPartyRoomDeepLink as N, LevelBadgeIcon as O, buildSocialShareUrls as P, RefreshScopeButton as R, subscribeGiftMediaCache as S, StoryViewerModal as T, SUPPORTED_LANGUAGES as V, giftMediaCache_exports as _, COIN_RATE_PKR as a, isGiftAnimationDownloading as b, formatPkr as c, downloadAllGiftsToLocalCache as d, downloadGiftToLocalCache as f, getGiftPrimaryAnimationUrl as g, getGiftMediaCacheSnapshot as h, ProfileBadgeShowcase as i, AlphaMateLogo as j, PWAInstallButton as k, UserBadgeStrip as l, getCachedGiftMediaUrlSync as m, VerificationTicks as n, calculateCoinPricePkr as o, formatCacheBytes as p, VerificationTicksInfoModal as r, formatGiftNumber as s, VerificationBadge as t, cacheMediaUrlAfterPlayback as u, hydrateGiftMediaCacheIndex as v, CreateStoryModal as w, resolveCachedGiftMediaUrl as x, isGiftAnimationCached as y, useTheme as z };
+export { PWAInstallButton as A, useTheme as B, subscribeGiftMediaCache as C, VIP_TIER_CONFIGS as D, StoryViewerModal as E, buildSocialShareUrls as F, SUPPORTED_LANGUAGES as H, isNativeShareSupported as I, triggerNativePartyShare as L, AlphaMateLogo as M, ThemeToggle as N, VipAvatarFrame as O, buildPartyRoomDeepLink as P, PullToRefresh as R, resolveCachedGiftMediaUrl as S, CreateStoryModal as T, useTranslation as U, getLanguageOption as V, getGiftPrimaryAnimationUrl as _, COIN_RATE_PKR as a, isGiftAnimationCached as b, formatPkr as c, downloadAllGiftsToLocalCache as d, downloadGiftToLocalCache as f, getGiftMediaCacheSnapshot as g, getCachedGiftMediaUrlSync as h, ProfileBadgeShowcase as i, usePWAInstall as j, LevelBadgeIcon as k, UserBadgeStrip as l, formatCacheBytes as m, VerificationTicks as n, calculateCoinPricePkr as o, downloadMediaUrlToCache as p, VerificationTicksInfoModal as r, formatGiftNumber as s, VerificationBadge as t, cacheMediaUrlAfterPlayback as u, giftMediaCache_exports as v, copyToClipboard as w, isGiftAnimationDownloading as x, hydrateGiftMediaCacheIndex as y, RefreshScopeButton as z };

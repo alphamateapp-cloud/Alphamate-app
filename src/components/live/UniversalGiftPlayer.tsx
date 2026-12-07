@@ -11,9 +11,11 @@ import {
 import { resolvePlayableGiftUrl } from '../../services/giftAnimationEngine';
 import {
   cacheMediaUrlAfterPlayback,
+  downloadMediaUrlToCache,
   getCachedGiftMediaUrlSync,
   resolveCachedGiftMediaUrl,
 } from '../../services/giftMediaCache';
+import { isFirestoreGiftAssetUrl, toFirestoreGiftAssetUrl } from '../../services/firestoreGiftMedia';
 import { audioManager } from '../../services/audioManager';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
 import { Sparkles, Volume2, VolumeX } from 'lucide-react';
@@ -312,6 +314,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     config?.conversionStatus,
     config?.animationUrl,
     config?.originalFileUrl,
+    config?.animationAssetId,
     config?.format,
   ]);
 
@@ -327,24 +330,32 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   const lastVideoTimeRef = useRef<number>(0);
   const stallRecoveryAttemptsRef = useRef<number>(0);
   const stallPollIntervalRef = useRef<number | undefined>(undefined);
+  const triedProxyDownloadFallbackRef = useRef<boolean>(false);
 
   const isLocalBundledAsset = /^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(
     remoteMediaUrl.trim()
   );
+  const isVirtualFirestoreAsset = isFirestoreGiftAssetUrl(remoteMediaUrl);
+  const isDataUriAsset = remoteMediaUrl.trim().startsWith('data:');
 
   // Instant Cross-Platform Playback Pipeline (Android APK + Web):
   // 1. Native Android/iOS Capacitor bundled `/assets/...` -> stream directly from APK storage (0ms, zero RAM bloat).
-  // 2. Synchronous memory Blob URL -> instant (<5ms) on Web.
-  // 3. Fast IndexedDB lookup (250ms budget) -> if cached, play local Blob; otherwise stream `remoteMediaUrl`
-  //    immediately so the <video> mounts & plays right away without any 6.5s invisible blackout, and cache
-  //    silently in background once playback finishes.
+  // 2. Synchronous memory Blob URL -> instant (<5ms) for cached built-in AND Admin gifts.
+  // 3. Firestore `gift_media_assets` chunked assets & data URIs -> materialize into IndexedDB local Blob URL
+  //    (emitting heartbeats so parent/local fail-safes never interrupt first-time chunk assembly).
+  // 4. Standard HTTPS remote assets -> 250ms IndexedDB lookup first (ALL formats: WebM/MP4/SVGA/GIF/SVG),
+  //    falling back to immediate streaming and post-playback caching.
   const [resolvedPlayableUrl, setResolvedPlayableUrl] = useState<string>(() => {
     if (!remoteMediaUrl) return '';
     if (Capacitor.isNativePlatform() && isLocalBundledAsset) return remoteMediaUrl;
-    return getCachedGiftMediaUrlSync(remoteMediaUrl) || remoteMediaUrl;
+    const syncBlob = getCachedGiftMediaUrlSync(remoteMediaUrl);
+    if (syncBlob) return syncBlob;
+    if (isVirtualFirestoreAsset) return '';
+    return remoteMediaUrl;
   });
 
   useEffect(() => {
+    triedProxyDownloadFallbackRef.current = false;
     if (!event?.id || !remoteMediaUrl) {
       setResolvedPlayableUrl('');
       return;
@@ -358,22 +369,59 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       setResolvedPlayableUrl(cachedSync);
       return;
     }
-    if (!isVideoFormat) {
-      setResolvedPlayableUrl(remoteMediaUrl);
-      return;
-    }
 
     let cancelled = false;
+    const targetGiftId = event.gift.id || config?.id || 'gift';
     lastProgressAtRef.current = Date.now();
     onProgressRef.current?.(event.id, 0, Math.max(10_000, config?.durationMs || 10_000));
 
+    if (isVirtualFirestoreAsset || isDataUriAsset) {
+      // Virtual Firestore chunked assets MUST resolve to a local Blob URL before mounting <video>/<SvgaGiftCanvas>/<img>
+      setResolvedPlayableUrl('');
+      const heartbeatInterval = window.setInterval(() => {
+        if (!cancelled) {
+          mountedAtRef.current = Date.now();
+          lastProgressAtRef.current = Date.now();
+          onProgressRef.current?.(event.id, 0, Math.max(12_000, config?.durationMs || 12_000));
+        }
+      }, 1500);
+
+      (async () => {
+        try {
+          const blobUrl = await downloadMediaUrlToCache(remoteMediaUrl, targetGiftId);
+          if (cancelled) return;
+          if (blobUrl) {
+            mountedAtRef.current = Date.now();
+            lastProgressAtRef.current = Date.now();
+            setResolvedPlayableUrl(blobUrl);
+          } else {
+            // Chunked asset unavailable -> show animated artwork showcase cleanly instead of hanging
+            setVideoDecodeFailed(true);
+            setIsMediaReady(true);
+          }
+        } catch {
+          if (!cancelled) {
+            setVideoDecodeFailed(true);
+            setIsMediaReady(true);
+          }
+        } finally {
+          window.clearInterval(heartbeatInterval);
+        }
+      })();
+
+      return () => {
+        cancelled = true;
+        window.clearInterval(heartbeatInterval);
+      };
+    }
+
     (async () => {
-      const targetGiftId = event.gift.id || config?.id || 'gift';
       try {
         const idbRace = Promise.race([
           resolveCachedGiftMediaUrl(remoteMediaUrl, {
             giftId: targetGiftId,
             autoCache: false,
+            awaitVirtualAsset: false,
           }),
           new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 250)),
         ]);
@@ -394,9 +442,57 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     return () => {
       cancelled = true;
     };
-  }, [event?.id, remoteMediaUrl, isVideoFormat, isLocalBundledAsset]);
+  }, [
+    event?.id,
+    remoteMediaUrl,
+    isVideoFormat,
+    isLocalBundledAsset,
+    isVirtualFirestoreAsset,
+    isDataUriAsset,
+  ]);
 
   const mediaUrl = resolvedPlayableUrl;
+
+  // Resolve sender capsule & fallback thumbnail when stored in Firestore `gift_media_assets`
+  const rawNotificationThumb =
+    config?.thumbnailUrl ||
+    config?.previewImageUrl ||
+    event?.gift.thumbnailUrl ||
+    (config?.thumbnailAssetId ? toFirestoreGiftAssetUrl(config.thumbnailAssetId) : '');
+  const [resolvedNotificationThumb, setResolvedNotificationThumb] = useState<string>(() => {
+    if (!rawNotificationThumb) return '';
+    const cached = getCachedGiftMediaUrlSync(rawNotificationThumb);
+    if (cached) return cached;
+    return isFirestoreGiftAssetUrl(rawNotificationThumb) ? '' : rawNotificationThumb;
+  });
+
+  useEffect(() => {
+    if (!rawNotificationThumb) {
+      setResolvedNotificationThumb('');
+      return;
+    }
+    const cached = getCachedGiftMediaUrlSync(rawNotificationThumb);
+    if (cached) {
+      setResolvedNotificationThumb(cached);
+      return;
+    }
+    if (!isFirestoreGiftAssetUrl(rawNotificationThumb)) {
+      setResolvedNotificationThumb(rawNotificationThumb);
+      return;
+    }
+    let cancelled = false;
+    void downloadMediaUrlToCache(
+      rawNotificationThumb,
+      `${event?.gift.id || config?.id || 'gift'}_thumb`
+    ).then((blobUrl) => {
+      if (!cancelled && blobUrl) {
+        setResolvedNotificationThumb(blobUrl);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [rawNotificationThumb, event?.gift.id, config?.id]);
 
   const isNativeTransparentAsset =
     isSvgaFormat ||
@@ -1006,11 +1102,11 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       : 'w-full h-full object-contain';
 
   // Card thumbnail/photo is used ONLY inside the compact gift notification capsule — NEVER on the animation canvas
-  const notificationGiftThumb =
-    config.thumbnailUrl || config.previewImageUrl || event.gift.thumbnailUrl;
+  const notificationGiftThumb = resolvedNotificationThumb || undefined;
 
   const renderCoreMedia = () => {
     if (isSvgaFormat) {
+      if (!mediaUrl) return null;
       return (
         <SvgaGiftCanvas
           key={`${event.id}_${mediaUrl}`}
@@ -1222,9 +1318,38 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
             }
           }}
           onError={() => {
-            // If a local Blob URL ever failed to decode, fall back once to remoteMediaUrl
-            if (mediaUrl.startsWith('blob:') && remoteMediaUrl && mediaUrl !== remoteMediaUrl) {
+            // If a local Blob URL ever failed to decode, fall back once to direct HTTPS remoteMediaUrl (never virtual scheme)
+            if (
+              mediaUrl.startsWith('blob:') &&
+              remoteMediaUrl &&
+              !isVirtualFirestoreAsset &&
+              !isDataUriAsset &&
+              mediaUrl !== remoteMediaUrl
+            ) {
               setResolvedPlayableUrl(remoteMediaUrl);
+              return;
+            }
+            // If direct remote HTTPS video failed (e.g. CORS / header / transient drop), try CORS-proof
+            // local cache download (CapacitorHttp / /api/gifts/media-proxy) once before falling back!
+            if (
+              !triedProxyDownloadFallbackRef.current &&
+              !mediaUrl.startsWith('blob:') &&
+              /^https:\/\//i.test(remoteMediaUrl)
+            ) {
+              triedProxyDownloadFallbackRef.current = true;
+              const targetGiftId = event.gift.id || config?.id || 'gift';
+              void downloadMediaUrlToCache(remoteMediaUrl, targetGiftId).then((blobUrl) => {
+                if (completedIdRef.current === event.id) return;
+                if (blobUrl) {
+                  mountedAtRef.current = Date.now();
+                  lastProgressAtRef.current = Date.now();
+                  setResolvedPlayableUrl(blobUrl);
+                } else {
+                  setVideoDecodeFailed(true);
+                  setIsMediaReady(true);
+                  triggerGiftAudioForEvent(false);
+                }
+              });
               return;
             }
             // If video format is unsupported or file is unavailable on this device, play the full-screen
@@ -1264,12 +1389,16 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       );
     }
 
+    if (!mediaUrl) {
+      return null;
+    }
+
     // Sanitized SVG Animation & Animated GIF Renderer (native transparent background, zero box)
     return (
       <img
         key={`${event.id}_${mediaUrl}`}
         src={
-          effectiveFormat === 'gif' && !shouldLoop
+          effectiveFormat === 'gif' && !shouldLoop && !mediaUrl.startsWith('blob:')
             ? `${mediaUrl}${mediaUrl.includes('?') ? '&' : '?'}play=${event.timestamp}`
             : mediaUrl
         }
