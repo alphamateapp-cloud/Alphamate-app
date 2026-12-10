@@ -289,6 +289,18 @@ export interface LiveStream {
   updatedAt?: string;
   videoUrl?: string;
   pkOpponent?: User;
+  /** Real-time streaming mode for discovery cards ('solo' | '1v1' | 'pk') */
+  liveMode?: 'solo' | '1v1' | 'pk';
+  /** Second host connected in 1 VS 1 or PK session */
+  coHost?: User | null;
+  /** True when two hosts are connected together (1 VS 1 or PK) */
+  isCoHostConnected?: boolean;
+  /** True ONLY when an active PK match timer/battle has officially started */
+  isPkMatchActive?: boolean;
+  /** Real-time PK lifecycle state */
+  pkStatus?: 'idle' | 'waiting' | 'connected' | 'active' | 'ended';
+  pkLeftScore?: number;
+  pkRightScore?: number;
   moderatorIds?: string[];
   kickedUserIds?: string[];
   blockedUserIds?: string[];

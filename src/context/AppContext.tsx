@@ -1598,7 +1598,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       });
 
-      setLiveStreams(Array.from(byHost.values()));
+      const nextStreams = Array.from(byHost.values());
+      setLiveStreams(nextStreams);
+      setActiveStream((currentActive) => {
+        if (!currentActive) return null;
+        const fresh = nextStreams.find((s) => s.id === currentActive.id);
+        if (!fresh) return currentActive;
+        return { ...currentActive, ...fresh };
+      });
     };
 
     if (myUid) {
@@ -6064,12 +6071,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setUserSeatIndex(null);
       setIsMicMuted(false);
     }
-    if (stream.isPK) {
-      openPKBattle(stream);
-    } else {
-      setActiveStream(stream);
-      setCurrentScreen('live_stream');
-    }
+    setActiveStream(stream);
+    setCurrentScreen('live_stream');
   };
 
   const publishLiveStream = async (publishedStream: LiveStream) => {

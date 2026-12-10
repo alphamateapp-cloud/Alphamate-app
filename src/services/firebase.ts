@@ -2269,6 +2269,56 @@ export async function syncLiveStreamToFirestore(stream: any) {
       thumbnail: sanitizeAvatarString(stream.thumbnail || stream.host?.avatar),
       coverImageUrl: typeof stream.coverImageUrl === 'string' && stream.coverImageUrl.startsWith('https://') ? stream.coverImageUrl : '',
       isPK: !!stream.isPK,
+      liveMode:
+        stream.liveMode === 'pk' || stream.liveMode === '1v1' || stream.liveMode === 'solo'
+          ? stream.liveMode
+          : undefined,
+      isCoHostConnected:
+        typeof stream.isCoHostConnected === 'boolean' ? stream.isCoHostConnected : undefined,
+      isPkMatchActive:
+        typeof stream.isPkMatchActive === 'boolean' ? stream.isPkMatchActive : undefined,
+      pkStatus:
+        stream.pkStatus === 'idle' ||
+        stream.pkStatus === 'waiting' ||
+        stream.pkStatus === 'connected' ||
+        stream.pkStatus === 'active' ||
+        stream.pkStatus === 'ended'
+          ? stream.pkStatus
+          : undefined,
+      pkLeftScore:
+        typeof stream.pkLeftScore === 'number' && Number.isFinite(stream.pkLeftScore)
+          ? Math.max(0, Math.floor(stream.pkLeftScore))
+          : undefined,
+      pkRightScore:
+        typeof stream.pkRightScore === 'number' && Number.isFinite(stream.pkRightScore)
+          ? Math.max(0, Math.floor(stream.pkRightScore))
+          : undefined,
+      coHost: stream.coHost?.id
+        ? {
+            id: stream.coHost.id,
+            uniqueId: stream.coHost.uniqueId || stream.coHost.id,
+            displayName: stream.coHost.displayName || 'Co-Host',
+            username: stream.coHost.username || '',
+            avatar: sanitizeAvatarString(stream.coHost.avatar),
+            level: Number(stream.coHost.level ?? 0),
+            vipTier: Number(stream.coHost.vipTier ?? 0),
+            isVerified: !!stream.coHost.isVerified,
+          }
+        : stream.coHost === null
+          ? null
+          : undefined,
+      pkOpponent: stream.pkOpponent?.id
+        ? {
+            id: stream.pkOpponent.id,
+            uniqueId: stream.pkOpponent.uniqueId || stream.pkOpponent.id,
+            displayName: stream.pkOpponent.displayName || 'Opponent',
+            username: stream.pkOpponent.username || '',
+            avatar: sanitizeAvatarString(stream.pkOpponent.avatar),
+            level: Number(stream.pkOpponent.level ?? 0),
+            vipTier: Number(stream.pkOpponent.vipTier ?? 0),
+            isVerified: !!stream.pkOpponent.isVerified,
+          }
+        : undefined,
       isActive: stream.isActive !== false && Boolean(stream.sfuSessionId),
       sfuSessionId: typeof stream.sfuSessionId === 'string' ? stream.sfuSessionId : '',
       publishedTracks: Array.isArray(stream.publishedTracks)
