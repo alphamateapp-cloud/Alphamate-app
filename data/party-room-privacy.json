@@ -1,0 +1,10 @@
+{
+  "undefined": {
+    "roomId": "undefined",
+    "hostId": "",
+    "isPrivate": false,
+    "passwordHash": null,
+    "passwordVersion": 2,
+    "updatedAtMs": 1796906915939
+  }
+}

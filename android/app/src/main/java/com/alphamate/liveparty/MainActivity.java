@@ -2,12 +2,14 @@ package com.alphamate.liveparty;
 
 import android.app.PictureInPictureParams;
 import android.content.SharedPreferences;
-import android.util.Rational;
 import android.graphics.Color;
+import android.graphics.Rect;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Rational;
 import android.view.View;
+import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
 import android.webkit.WebSettings;
@@ -22,6 +24,9 @@ import com.google.firebase.FirebaseApp;
 
 public class MainActivity extends BridgeActivity {
     private static final int ALPHA_MATE_DARK_BG = Color.parseColor("#09070F");
+    private int lastPushedImeDp = -1;
+    private int latestSysBottomPx = 0;
+    private ViewTreeObserver.OnGlobalLayoutListener keyboardFallbackListener = null;
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
@@ -65,6 +70,20 @@ public class MainActivity extends BridgeActivity {
         configureSafeAreaSystemBars();
     }
 
+    @Override
+    public void onDestroy() {
+        try {
+            Window window = getWindow();
+            if (window != null && keyboardFallbackListener != null) {
+                window.getDecorView().getViewTreeObserver().removeOnGlobalLayoutListener(keyboardFallbackListener);
+                keyboardFallbackListener = null;
+            }
+        } catch (Exception ignored) {
+            // ignore
+        }
+        super.onDestroy();
+    }
+
     /**
      * When the user presses Home or switches to another app during an active party,
      * enter Android PiP instead of leaving the room's WebView as a normal background task.
@@ -86,11 +105,44 @@ public class MainActivity extends BridgeActivity {
     }
 
     /**
+     * Pushes live soft-keyboard height (in CSS px/dp) directly to the WebView CSS variable
+     * `--app-keyboard-inset` without resizing the WebView itself. This prevents half-screen blank
+     * gaps and keeps top navigation, profile headers, and party room seats completely stable.
+     */
+    private void dispatchKeyboardInsetToWeb(int imeDp) {
+        int clamped = Math.max(0, imeDp);
+        if (clamped == lastPushedImeDp) {
+            return;
+        }
+        lastPushedImeDp = clamped;
+        SystemInsetsPlugin.updateLatestIme(clamped);
+
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                final WebView webView = this.bridge.getWebView();
+                final String js =
+                    "(function(){var r=document.documentElement;if(!r)return;" +
+                    "r.style.setProperty('--app-keyboard-inset','" + clamped + "px');" +
+                    "r.classList.toggle('am-keyboard-open'," + (clamped > 0 ? "true" : "false") + ");" +
+                    "window.dispatchEvent(new CustomEvent('alphamate:keyboard',{detail:{height:" + clamped + ",isOpen:" + (clamped > 0 ? "true" : "false") + "}}));" +
+                    "})();";
+                webView.post(() -> {
+                    try {
+                        webView.evaluateJavascript(js, null);
+                    } catch (Exception ignored) {
+                        // ignore transient WebView lifecycle state
+                    }
+                });
+            }
+        } catch (Exception ignored) {
+            // ignore
+        }
+    }
+
+    /**
      * Enforces universal safe-area padding across all Android versions (API 24 through Android 15/16+
-     * mandatory edge-to-edge). Pads the root Activity container by exact physical systemBars,
-     * displayCutout (notch / punch-hole), and soft keyboard (IME) insets so the entire WebView
-     * always starts cleanly below the device status bar (time, battery, signal) and ends above
-     * the system navigation bar, making every app button reliably tappable on every device.
+     * mandatory edge-to-edge). Pads the root Activity container ONLY by systemBars + displayCutout
+     * (NEVER by IME), while publishing live IME height cleanly to `--app-keyboard-inset`.
      */
     private void configureSafeAreaSystemBars() {
         try {
@@ -140,7 +192,9 @@ public class MainActivity extends BridgeActivity {
                     int topPx = Math.max(sysBars.top, cutout.top);
                     int leftPx = Math.max(sysBars.left, cutout.left);
                     int rightPx = Math.max(sysBars.right, cutout.right);
-                    int bottomPx = Math.max(sysBars.bottom, ime.bottom);
+                    // IMPORTANT: Pad root container ONLY with navigation bar inset, NEVER ime.bottom!
+                    int bottomPx = sysBars.bottom;
+                    latestSysBottomPx = bottomPx;
 
                     view.setPadding(leftPx, topPx, rightPx, bottomPx);
 
@@ -152,10 +206,42 @@ public class MainActivity extends BridgeActivity {
                         true
                     );
 
+                    int imeAboveNavPx = Math.max(0, ime.bottom - bottomPx);
+                    int imeDp = Math.round(imeAboveNavPx / density);
+                    dispatchKeyboardInsetToWeb(imeDp);
+
                     return WindowInsetsCompat.CONSUMED;
                 });
 
                 ViewCompat.requestApplyInsets(contentView);
+
+                // Fallback keyboard height detector for older Android APIs (<30) under adjustNothing
+                if (keyboardFallbackListener != null) {
+                    decorView.getViewTreeObserver().removeOnGlobalLayoutListener(keyboardFallbackListener);
+                }
+                keyboardFallbackListener = () -> {
+                    try {
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                            WindowInsetsCompat rootInsets = ViewCompat.getRootWindowInsets(contentView);
+                            if (rootInsets != null) {
+                                Insets ime = rootInsets.getInsets(WindowInsetsCompat.Type.ime());
+                                int imeAboveNavPx = Math.max(0, ime.bottom - latestSysBottomPx);
+                                dispatchKeyboardInsetToWeb(Math.round(imeAboveNavPx / density));
+                                return;
+                            }
+                        }
+                        Rect visibleFrame = new Rect();
+                        decorView.getWindowVisibleDisplayFrame(visibleFrame);
+                        int screenHeight = decorView.getRootView().getHeight();
+                        int rawGapPx = screenHeight - visibleFrame.bottom - latestSysBottomPx;
+                        int thresholdPx = Math.round(120 * density);
+                        int imeDp = rawGapPx > thresholdPx ? Math.round(rawGapPx / density) : 0;
+                        dispatchKeyboardInsetToWeb(imeDp);
+                    } catch (Exception ignored) {
+                        // ignore
+                    }
+                };
+                decorView.getViewTreeObserver().addOnGlobalLayoutListener(keyboardFallbackListener);
             }
         } catch (Exception ignored) {
             // Never crash startup if OEM WindowInsets behavior differs

@@ -108,7 +108,8 @@ export const SearchScreen: React.FC = () => {
   return (
     <div
       ref={scrollContainerRef}
-      className="relative w-full h-full min-h-screen pb-24 bg-[#09070F] text-white overflow-y-auto"
+      className="relative w-full h-full min-h-screen bg-[#09070F] text-white overflow-y-auto"
+      style={{ paddingBottom: 'calc(var(--app-keyboard-inset, 0px) + 6rem)' }}
     >
       <PullToRefresh
         scrollContainerRef={scrollContainerRef}

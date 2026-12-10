@@ -14,12 +14,13 @@ interface FastGiftCardProps {
   isSelected: boolean;
   isCached: boolean;
   isDownloading: boolean;
+  isFailed: boolean;
   showTierBadges?: boolean;
   onSelect: (gift: Gift) => void;
 }
 
 const FastGiftCard: React.FC<FastGiftCardProps> = React.memo(
-  ({ gift, isSelected, isCached, isDownloading, showTierBadges = false, onSelect }) => {
+  ({ gift, isSelected, isCached, isDownloading, isFailed, showTierBadges = false, onSelect }) => {
     const isTestGift = Boolean(gift.isTestGift || gift.advancedConfig?.isTestGift);
     const isAdvanced = Boolean(gift.advancedConfig);
     const cost = gift.costInCoins ?? gift.coins;
@@ -76,6 +77,7 @@ const FastGiftCard: React.FC<FastGiftCardProps> = React.memo(
           gift={gift}
           cachedOverride={isCached}
           downloadingOverride={isDownloading}
+          failedOverride={isFailed}
         />
       </div>
     );
@@ -306,6 +308,12 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
                 isSelected={selectedGift.id === g.id}
                 isCached={Boolean(animUrl && (cacheSnapshot.cachedUrls.has(animUrl) || isGiftAnimationCached(g)))}
                 isDownloading={Boolean(animUrl && cacheSnapshot.downloadingUrls.has(animUrl))}
+                isFailed={Boolean(
+                  animUrl &&
+                    cacheSnapshot.failedUrls.has(animUrl) &&
+                    !cacheSnapshot.cachedUrls.has(animUrl) &&
+                    !cacheSnapshot.downloadingUrls.has(animUrl)
+                )}
                 showTierBadges={mode === 'live'}
                 onSelect={handleSelectGift}
               />

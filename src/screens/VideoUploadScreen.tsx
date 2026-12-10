@@ -3,7 +3,13 @@ import { useApp } from '../context/AppContext';
 import { p2pStreamingEngine } from '../services/webrtcService';
 import { compressImage } from '../utils/imageCompressor';
 import { playMusicSnippet, stopMusicSnippet } from '../utils/storeAudio';
-import { publishReel, MAX_VIDEO_SIZE_BYTES } from '../services/reelsService';
+import {
+  publishReel,
+  publishPhotoPost,
+  publishTextPost,
+  extractVideoThumbnailBlob,
+  MAX_VIDEO_SIZE_BYTES,
+} from '../services/reelsService';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
 import {
   UploadCloud,
@@ -86,8 +92,11 @@ export const VideoUploadScreen: React.FC = () => {
   const [capturedVideoFile, setCapturedVideoFile] = useState<Blob | File | null>(null);
   const [capturedVideoMime, setCapturedVideoMime] = useState<string>('video/mp4');
   const [capturedPhotoUrl, setCapturedPhotoUrl] = useState<string | null>(null);
+  const [capturedPhotoUrls, setCapturedPhotoUrls] = useState<string[]>([]);
   const [customThumbnail, setCustomThumbnail] = useState<string | null>(null);
   const [uploadError, setUploadError] = useState<string | null>(null);
+  const [uploadStage, setUploadStage] = useState<string>('Preparing upload...');
+  const [uploadSucceeded, setUploadSucceeded] = useState<boolean>(false);
 
   // =========================================================================
   // POST MODE STATES (PEN TEXT, PHOTO ATTACHMENT, MUSIC, TEXT-OVER-PHOTO)
@@ -217,8 +226,13 @@ export const VideoUploadScreen: React.FC = () => {
         setCapturedVideoUrl(videoUrl);
         setCapturedVideoFile(blob);
         setCapturedVideoMime(mime);
-        setCustomThumbnail(currentUser.avatar);
+        setCapturedPhotoUrl(null);
+        setCapturedPhotoUrls([]);
         setUploadError(null);
+        setUploadSucceeded(false);
+        extractVideoThumbnailBlob(blob).then((thumb) => {
+          setCustomThumbnail(thumb || currentUser.avatar);
+        });
         if (!title) setTitle(`Live Moment ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
         p2pStreamingEngine.stopLocalMediaStream();
       };
@@ -260,6 +274,10 @@ export const VideoUploadScreen: React.FC = () => {
   // Reset & Re-record video
   const handleResetRecording = () => {
     setCapturedVideoUrl(null);
+    setCapturedVideoFile(null);
+    setCustomThumbnail(null);
+    setUploadError(null);
+    setUploadSucceeded(false);
     setRecordingSeconds(0);
   };
 
@@ -280,10 +298,13 @@ export const VideoUploadScreen: React.FC = () => {
         ctx.scale(-1, 1);
       }
       ctx.drawImage(video, 0, 0, canvas.width, canvas.height);
-      const photoDataUrl = canvas.toDataURL('image/jpeg', 0.92);
+      const photoDataUrl = canvas.toDataURL('image/jpeg', 0.88);
 
       setCapturedPhotoUrl(photoDataUrl);
+      setCapturedPhotoUrls([photoDataUrl]);
       setCustomThumbnail(photoDataUrl);
+      setUploadError(null);
+      setUploadSucceeded(false);
       if (!title) setTitle(`Photo Moment ${new Date().toLocaleDateString()}`);
       p2pStreamingEngine.stopLocalMediaStream();
       showToast('Photo captured! 📸');
@@ -295,6 +316,9 @@ export const VideoUploadScreen: React.FC = () => {
   // Reset captured photo
   const handleResetPhoto = () => {
     setCapturedPhotoUrl(null);
+    setCapturedPhotoUrls([]);
+    setUploadError(null);
+    setUploadSucceeded(false);
   };
 
   // Gallery File Upload (Video)
@@ -302,6 +326,7 @@ export const VideoUploadScreen: React.FC = () => {
     const file = e.target.files?.[0];
     if (file) {
       if (file.size > MAX_VIDEO_SIZE_BYTES) {
+        setUploadError(`Video size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds 100 MB limit.`);
         showToast(`Video size (${(file.size / (1024 * 1024)).toFixed(1)} MB) exceeds 100 MB limit.`);
         return;
       }
@@ -310,28 +335,49 @@ export const VideoUploadScreen: React.FC = () => {
       setCapturedVideoFile(file);
       setCapturedVideoMime(file.type || 'video/mp4');
       setCapturedPhotoUrl(null);
-      setCustomThumbnail(currentUser.avatar);
+      setCapturedPhotoUrls([]);
       setUploadError(null);
+      setUploadSucceeded(false);
+      extractVideoThumbnailBlob(file).then((thumb) => {
+        setCustomThumbnail(thumb || currentUser.avatar);
+      });
       if (!title) setTitle(file.name.replace(/\.[^/.]+$/, ''));
       showToast('Video selected from gallery! 🎥');
     }
+    e.target.value = '';
   };
 
-  // Gallery File Upload (Photo)
+  // Gallery File Upload (Single or Multi-Photo, up to 6 photos)
   const handlePhotoFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (file) {
+    const files = Array.from(e.target.files || []).slice(0, 6);
+    if (files.length > 0) {
       try {
-        const compressed = await compressImage(file, 800, 800, 0.75);
-        setCapturedPhotoUrl(compressed);
+        const compressedList: string[] = [];
+        for (const file of files) {
+          const compressed = await compressImage(file, 1080, 1080, 0.8);
+          compressedList.push(compressed);
+        }
+        setCapturedPhotoUrls((prev) => {
+          const merged = [...prev, ...compressedList].slice(0, 6);
+          setCapturedPhotoUrl(merged[0] || null);
+          setCustomThumbnail(merged[0] || null);
+          return merged;
+        });
         setCapturedVideoUrl(null);
-        setCustomThumbnail(compressed);
-        if (!title) setTitle(file.name.replace(/\.[^/.]+$/, ''));
-        showToast('Photo selected from gallery! 🖼️');
+        setCapturedVideoFile(null);
+        setUploadError(null);
+        setUploadSucceeded(false);
+        if (!title && files[0]) setTitle(files[0].name.replace(/\.[^/.]+$/, ''));
+        showToast(
+          compressedList.length > 1
+            ? `${compressedList.length} photos added! 🖼️`
+            : 'Photo selected from gallery! 🖼️'
+        );
       } catch {
         showToast('Error processing selected photo.');
       }
     }
+    e.target.value = '';
   };
 
   // Attach photo inside Post mode
@@ -339,13 +385,16 @@ export const VideoUploadScreen: React.FC = () => {
     const file = e.target.files?.[0];
     if (file) {
       try {
-        const compressed = await compressImage(file, 900, 900, 0.8);
+        const compressed = await compressImage(file, 1080, 1080, 0.82);
         setPostAttachedPhoto(compressed);
+        setUploadError(null);
+        setUploadSucceeded(false);
         showToast('Photo attached to post! 🖼️');
       } catch {
         showToast('Error attaching photo.');
       }
     }
+    e.target.value = '';
   };
 
   // Toggle Background Music Audio Preview
@@ -376,150 +425,318 @@ export const VideoUploadScreen: React.FC = () => {
     showToast(`Loaded sample: ${sample.label}`);
   };
 
-  // Publish to Moments Feed & User Profile (Direct R2 Video Upload + Firestore)
+  // Publish to Moments Feed & User Profile (Persistent Video / Photo / Text Post Pipeline)
   const handlePublish = async () => {
+    const creatorPayload = {
+      id: currentUser.id,
+      uniqueId: currentUser.uniqueId,
+      displayName: currentUser.displayName,
+      username: currentUser.username,
+      avatar: currentUser.avatar,
+      level: currentUser.level,
+      vipTier: currentUser.vipTier,
+      isVerified: currentUser.isVerified,
+      isAccountVerified: Boolean(
+        currentUser.isAccountVerified ||
+          currentUser.greenTick ||
+          currentUser.emailOtpVerified ||
+          currentUser.emailVerified
+      ),
+    };
+    const parsedTags = tags.split(/\s+/).filter(Boolean);
+    const normalizedVisibility = (privacy.toLowerCase() as 'public' | 'friends' | 'private') || 'public';
+
     if (activeMode === 'post') {
       if (!postText.trim() && !postAttachedPhoto) {
         showToast('Please write some text or attach a photo for your post ✍️');
         return;
       }
     } else {
-      if (!title.trim()) {
-        showToast('Please enter a title for your moment');
-        return;
-      }
-      if (!capturedVideoUrl && !capturedPhotoUrl) {
+      if (!capturedVideoUrl && !capturedPhotoUrl && capturedPhotoUrls.length === 0) {
         showToast('Please record a video, snap a photo, or choose a file');
         return;
       }
     }
 
-    // REAL R2 VIDEO UPLOAD VIA CLOUDFLARE WORKER & FIRESTORE INDEXING
+    // 1. REAL VIDEO UPLOAD TO CLOUDFLARE R2 + FIRESTORE
     if (activeMode !== 'post' && capturedVideoFile) {
       if (capturedVideoFile.size > MAX_VIDEO_SIZE_BYTES) {
-        showToast(`Video size exceeds 100 MB limit.`);
+        setUploadError('Video size exceeds 100 MB limit.');
+        showToast('Video size exceeds 100 MB limit.');
         return;
       }
 
       setIsUploading(true);
       setUploadProgress(5);
+      setUploadStage('Preparing video upload...');
       setUploadError(null);
+      setUploadSucceeded(false);
 
       try {
+        const finalTitle = title.trim() || 'Alpha Moment';
         const result = await publishReel({
           videoFile: capturedVideoFile,
           mimeType: capturedVideoMime || 'video/mp4',
-          title: title.trim(),
-          caption: description.trim() || title.trim(),
-          tags: tags.split(' ').filter(Boolean),
+          title: finalTitle,
+          caption: description.trim() || finalTitle,
+          tags: parsedTags,
           thumbnailUrl: customThumbnail || currentUser.avatar,
-          visibility: (privacy.toLowerCase() as any) || 'public',
-          creator: {
-            id: currentUser.id,
-            uniqueId: currentUser.uniqueId,
-            displayName: currentUser.displayName,
-            username: currentUser.username,
-            avatar: currentUser.avatar,
-            level: currentUser.level,
-            vipTier: currentUser.vipTier,
-            isVerified: currentUser.isVerified,
-            isAccountVerified: Boolean(
-              currentUser.isAccountVerified ||
-                currentUser.greenTick ||
-                currentUser.emailOtpVerified ||
-                currentUser.emailVerified
-            ),
+          visibility: normalizedVisibility,
+          creator: creatorPayload,
+          onProgress: (pct, stage) => {
+            setUploadProgress(pct);
+            if (stage) setUploadStage(stage);
           },
-          onProgress: (pct) => setUploadProgress(pct),
         });
 
         stopMusicSnippet();
+        setUploadError(null);
+        setUploadSucceeded(true);
+        setUploadProgress(100);
+        setUploadStage('Video published successfully!');
 
         addVideoPost({
+          id: result.reelId,
           user: currentUser,
           videoUrl: result.videoUrl,
-          thumbnail: customThumbnail || currentUser.avatar,
-          title: title.trim(),
-          description: description.trim() || title.trim(),
-          tags: tags.split(' ').filter(Boolean),
+          videoKey: result.videoKey,
+          thumbnail: result.thumbnailUrl || customThumbnail || currentUser.avatar,
+          title: finalTitle,
+          description: description.trim() || finalTitle,
+          tags: parsedTags,
           feedCategory: 'For You',
           postType: 'video',
+          visibility: normalizedVisibility,
         });
 
-        showToast('Reel uploaded to R2 & published to Moments! 🚀');
-        setIsUploading(false);
-        setUploadProgress(0);
-        setCapturedVideoFile(null);
-
-        setActiveTab('moments');
-        setCurrentScreen('moments');
+        showToast('Video published to Moments! 🚀');
+        setTimeout(() => {
+          setIsUploading(false);
+          setUploadProgress(0);
+          setUploadSucceeded(false);
+          setCapturedVideoFile(null);
+          setCapturedVideoUrl(null);
+          setCustomThumbnail(null);
+          setTitle('');
+          setDescription('');
+          setActiveTab('moments');
+          setCurrentScreen('moments');
+        }, 450);
         return;
       } catch (err: any) {
         console.error('Publish reel to R2 failed:', err);
-        const errMsg = err?.message || 'Failed to upload video to Cloudflare R2.';
+        const errMsg = err?.message || 'Failed to upload video. Please check your connection and retry.';
         setUploadError(errMsg);
-        showToast(`Upload failed: ${errMsg.slice(0, 60)}`);
+        setUploadSucceeded(false);
+        showToast(`Upload failed: ${errMsg.slice(0, 65)}`);
         setIsUploading(false);
         setUploadProgress(0);
         return;
       }
     }
 
-    // PHOTO / POST MODE OR SAMPLE CLIPS
-    setIsUploading(true);
-    let progress = 0;
-    const interval = setInterval(() => {
-      progress += 25;
-      setUploadProgress(progress);
-      if (progress >= 100) {
-        clearInterval(interval);
+    // 2. PERSISTENT PHOTO POST (Single or Multi-Photo from Gallery / Camera / Post mode)
+    const activePhotos =
+      activeMode === 'post'
+        ? postAttachedPhoto
+          ? [postAttachedPhoto]
+          : []
+        : capturedPhotoUrls.length > 0
+        ? capturedPhotoUrls
+        : capturedPhotoUrl
+        ? [capturedPhotoUrl]
+        : [];
+
+    if (activePhotos.length > 0) {
+      setIsUploading(true);
+      setUploadProgress(10);
+      setUploadStage('Uploading photo...');
+      setUploadError(null);
+      setUploadSucceeded(false);
+
+      try {
+        const finalTitle =
+          title.trim() ||
+          (postText.trim().length > 36 ? `${postText.trim().slice(0, 36)}...` : postText.trim()) ||
+          'Photo Moment';
+
+        const result = await publishPhotoPost({
+          photoDataUrls: activePhotos,
+          title: finalTitle,
+          caption: description.trim() || postText.trim() || finalTitle,
+          textContent: activeMode === 'post' ? postText.trim() : undefined,
+          isTextOnPhoto: activeMode === 'post' ? isTextOnPhoto : false,
+          fontStyle: activeMode === 'post' ? fontStyle : undefined,
+          musicTitle: selectedMusic?.title,
+          musicArtist: selectedMusic?.artist,
+          tags: parsedTags,
+          visibility: normalizedVisibility,
+          creator: creatorPayload,
+          onProgress: (pct, stage) => {
+            setUploadProgress(pct);
+            if (stage) setUploadStage(stage);
+          },
+        });
+
+        stopMusicSnippet();
+        setUploadError(null);
+        setUploadSucceeded(true);
+        setUploadProgress(100);
+        setUploadStage('Photo post published!');
+
+        addVideoPost({
+          id: result.reelId,
+          user: currentUser,
+          videoUrl: result.photoUrls[0],
+          videoKey: result.videoKey,
+          thumbnail: result.photoUrls[0],
+          photoUrls: result.photoUrls,
+          attachedPhotoUrl: result.photoUrls[0],
+          title: finalTitle,
+          description: description.trim() || postText.trim() || finalTitle,
+          tags: parsedTags,
+          feedCategory: 'For You',
+          postType: 'photo',
+          textContent: activeMode === 'post' ? postText.trim() : undefined,
+          isTextOnPhoto: activeMode === 'post' ? isTextOnPhoto : false,
+          musicTitle: selectedMusic?.title,
+          musicArtist: selectedMusic?.artist,
+          fontStyle: activeMode === 'post' ? fontStyle : undefined,
+          visibility: normalizedVisibility,
+        });
+
+        showToast('Photo post published to Moments! 🖼️✨');
         setTimeout(() => {
-          stopMusicSnippet();
-
-          if (activeMode === 'post') {
-            const chosenBg = CANVAS_BG_PRESETS.find((b) => b.id === selectedBgId) || CANVAS_BG_PRESETS[0];
-            const finalTitle = title.trim() || (postText.length > 30 ? `${postText.slice(0, 30)}...` : postText) || 'Moment Post';
-
-            addVideoPost({
-              user: currentUser,
-              videoUrl: postAttachedPhoto || sampleStockVideos[0].url,
-              thumbnail: postAttachedPhoto || currentUser.avatar,
-              title: finalTitle,
-              description: description.trim() || postText.trim(),
-              tags: tags.split(' ').filter(Boolean),
-              feedCategory: 'For You',
-              postType: 'post',
-              textContent: postText.trim(),
-              attachedPhotoUrl: postAttachedPhoto || undefined,
-              isTextOnPhoto: isTextOnPhoto && !!postAttachedPhoto,
-              backgroundColor: chosenBg.gradient,
-              musicTitle: selectedMusic?.title,
-              musicArtist: selectedMusic?.artist,
-              fontStyle,
-            });
-            showToast('Post published to Moments & Profile! 📝✨');
-          } else {
-            addVideoPost({
-              user: currentUser,
-              videoUrl: capturedVideoUrl || sampleStockVideos[0].url,
-              thumbnail: capturedPhotoUrl || customThumbnail || currentUser.avatar,
-              title: title.trim(),
-              description: description.trim() || title.trim(),
-              tags: tags.split(' ').filter(Boolean),
-              feedCategory: 'For You',
-              postType: capturedPhotoUrl ? 'post' : 'video',
-            });
-            showToast('Moment published successfully! 🚀');
-          }
-
           setIsUploading(false);
           setUploadProgress(0);
+          setUploadSucceeded(false);
+          setCapturedPhotoUrl(null);
+          setCapturedPhotoUrls([]);
+          setPostAttachedPhoto(null);
+          setPostText('');
+          setTitle('');
+          setDescription('');
+          setActiveTab('moments');
+          setCurrentScreen('moments');
+        }, 400);
+        return;
+      } catch (err: any) {
+        console.error('Publish photo post failed:', err);
+        const errMsg = err?.message || 'Failed to publish photo post. Please retry.';
+        setUploadError(errMsg);
+        setUploadSucceeded(false);
+        showToast(`Upload failed: ${errMsg.slice(0, 65)}`);
+        setIsUploading(false);
+        setUploadProgress(0);
+        return;
+      }
+    }
 
+    // 3. PERSISTENT TEXT-ONLY POST (No Media Required)
+    if (activeMode === 'post' && postText.trim()) {
+      setIsUploading(true);
+      setUploadProgress(25);
+      setUploadStage('Publishing text post...');
+      setUploadError(null);
+      setUploadSucceeded(false);
+
+      try {
+        const chosenBg = CANVAS_BG_PRESETS.find((b) => b.id === selectedBgId) || CANVAS_BG_PRESETS[0];
+        const finalTitle =
+          title.trim() || (postText.trim().length > 36 ? `${postText.trim().slice(0, 36)}...` : postText.trim());
+
+        const result = await publishTextPost({
+          title: finalTitle,
+          caption: description.trim() || postText.trim(),
+          textContent: postText.trim(),
+          backgroundColor: chosenBg.gradient,
+          fontStyle,
+          musicTitle: selectedMusic?.title,
+          musicArtist: selectedMusic?.artist,
+          tags: parsedTags,
+          visibility: normalizedVisibility,
+          creator: creatorPayload,
+          onProgress: (pct, stage) => {
+            setUploadProgress(pct);
+            if (stage) setUploadStage(stage);
+          },
+        });
+
+        stopMusicSnippet();
+        setUploadError(null);
+        setUploadSucceeded(true);
+        setUploadProgress(100);
+        setUploadStage('Post published!');
+
+        addVideoPost({
+          id: result.reelId,
+          user: currentUser,
+          videoUrl: '',
+          videoKey: result.videoKey,
+          thumbnail: currentUser.avatar,
+          title: finalTitle,
+          description: description.trim() || postText.trim(),
+          tags: parsedTags,
+          feedCategory: 'For You',
+          postType: 'text',
+          textContent: postText.trim(),
+          isTextOnPhoto: false,
+          backgroundColor: chosenBg.gradient,
+          musicTitle: selectedMusic?.title,
+          musicArtist: selectedMusic?.artist,
+          fontStyle,
+          visibility: normalizedVisibility,
+        });
+
+        showToast('Text post published to Moments! ✍️✨');
+        setTimeout(() => {
+          setIsUploading(false);
+          setUploadProgress(0);
+          setUploadSucceeded(false);
+          setPostText('');
+          setTitle('');
+          setDescription('');
           setActiveTab('moments');
           setCurrentScreen('moments');
         }, 350);
+        return;
+      } catch (err: any) {
+        console.error('Publish text post failed:', err);
+        const errMsg = err?.message || 'Failed to publish text post. Please retry.';
+        setUploadError(errMsg);
+        setUploadSucceeded(false);
+        showToast(`Publish failed: ${errMsg.slice(0, 65)}`);
+        setIsUploading(false);
+        setUploadProgress(0);
+        return;
       }
-    }, 150);
+    }
+
+    // 4. SAMPLE STOCK CLIP FALLBACK (Only when user picked one of the built-in demo stock URLs)
+    if (capturedVideoUrl) {
+      setIsUploading(true);
+      setUploadProgress(100);
+      setUploadSucceeded(true);
+      stopMusicSnippet();
+      addVideoPost({
+        user: currentUser,
+        videoUrl: capturedVideoUrl,
+        thumbnail: customThumbnail || currentUser.avatar,
+        title: title.trim() || 'Sample Moment',
+        description: description.trim() || title.trim() || 'Sample Moment',
+        tags: parsedTags,
+        feedCategory: 'For You',
+        postType: 'video',
+      });
+      showToast('Moment published successfully! 🚀');
+      setTimeout(() => {
+        setIsUploading(false);
+        setUploadProgress(0);
+        setUploadSucceeded(false);
+        setActiveTab('moments');
+        setCurrentScreen('moments');
+      }, 300);
+    }
   };
 
   // Format recording timer
@@ -532,7 +749,10 @@ export const VideoUploadScreen: React.FC = () => {
   const activeBg = CANVAS_BG_PRESETS.find((b) => b.id === selectedBgId) || CANVAS_BG_PRESETS[0];
 
   return (
-    <div className="relative w-full h-full min-h-screen pb-28 bg-[#09070F] text-white overflow-y-auto">
+    <div
+      className="relative w-full h-full min-h-screen bg-[#09070F] text-white overflow-y-auto"
+      style={{ paddingBottom: 'calc(var(--app-keyboard-inset, 0px) + 7rem)' }}
+    >
       {/* Toast Alert */}
       {toastMessage && (
         <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#1A1033]/95 border border-[#A855F7]/40 shadow-2xl backdrop-blur-md text-xs font-semibold text-white flex items-center gap-2 animate-bounce pointer-events-none">
@@ -553,6 +773,7 @@ export const VideoUploadScreen: React.FC = () => {
         ref={galleryPhotoInputRef}
         type="file"
         accept="image/*"
+        multiple
         className="hidden"
         onChange={handlePhotoFileSelect}
       />
@@ -1010,10 +1231,82 @@ export const VideoUploadScreen: React.FC = () => {
         )}
 
         {/* =========================================================================
-            SECTION 4: GALLERY FILE PICKER
+            SECTION 4: GALLERY FILE PICKER (VIDEO & MULTI-PHOTO)
             ========================================================================= */}
         {activeMode === 'gallery' && (
           <div className="space-y-4 mb-4">
+            {/* Selected Video Preview */}
+            {capturedVideoUrl && (
+              <div className="relative rounded-2xl overflow-hidden bg-black border border-[#A855F7]/40 shadow-xl">
+                <video
+                  src={capturedVideoUrl}
+                  poster={customThumbnail || undefined}
+                  controls
+                  playsInline
+                  className="w-full max-h-64 object-contain bg-black"
+                />
+                <div className="px-3 py-2 bg-[#140E28] flex items-center justify-between text-[11px]">
+                  <span className="text-emerald-300 font-semibold flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    Video ready
+                    {capturedVideoFile
+                      ? ` (${(capturedVideoFile.size / (1024 * 1024)).toFixed(1)} MB)`
+                      : ''}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleResetRecording}
+                    className="text-rose-300 hover:text-rose-200 font-bold flex items-center gap-1 cursor-pointer"
+                  >
+                    <X className="w-3.5 h-3.5" />
+                    Remove
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {/* Selected Photo(s) Preview Strip */}
+            {capturedPhotoUrls.length > 0 && (
+              <div className="p-3 rounded-2xl bg-[#140E28] border border-[#A855F7]/40 space-y-2">
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-emerald-300 flex items-center gap-1.5">
+                    <CheckCircle2 className="w-3.5 h-3.5" />
+                    {capturedPhotoUrls.length} Photo{capturedPhotoUrls.length > 1 ? 's' : ''} Selected
+                  </span>
+                  {capturedPhotoUrls.length < 6 && (
+                    <button
+                      type="button"
+                      onClick={() => galleryPhotoInputRef.current?.click()}
+                      className="text-[11px] font-bold text-[#C084FC] hover:text-white cursor-pointer"
+                    >
+                      + Add More
+                    </button>
+                  )}
+                </div>
+                <div className="grid grid-cols-3 gap-2">
+                  {capturedPhotoUrls.map((photo, idx) => (
+                    <div key={idx} className="relative aspect-square rounded-xl overflow-hidden bg-black border border-white/10">
+                      <img src={photo} alt={`Photo ${idx + 1}`} className="w-full h-full object-cover" />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCapturedPhotoUrls((prev) => {
+                            const next = prev.filter((_, i) => i !== idx);
+                            setCapturedPhotoUrl(next[0] || null);
+                            return next;
+                          });
+                        }}
+                        className="absolute top-1 right-1 w-5 h-5 rounded-full bg-black/75 text-white flex items-center justify-center cursor-pointer"
+                        title="Remove photo"
+                      >
+                        <X className="w-3 h-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 gap-3">
               <button
                 type="button"
@@ -1035,8 +1328,8 @@ export const VideoUploadScreen: React.FC = () => {
                 <div className="w-12 h-12 rounded-full bg-[#EC4899]/20 flex items-center justify-center text-[#EC4899] group-hover:scale-110 transition-transform">
                   <ImageIcon className="w-6 h-6" />
                 </div>
-                <span className="text-xs font-bold text-white">Upload Photo</span>
-                <span className="text-[10px] text-zinc-400">JPG, PNG, WebP</span>
+                <span className="text-xs font-bold text-white">Upload Photos</span>
+                <span className="text-[10px] text-zinc-400">Up to 6 JPG/PNG/WebP</span>
               </button>
             </div>
 
@@ -1150,25 +1443,36 @@ export const VideoUploadScreen: React.FC = () => {
           </div>
         </div>
 
-        {/* Upload Progress Bar if active */}
+        {/* Upload Progress Bar / Success Banner */}
         {isUploading && (
-          <div className="mb-4">
-            <div className="flex justify-between text-xs text-zinc-300 mb-1">
-              <span>Uploading raw video to Cloudflare R2...</span>
-              <span className="font-mono text-[#EC4899] font-bold">{uploadProgress}%</span>
+          <div className="mb-4 p-3 rounded-2xl bg-[#140E28] border border-[#A855F7]/35">
+            <div className="flex justify-between items-center text-xs text-zinc-200 mb-1.5">
+              <span className="flex items-center gap-1.5 font-semibold truncate">
+                {uploadSucceeded ? (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                ) : (
+                  <UploadCloud className="w-4 h-4 text-[#C084FC] animate-pulse shrink-0" />
+                )}
+                <span className="truncate">{uploadStage}</span>
+              </span>
+              <span className="font-mono text-[#EC4899] font-bold shrink-0 ml-2">{uploadProgress}%</span>
             </div>
             <div className="w-full h-2 rounded-full bg-zinc-800 overflow-hidden">
               <div
-                className="h-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] transition-all duration-200"
+                className={`h-full transition-all duration-200 ${
+                  uploadSucceeded
+                    ? 'bg-gradient-to-r from-emerald-500 to-teal-400'
+                    : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899]'
+                }`}
                 style={{ width: `${uploadProgress}%` }}
               />
             </div>
           </div>
         )}
 
-        {/* Upload Error Banner if failed */}
-        {uploadError && (
-          <div className="mb-4 p-3 rounded-2xl bg-rose-950/80 border border-rose-500/40 text-rose-200 text-xs flex flex-col gap-1.5 animate-shake">
+        {/* Upload Error Banner (Only shown on genuine failure, never when succeeded) */}
+        {uploadError && !uploadSucceeded && !isUploading && (
+          <div className="mb-4 p-3 rounded-2xl bg-rose-950/80 border border-rose-500/40 text-rose-200 text-xs flex flex-col gap-2">
             <div className="flex items-center justify-between font-bold text-rose-300">
               <span className="flex items-center gap-1.5">
                 <X className="w-3.5 h-3.5 text-rose-400" />
@@ -1177,12 +1481,20 @@ export const VideoUploadScreen: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setUploadError(null)}
-                className="text-zinc-400 hover:text-white"
+                className="text-zinc-400 hover:text-white cursor-pointer"
               >
                 ✕
               </button>
             </div>
             <p className="text-[11px] leading-relaxed break-words">{uploadError}</p>
+            <button
+              type="button"
+              onClick={handlePublish}
+              className="self-start px-3 py-1 rounded-lg bg-rose-600/80 hover:bg-rose-500 text-white text-[11px] font-bold flex items-center gap-1.5 cursor-pointer"
+            >
+              <RefreshCw className="w-3 h-3" />
+              <span>Retry Upload</span>
+            </button>
           </div>
         )}
 
@@ -1193,12 +1505,20 @@ export const VideoUploadScreen: React.FC = () => {
             isUploading ||
             (activeMode === 'post'
               ? !postText.trim() && !postAttachedPhoto
-              : !capturedVideoUrl && !capturedPhotoUrl)
+              : !capturedVideoUrl && !capturedPhotoUrl && capturedPhotoUrls.length === 0)
           }
           className="w-full h-12 rounded-xl bg-gradient-to-r from-[#7928CA] via-[#9333EA] to-[#EC4899] font-bold text-white text-xs sm:text-sm shadow-lg shadow-[#7928CA]/40 hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer flex items-center justify-center gap-2 disabled:opacity-50"
         >
-          <span>{isUploading ? 'Publishing...' : activeMode === 'post' ? 'Publish Post ✍️' : 'Publish to Moments'}</span>
-          <ArrowRight className="w-4 h-4" />
+          <span>
+            {isUploading
+              ? uploadSucceeded
+                ? 'Published!'
+                : 'Publishing...'
+              : activeMode === 'post'
+              ? 'Publish Post ✍️'
+              : 'Publish to Moments'}
+          </span>
+          {uploadSucceeded ? <Check className="w-4 h-4" /> : <ArrowRight className="w-4 h-4" />}
         </button>
       </div>
 

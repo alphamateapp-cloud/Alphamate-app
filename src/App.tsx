@@ -92,6 +92,7 @@ import { PublicUserProfileModal } from './components/modals/PublicUserProfileMod
 import { ProfileRegistrationModal } from './components/modals/ProfileRegistrationModal';
 import { AccountSwitcherModal } from './components/modals/AccountSwitcherModal';
 import { AdminActionModals } from './components/moderation/AdminActionModals';
+import { PartyMiniDock } from './components/party/PartyMiniDock';
 import {
   ModerationGuard,
   useAuthModerationStatus,
@@ -117,6 +118,7 @@ const NativePlatformBridge: React.FC = () => {
     deviceMode,
     partyRooms,
     activePartyRoom,
+    isPartyMinimized,
     openPartyRoom,
     activeStream,
     activeConversation,
@@ -375,11 +377,11 @@ const NativePlatformBridge: React.FC = () => {
         openConversation(null);
         return;
       }
-      if (activePartyRoom && currentScreen === 'chat') {
+      if (activePartyRoom && !isPartyMinimized && currentScreen === 'chat') {
         setCurrentScreen('party_room');
         return;
       }
-      if (activePartyRoom) {
+      if (activePartyRoom && !isPartyMinimized) {
         window.dispatchEvent(new CustomEvent('alphamate:party-back-request'));
         return;
       }
@@ -416,6 +418,7 @@ const NativePlatformBridge: React.FC = () => {
     setActiveTab,
     setCurrentScreen,
     activePartyRoom,
+    isPartyMinimized,
     activeStream,
     activeConversation,
     openConversation,
@@ -429,6 +432,7 @@ const NativePlatformBridge: React.FC = () => {
   useEffect(() => {
     if (
       !activePartyRoom ||
+      isPartyMinimized ||
       activeConversation !== null ||
       currentScreen === 'chat_conversation' ||
       currentScreen === 'chat' ||
@@ -451,7 +455,7 @@ const NativePlatformBridge: React.FC = () => {
     return () => {
       window.removeEventListener('popstate', handlePopState);
     };
-  }, [activePartyRoom?.id, activeConversation, currentScreen]);
+  }, [activePartyRoom?.id, isPartyMinimized, activeConversation, currentScreen]);
 
   return null;
 };
@@ -465,8 +469,13 @@ const ScreenRouteFallback: React.FC = () => (
 const AppContent: React.FC = () => {
   const {
     currentScreen,
+    setCurrentScreen,
     deviceMode,
     activePartyRoom,
+    isPartyMinimized,
+    setIsPartyMinimized,
+    closePartyRoom,
+    isMicMuted,
     activeConversation,
     refreshScope,
   } = useApp();
@@ -529,11 +538,13 @@ const AppContent: React.FC = () => {
   const isPrivateInboxActive =
     currentScreen === 'chat_conversation' ||
     activeConversation !== null ||
-    (activePartyRoom !== null && currentScreen === 'chat');
+    (activePartyRoom !== null && !isPartyMinimized && currentScreen === 'chat');
 
-  // Inside party room full screen (keeps PartyRoomsScreen mounted while hidden during private Inbox chat
-  // so Agora voice stays live and private Inbox messages NEVER go into Party Room comments)
-  if (currentScreen === 'party_room' || activePartyRoom !== null) {
+  const isPartyRoomOverlayFull =
+    (currentScreen === 'party_room' || activePartyRoom !== null) && !isPartyMinimized;
+
+  // Inside full-screen party room OR transitioning into private Inbox while Party Room voice stays live
+  if (isPartyRoomOverlayFull) {
     return (
       <div className="relative w-full h-full flex flex-col overflow-hidden">
         <div
@@ -555,21 +566,40 @@ const AppContent: React.FC = () => {
     );
   }
 
-  // Inside direct chat full screen
+  // Direct chat full-screen (keeps minimized Party Room audio alive in background if open)
   if (currentScreen === 'chat_conversation' || activeConversation !== null) {
     return (
-      <Suspense fallback={<ScreenRouteFallback />}>
-        <ChatScreen />
-      </Suspense>
+      <div className="relative w-full h-full flex flex-col overflow-hidden">
+        {activePartyRoom !== null && (
+          <div className="hidden" aria-hidden="true">
+            <Suspense fallback={null}>
+              <PartyRoomsScreen />
+            </Suspense>
+          </div>
+        )}
+        <Suspense fallback={<ScreenRouteFallback />}>
+          <ChatScreen />
+        </Suspense>
+      </div>
     );
   }
 
   // Main navigation tab views with fixed bottom navigation
+  // When KEEP (isPartyMinimized) is active, PartyRoomsScreen stays mounted hidden so Agora voice continues
+  // seamlessly while the user freely accesses the BROAD section & all app tabs + floating Mini-BROAD dock.
   const usesDedicatedPullToRefresh =
     currentScreen === 'moments' || currentScreen === 'upload';
 
   return (
     <div className="relative w-full h-full bg-[#F5F3FA] dark:bg-[#09070F] flex flex-col overflow-hidden transition-colors duration-200">
+      {activePartyRoom !== null && isPartyMinimized && (
+        <div className="hidden" aria-hidden="true">
+          <Suspense fallback={null}>
+            <PartyRoomsScreen />
+          </Suspense>
+        </div>
+      )}
+
       <div
         ref={mainTabScrollRef}
         className={`flex-1 w-full overflow-x-hidden min-h-0 overscroll-contain ${
@@ -586,7 +616,7 @@ const AppContent: React.FC = () => {
           {currentScreen === 'home' && <HomeScreen />}
           {currentScreen === 'party' && (
             <ModerationGuard scope="party">
-              <PartyRoomsScreen />
+              <PartyRoomsScreen forceDiscoveryView={Boolean(activePartyRoom && isPartyMinimized)} />
             </ModerationGuard>
           )}
           {currentScreen === 'moments' && <MomentsScreen />}
@@ -596,6 +626,21 @@ const AppContent: React.FC = () => {
           {currentScreen === 'profile' && <UserProfileScreen />}
         </Suspense>
       </div>
+
+      {/* Floating Mini-BROAD dock when user pressed KEEP */}
+      {activePartyRoom !== null && isPartyMinimized && (
+        <PartyMiniDock
+          room={activePartyRoom}
+          isMuted={isMicMuted}
+          onExpand={() => {
+            setIsPartyMinimized(false);
+            setCurrentScreen('party_room');
+          }}
+          onLeave={() => {
+            closePartyRoom(false);
+          }}
+        />
+      )}
 
       {/* Fixed Bottom Navigation (Home, Party, Upload, Chat, Me) */}
       <BottomNavigation />

@@ -744,8 +744,13 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
       }
 
       case 'party:upsert': {
-        const room = msg.room;
-        if (!room || !isValidId(room.id) || isLegacyErrorId(room.id) || room.isActive === false) return;
+        const rawRoom = msg.room;
+        if (!rawRoom || !isValidId(rawRoom.id) || isLegacyErrorId(rawRoom.id) || rawRoom.isActive === false) return;
+        const room = { ...rawRoom };
+        delete room.password;
+        delete room.roomPassword;
+        delete room.passwordHash;
+        delete room.passwordSalt;
         const existing = activePartyRooms.get(room.id)?.data;
         const now = Date.now();
         const liveViewers = getRoomViewerList(`party:${room.id}`);
@@ -837,6 +842,33 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         const roomType = msg.roomType === 'live' || msg.roomType === 'party' ? msg.roomType : null;
         const roomId = msg.roomId;
         if (!roomType || !isValidId(roomId)) return;
+        if (roomType === 'party') {
+          const partyMeta = activePartyRooms.get(roomId)?.data;
+          const privacyStore = app?.locals?.partyPrivacyStore;
+          const requiresPrivacyCheck =
+            partyMeta?.isPrivate === true || Boolean(privacyStore?.getPrivacyStatus?.(roomId)?.isPrivate);
+          if (requiresPrivacyCheck) {
+            const accessToken = typeof msg.accessToken === 'string' ? msg.accessToken.trim() : undefined;
+            const allowed = privacyStore
+              ? privacyStore.hasAccess({
+                  roomId,
+                  uid,
+                  accessToken,
+                  hostIdHint: partyMeta?.host?.id,
+                })
+              : partyMeta?.host?.id === uid;
+            if (!allowed) {
+              safeJsonSend(ws, {
+                type: 'room:access_denied',
+                roomType,
+                roomId,
+                code: 'PRIVATE_ROOM_PASSWORD_REQUIRED',
+                error: 'Room password verification required.',
+              });
+              return;
+            }
+          }
+        }
         const roomKey = `${roomType}:${roomId}`;
         const room = getOrCreateRoom(roomKey);
         const incomingSessionId =

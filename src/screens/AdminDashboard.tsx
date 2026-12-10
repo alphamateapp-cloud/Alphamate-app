@@ -4,9 +4,11 @@ import { AlphaMateLogo } from '../components/brand/AlphaMateLogo';
 import {
   subscribeToAccountDeletionRequests,
   adminProcessAccountDeletionRequest,
+  subscribeToBroadAdminConfig,
+  saveBroadAdminConfigToFirestore,
 } from '../services/firebase';
 import { recordAdminModerationAction } from '../services/adminModerationService';
-import { AccountDeletionRequest, LiveStream } from '../types';
+import { AccountDeletionRequest, BroadAdminConfig, LiveStream } from '../types';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
 import { AdvancedGiftManager } from '../components/admin/AdvancedGiftManager';
 import {
@@ -59,8 +61,42 @@ export const AdminDashboard: React.FC = () => {
   const [stockAllocationInputs, setStockAllocationInputs] = useState<Record<string, string>>({});
   const [allocatingAgencyId, setAllocatingAgencyId] = useState<string | null>(null);
   const [adminSection, setAdminSection] = useState<'overview' | 'gifts'>('overview');
+  const [broadConfig, setBroadConfig] = useState<BroadAdminConfig>({
+    allowPrivateRooms: true,
+    allowSeatEmojis: true,
+    allowGalleryBackgrounds: true,
+    allowMusicPlayer: true,
+    announcementBanner: '',
+  });
+  const [savingBroadConfig, setSavingBroadConfig] = useState(false);
 
-  const isOfficialAdminUser = firebaseUser?.email?.toLowerCase() === 'alphamateapp@gmail.com';
+  const normalizedAdminEmail = firebaseUser?.email?.toLowerCase() || '';
+  const isOfficialAdminUser =
+    normalizedAdminEmail === 'alphamateapp@gmail.com' ||
+    normalizedAdminEmail === 'faiziromeo102@gmail.com';
+
+  useEffect(() => {
+    const unsubBroad = subscribeToBroadAdminConfig((cfg) => {
+      setBroadConfig(cfg);
+    });
+    return () => {
+      unsubBroad();
+    };
+  }, []);
+
+  const handleSaveBroadConfig = async () => {
+    setSavingBroadConfig(true);
+    try {
+      await saveBroadAdminConfigToFirestore(broadConfig);
+      setActionNotice('BROAD section configuration saved and synced live to all Party Rooms.');
+      setTimeout(() => setActionNotice(null), 4000);
+    } catch (err: any) {
+      setActionNotice(err?.message || 'Unable to save BROAD configuration.');
+      setTimeout(() => setActionNotice(null), 4000);
+    } finally {
+      setSavingBroadConfig(false);
+    }
+  };
 
   useEffect(() => {
     if (!isOfficialAdminUser) return;
@@ -268,6 +304,89 @@ export const AdminDashboard: React.FC = () => {
         {/* Split View: Live Stream Table + Audit Video Monitor */}
         {adminSection === 'overview' && (
           <div className="space-y-6">
+        {/* BROAD / Party Room Section Settings (Live Firestore Config) */}
+        <div className="rounded-3xl bg-[#120A24] border border-[#A855F7]/25 p-5 shadow-xl space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/10 pb-3">
+            <div className="flex items-center gap-2.5">
+              <Radio className="w-5 h-5 text-[#EC4899]" />
+              <div>
+                <h3 className="text-sm font-black text-white">BROAD Section Live Controls</h3>
+                <p className="text-[11px] text-zinc-400">
+                  Manage Party Room features &amp; live BROAD announcement banner from Admin Panel
+                </p>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={!isOfficialAdminUser || savingBroadConfig}
+              onClick={handleSaveBroadConfig}
+              className="px-4 py-2 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-bold shadow cursor-pointer disabled:opacity-50"
+            >
+              {savingBroadConfig ? 'Saving...' : 'Save BROAD Settings'}
+            </button>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+            {(
+              [
+                ['allowPrivateRooms', 'Private Rooms (Password)'],
+                ['allowSeatEmojis', 'Seat Emoji Reactions'],
+                ['allowGalleryBackgrounds', 'Gallery Room Themes'],
+                ['allowMusicPlayer', 'Party Music Player'],
+              ] as const
+            ).map(([key, label]) => {
+              const enabled = broadConfig[key] !== false;
+              return (
+                <button
+                  key={key}
+                  type="button"
+                  onClick={() =>
+                    setBroadConfig((prev) => ({
+                      ...prev,
+                      [key]: !enabled,
+                    }))
+                  }
+                  className={`p-3 rounded-2xl border text-left transition-all cursor-pointer flex items-center justify-between gap-2 ${
+                    enabled
+                      ? 'bg-emerald-500/10 border-emerald-400/35 text-white'
+                      : 'bg-white/5 border-white/10 text-zinc-400'
+                  }`}
+                >
+                  <span className="text-xs font-bold">{label}</span>
+                  <span
+                    className={`px-2 py-0.5 rounded-full text-[10px] font-black uppercase ${
+                      enabled
+                        ? 'bg-emerald-500/20 text-emerald-300'
+                        : 'bg-zinc-700/60 text-zinc-400'
+                    }`}
+                  >
+                    {enabled ? 'ON' : 'OFF'}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="space-y-1.5">
+            <label className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
+              BROAD Discovery Announcement Banner (optional)
+            </label>
+            <input
+              type="text"
+              maxLength={180}
+              value={broadConfig.announcementBanner || ''}
+              onChange={(e) =>
+                setBroadConfig((prev) => ({
+                  ...prev,
+                  announcementBanner: e.target.value,
+                }))
+              }
+              placeholder="e.g. Welcome to Alpha Mate Live Party! Tap any room or host your own BROAD."
+              className="w-full h-10 px-3.5 rounded-xl bg-[#0B0616] border border-white/15 focus:border-[#A855F7] focus:outline-none text-xs text-white"
+            />
+          </div>
+        </div>
+
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
           {/* Active Streams Table */}
           <div className="lg:col-span-2 rounded-3xl bg-[#120A24] border border-[#A855F7]/20 p-5 shadow-xl">

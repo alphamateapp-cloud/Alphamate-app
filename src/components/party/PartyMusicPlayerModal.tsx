@@ -4,6 +4,7 @@ import {
   X,
   Play,
   Pause,
+  SkipBack,
   SkipForward,
   Volume2,
   VolumeX,
@@ -19,7 +20,7 @@ import {
 } from 'lucide-react';
 import type { PartyMusicTrack, PartyMusicRequest } from '../../types';
 import {
-  addGalleryAudioFiles,
+  addGalleryAudioFilesDetailed,
   formatLocalMusicDuration,
   loadSavedGalleryAudioTracks,
   removeSavedGalleryAudioTrack,
@@ -43,6 +44,7 @@ interface PartyMusicPlayerModalProps {
   onPlayTrackForRoom: (track: PartyMusicTrack) => void;
   onToggleRoomPlayPause: () => void;
   onStopRoomMusic: () => void;
+  onSkipPrev?: () => void;
   onSkipNext: () => void;
   onToggleLoop: () => void;
   onAddToQueue: (track: PartyMusicTrack) => void;
@@ -64,6 +66,7 @@ export const PartyMusicPlayerModal: React.FC<PartyMusicPlayerModalProps> = ({
   onPlayTrackForRoom,
   onToggleRoomPlayPause,
   onStopRoomMusic,
+  onSkipPrev,
   onSkipNext,
   onToggleLoop,
   onAddToQueue,
@@ -107,16 +110,22 @@ export const PartyMusicPlayerModal: React.FC<PartyMusicPlayerModalProps> = ({
 
     setIsImporting(true);
     try {
-      const added = await addGalleryAudioFiles(files);
+      const { added, skippedNames } = await addGalleryAudioFilesDetailed(files);
       if (added.length === 0) {
-        showNotice('Please select valid audio files (MP3, M4A, WAV, OGG, AAC).');
+        showNotice(
+          skippedNames.length > 0
+            ? `Unsupported or corrupted audio file: ${skippedNames[0]}`
+            : 'Please select valid audio files (MP3, M4A, WAV, OGG, AAC).'
+        );
         return;
       }
       setLocalTracks((prev) => [...added, ...prev]);
+      const skipSuffix =
+        skippedNames.length > 0 ? ` (${skippedNames.length} unsupported skipped)` : '';
       showNotice(
         added.length === 1
-          ? `Added "${added[0].title}" from your gallery!`
-          : `Added ${added.length} audio files from your gallery!`
+          ? `Added "${added[0].title}" from gallery!${skipSuffix}`
+          : `Added ${added.length} audio files from gallery!${skipSuffix}`
       );
       if (canControlRoomMusic && !currentTrack) {
         onPlayTrackForRoom(added[0]);
@@ -203,6 +212,16 @@ export const PartyMusicPlayerModal: React.FC<PartyMusicPlayerModalProps> = ({
 
             {canControlRoomMusic && currentTrack && (
               <div className="flex items-center gap-1.5 shrink-0">
+                {onSkipPrev && (
+                  <button
+                    type="button"
+                    onClick={onSkipPrev}
+                    className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-zinc-200 cursor-pointer"
+                    title="Previous track"
+                  >
+                    <SkipBack className="w-3.5 h-3.5" />
+                  </button>
+                )}
                 <button
                   type="button"
                   onClick={onToggleRoomPlayPause}
@@ -299,7 +318,7 @@ export const PartyMusicPlayerModal: React.FC<PartyMusicPlayerModalProps> = ({
             <input
               ref={fileInputRef}
               type="file"
-              accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac"
+              accept="audio/*,.mp3,.m4a,.wav,.ogg,.aac,.opus,.flac"
               multiple
               onChange={handlePickAudioFiles}
               className="hidden"

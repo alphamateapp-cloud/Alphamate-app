@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Download, HardDrive, Loader2 } from 'lucide-react';
+import { Check, Download, HardDrive, Loader2, RefreshCw } from 'lucide-react';
 import { Gift } from '../../types';
 import {
   downloadAllGiftsToLocalCache,
@@ -11,6 +11,8 @@ import {
   getGiftPrimaryAnimationUrl,
   isGiftAnimationCached,
   isGiftAnimationDownloading,
+  isGiftAnimationFailed,
+  retryGiftDownload,
   subscribeGiftMediaCache,
 } from '../../services/giftMediaCache';
 import { isFirestoreGiftAssetUrl, toFirestoreGiftAssetUrl } from '../../services/firestoreGiftMedia';
@@ -108,33 +110,38 @@ interface GiftCacheBadgeProps {
   gift: Gift;
   cachedOverride?: boolean;
   downloadingOverride?: boolean;
+  failedOverride?: boolean;
 }
 
 /**
- * Per-gift on-device cache indicator & quick single-gift download button inside the Gift Box.
+ * Per-gift on-device cache indicator & quick single-gift download/retry button inside the Gift Box.
  * Memoized and state-filtered so scrolling 20-50+ gift cards stays locked at 60fps.
  */
 export const GiftCacheBadge: React.FC<GiftCacheBadgeProps> = React.memo(({
   gift,
   cachedOverride,
   downloadingOverride,
+  failedOverride,
 }) => {
   const animUrl = getGiftPrimaryAnimationUrl(gift);
   const usesExternalState = cachedOverride !== undefined;
-  const [status, setStatus] = useState<'idle' | 'downloading' | 'cached'>(() => {
+  const [status, setStatus] = useState<'idle' | 'downloading' | 'cached' | 'failed'>(() => {
     if (!animUrl) return 'idle';
     if (isGiftAnimationCached(gift)) return 'cached';
     if (isGiftAnimationDownloading(gift)) return 'downloading';
+    if (isGiftAnimationFailed(gift)) return 'failed';
     return 'idle';
   });
 
   useEffect(() => {
     if (usesExternalState || !animUrl) return;
     return subscribeGiftMediaCache(() => {
-      const next: 'idle' | 'downloading' | 'cached' = isGiftAnimationCached(gift)
+      const next: 'idle' | 'downloading' | 'cached' | 'failed' = isGiftAnimationCached(gift)
         ? 'cached'
         : isGiftAnimationDownloading(gift)
         ? 'downloading'
+        : isGiftAnimationFailed(gift)
+        ? 'failed'
         : 'idle';
       setStatus((prev) => (prev === next ? prev : next));
     });
@@ -144,6 +151,7 @@ export const GiftCacheBadge: React.FC<GiftCacheBadgeProps> = React.memo(({
 
   const cached = usesExternalState ? Boolean(cachedOverride) : status === 'cached';
   const downloading = usesExternalState ? Boolean(downloadingOverride) : status === 'downloading';
+  const failed = usesExternalState ? Boolean(failedOverride) : status === 'failed';
 
   if (cached) {
     return (
@@ -159,15 +167,31 @@ export const GiftCacheBadge: React.FC<GiftCacheBadgeProps> = React.memo(({
   return (
     <button
       type="button"
-      title="Download animation to device for instant playback"
+      title={
+        failed
+          ? 'Download failed — tap to retry'
+          : downloading
+          ? 'Downloading gift animation...'
+          : 'Download animation to device for instant playback'
+      }
       onClick={(e) => {
         e.stopPropagation();
-        void downloadGiftToLocalCache(gift);
+        if (failed) {
+          void retryGiftDownload(gift);
+        } else {
+          void downloadGiftToLocalCache(gift);
+        }
       }}
-      className="absolute bottom-1 right-1 z-10 w-4 h-4 rounded-full bg-black/70 hover:bg-purple-600 border border-white/25 text-zinc-200 hover:text-white flex items-center justify-center cursor-pointer"
+      className={`absolute bottom-1 right-1 z-10 w-4 h-4 rounded-full border flex items-center justify-center cursor-pointer ${
+        failed
+          ? 'bg-rose-600/90 hover:bg-rose-500 border-rose-300/60 text-white'
+          : 'bg-black/70 hover:bg-purple-600 border-white/25 text-zinc-200 hover:text-white'
+      }`}
     >
       {downloading ? (
         <Loader2 className="w-2.5 h-2.5 animate-spin text-amber-300" />
+      ) : failed ? (
+        <RefreshCw className="w-2.5 h-2.5" />
       ) : (
         <Download className="w-2.5 h-2.5" />
       )}
@@ -195,6 +219,8 @@ export const GiftCacheBar: React.FC<GiftCacheBarProps> = React.memo(({ gifts }) 
   if (animatedGifts.length === 0) return null;
 
   const cachedCount = animatedGifts.filter((g) => isGiftAnimationCached(g)).length;
+  const downloadingCount = animatedGifts.filter((g) => isGiftAnimationDownloading(g)).length;
+  const failedCount = animatedGifts.filter((g) => isGiftAnimationFailed(g)).length;
   const allCached = cachedCount >= animatedGifts.length;
   const snapshot = getGiftMediaCacheSnapshot();
 
@@ -218,7 +244,11 @@ export const GiftCacheBar: React.FC<GiftCacheBarProps> = React.memo(({ gifts }) 
         <HardDrive className="w-3.5 h-3.5 text-cyan-400 shrink-0" />
         <span className="text-[10px] text-zinc-300 font-semibold truncate">
           {allCached
-            ? `All ${animatedGifts.length} animations saved on device`
+            ? `All ${animatedGifts.length} animations ready`
+            : downloadingCount > 0
+            ? `Auto-downloading ${cachedCount}/${animatedGifts.length}...`
+            : failedCount > 0
+            ? `${cachedCount}/${animatedGifts.length} ready • ${failedCount} failed`
             : `Cached ${cachedCount}/${animatedGifts.length} animations`}
           {snapshot.totalBytes > 0 ? ` • ${formatCacheBytes(snapshot.totalBytes)}` : ''}
         </span>
@@ -231,8 +261,10 @@ export const GiftCacheBar: React.FC<GiftCacheBarProps> = React.memo(({ gifts }) 
         className={`px-2.5 py-1 rounded-lg text-[10px] font-black flex items-center gap-1 shrink-0 ${
           allCached
             ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 cursor-default'
-            : isDownloadingAll
+            : isDownloadingAll || downloadingCount > 0
             ? 'bg-amber-500/20 text-amber-200 border border-amber-400/30 cursor-wait'
+            : failedCount > 0
+            ? 'bg-rose-600 text-white active:scale-95 cursor-pointer'
             : 'bg-gradient-to-r from-cyan-500 to-purple-600 text-white active:scale-95 cursor-pointer'
         }`}
       >
@@ -241,12 +273,17 @@ export const GiftCacheBar: React.FC<GiftCacheBarProps> = React.memo(({ gifts }) 
             <Check className="w-3 h-3 stroke-[3]" />
             <span>Ready</span>
           </>
-        ) : isDownloadingAll ? (
+        ) : isDownloadingAll || downloadingCount > 0 ? (
           <>
             <Loader2 className="w-3 h-3 animate-spin" />
             <span>
-              {progress ? `${progress.done}/${progress.total}` : 'Saving...'}
+              {progress ? `${progress.done}/${progress.total}` : `${cachedCount}/${animatedGifts.length}`}
             </span>
+          </>
+        ) : failedCount > 0 ? (
+          <>
+            <RefreshCw className="w-3 h-3" />
+            <span>Retry Failed</span>
           </>
         ) : (
           <>

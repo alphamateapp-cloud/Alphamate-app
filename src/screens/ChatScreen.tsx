@@ -200,6 +200,9 @@ export const ChatScreen: React.FC = () => {
     refreshScope,
     chatRefreshEpoch,
     userSyncRefreshEpoch,
+    activePartyRoom,
+    setIsPartyMinimized,
+    setCurrentScreen,
   } = useApp();
 
   const [toastMsg, setToastMsg] = useState<string | null>(null);
@@ -1514,6 +1517,21 @@ export const ChatScreen: React.FC = () => {
             >
               <ArrowLeft size={21} />
             </button>
+            {activePartyRoom && (
+              <button
+                type="button"
+                onClick={() => {
+                  openConversation(null);
+                  setIsPartyMinimized(false);
+                  setCurrentScreen('party_room');
+                }}
+                className="shrink-0 px-2.5 py-1 rounded-full bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-[11px] font-bold flex items-center gap-1 transition-colors"
+                title="Return to active Party Room"
+              >
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
+                <span>Party</span>
+              </button>
+            )}
             <div
               onClick={() => {
                 if (!activeConversation.isGroup && !isGeminiConversation && partner?.id) {
@@ -2124,7 +2142,8 @@ export const ChatScreen: React.FC = () => {
               void send();
             }}
             onClick={() => messageInputRef.current?.focus()}
-            className="flex shrink-0 items-center gap-2 border-t border-purple-400/25 bg-[#10091d] px-3 py-2.5 pb-3"
+            className="flex shrink-0 items-center gap-2 border-t border-purple-400/25 bg-[#10091d] px-3 pt-2.5"
+            style={{ paddingBottom: 'calc(var(--app-keyboard-inset, 0px) + max(0.75rem, var(--app-safe-bottom, 0px)))' }}
           >
             {!isGeminiConversation && (
               <button

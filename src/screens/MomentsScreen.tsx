@@ -28,6 +28,9 @@ import {
   Slash,
   ChevronUp,
   ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  RefreshCw,
   Music,
   Crown,
   Edit3,
@@ -92,9 +95,13 @@ export const MomentsScreen: React.FC = () => {
   // Strictly track the single currently visible moment so only its video & audio can play
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
 
-  // Video playback states (manual pause/play overrides per video)
+  // Video playback states (manual pause/play overrides per video, progress scrubber, error retry, multi-photo slide index)
   const [isPlayingMap, setIsPlayingMap] = useState<Record<string, boolean>>({});
   const [showPlayPauseRipple, setShowPlayPauseRipple] = useState<{ id: string; playing: boolean } | null>(null);
+  const [videoErrorMap, setVideoErrorMap] = useState<Record<string, boolean>>({});
+  const [videoRetryNonceMap, setVideoRetryNonceMap] = useState<Record<string, number>>({});
+  const [videoProgressMap, setVideoProgressMap] = useState<Record<string, { current: number; duration: number }>>({});
+  const [photoSlideIndexMap, setPhotoSlideIndexMap] = useState<Record<string, number>>({});
 
   // Floating heart burst on double-tap
   const [heartBurst, setHeartBurst] = useState<{ x: number; y: number; id: number } | null>(null);
@@ -712,114 +719,234 @@ export const MomentsScreen: React.FC = () => {
                   className="relative w-full h-full cursor-pointer flex items-center justify-center overflow-hidden"
                   onClick={(e) => handleVideoAreaClick(e, video)}
                 >
-                  {video.postType === 'post' ? (
-                    /* Rich Text Post or Photo Moment Post with Ambient Backdrop */
-                    <div
-                      className={`relative w-full h-full flex items-center justify-center p-6 ${
-                        video.attachedPhotoUrl ? 'bg-black' : video.backgroundColor ? `bg-gradient-to-br ${video.backgroundColor}` : 'bg-gradient-to-br from-[#4C1D95] via-[#2E1065] to-[#1E0836]'
-                      }`}
-                    >
-                      {/* Attached Photo Background */}
-                      {safeImageSrc(video.attachedPhotoUrl) && (
-                        <div className="absolute inset-0 z-0">
-                          <img
-                            src={safeImageSrc(video.attachedPhotoUrl)}
-                            alt={video.title}
-                            referrerPolicy="no-referrer"
-                            className="w-full h-full object-cover"
-                          />
-                          <div className="absolute inset-0 bg-black/50 backdrop-blur-[1px]" />
-                        </div>
-                      )}
+                  {video.postType === 'post' || video.postType === 'photo' || video.postType === 'text' ? (
+                    /* Rich Text Post, Single Photo, or Multi-Photo Gallery Moment */
+                    (() => {
+                      const galleryPhotos =
+                        Array.isArray(video.photoUrls) && video.photoUrls.length > 0
+                          ? video.photoUrls
+                          : video.attachedPhotoUrl
+                          ? [video.attachedPhotoUrl]
+                          : video.postType === 'photo' && video.videoUrl
+                          ? [video.videoUrl]
+                          : [];
+                      const currentPhotoIdx = Math.min(
+                        photoSlideIndexMap[video.id] || 0,
+                        Math.max(0, galleryPhotos.length - 1)
+                      );
+                      const activePhotoUrl = galleryPhotos[currentPhotoIdx] || '';
 
-                      {/* Text Over Photo Mode or Canvas Post Card */}
-                      {video.textContent && (
+                      return (
                         <div
-                          className={`relative z-10 max-w-sm w-full p-6 rounded-3xl text-center shadow-2xl ${
-                            video.isTextOnPhoto
-                              ? 'bg-black/60 backdrop-blur-md border border-white/25 shadow-purple-950/50'
-                              : 'bg-transparent'
+                          className={`relative w-full h-full flex items-center justify-center p-6 ${
+                            activePhotoUrl
+                              ? 'bg-black'
+                              : video.backgroundColor
+                              ? `bg-gradient-to-br ${video.backgroundColor}`
+                              : 'bg-gradient-to-br from-[#4C1D95] via-[#2E1065] to-[#1E0836]'
                           }`}
                         >
-                          <p
-                            className={`text-lg sm:text-2xl font-black text-white leading-relaxed drop-shadow-md ${
-                              video.fontStyle === 'serif'
-                                ? 'font-serif italic'
-                                : video.fontStyle === 'neon'
-                                ? 'font-mono text-[#F472B6] drop-shadow-[0_0_12px_#EC4899]'
-                                : video.fontStyle === 'script'
-                                ? 'font-serif tracking-wider'
-                                : 'font-sans'
-                            }`}
-                          >
-                            “{video.textContent}”
-                          </p>
-
-                          {/* Music Badge on Post Card */}
-                          {video.musicTitle && (
-                            <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/60 backdrop-blur-md border border-[#EC4899]/40 text-amber-300 text-[11px] font-bold mt-4 shadow-md">
-                              <Music className="w-3.5 h-3.5 text-[#EC4899] animate-pulse" />
-                              <span>{video.musicTitle}</span>
+                          {/* Single or Multi-Photo Display */}
+                          {safeImageSrc(activePhotoUrl) && (
+                            <div className="absolute inset-0 z-0 flex items-center justify-center bg-black">
+                              <img
+                                src={safeImageSrc(activePhotoUrl)}
+                                alt={video.title}
+                                loading={isActiveSlide ? 'eager' : 'lazy'}
+                                decoding="async"
+                                referrerPolicy="no-referrer"
+                                className="w-full h-full object-contain sm:object-cover"
+                              />
+                              {video.textContent && video.isTextOnPhoto && (
+                                <div className="absolute inset-0 bg-black/45 backdrop-blur-[1px]" />
+                              )}
                             </div>
                           )}
-                        </div>
-                      )}
 
-                      {!video.textContent && safeImageSrc(video.thumbnail) && (
+                          {/* Multi-Photo Gallery Controls (Prev / Next & Dots) */}
+                          {galleryPhotos.length > 1 && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPhotoSlideIndexMap((prev) => ({
+                                    ...prev,
+                                    [video.id]: (currentPhotoIdx - 1 + galleryPhotos.length) % galleryPhotos.length,
+                                  }));
+                                }}
+                                className="absolute left-3 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-white flex items-center justify-center cursor-pointer active:scale-95"
+                                aria-label="Previous photo"
+                              >
+                                <ChevronLeft className="w-5 h-5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setPhotoSlideIndexMap((prev) => ({
+                                    ...prev,
+                                    [video.id]: (currentPhotoIdx + 1) % galleryPhotos.length,
+                                  }));
+                                }}
+                                className="absolute right-16 top-1/2 -translate-y-1/2 z-20 w-9 h-9 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-white flex items-center justify-center cursor-pointer active:scale-95"
+                                aria-label="Next photo"
+                              >
+                                <ChevronRight className="w-5 h-5" />
+                              </button>
+                              <div className="absolute top-20 left-1/2 -translate-x-1/2 z-20 flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/55 backdrop-blur-md border border-white/15">
+                                {galleryPhotos.map((_, dotIdx) => (
+                                  <span
+                                    key={dotIdx}
+                                    className={`h-1.5 rounded-full transition-all ${
+                                      dotIdx === currentPhotoIdx ? 'w-4 bg-[#EC4899]' : 'w-1.5 bg-white/45'
+                                    }`}
+                                  />
+                                ))}
+                              </div>
+                            </>
+                          )}
+
+                          {/* Text Over Photo Mode or Formatted Text-Only Post Card */}
+                          {video.textContent && (!activePhotoUrl || video.isTextOnPhoto) && (
+                            <div
+                              className={`relative z-10 max-w-sm w-full p-6 rounded-3xl text-center shadow-2xl ${
+                                video.isTextOnPhoto && activePhotoUrl
+                                  ? 'bg-black/60 backdrop-blur-md border border-white/25 shadow-purple-950/50'
+                                  : 'bg-transparent'
+                              }`}
+                            >
+                              <p
+                                className={`text-lg sm:text-2xl font-black text-white leading-relaxed drop-shadow-md whitespace-pre-wrap break-words ${
+                                  video.fontStyle === 'serif'
+                                    ? 'font-serif italic'
+                                    : video.fontStyle === 'neon'
+                                    ? 'font-mono text-[#F472B6] drop-shadow-[0_0_12px_#EC4899]'
+                                    : video.fontStyle === 'script'
+                                    ? 'font-serif tracking-wider'
+                                    : 'font-sans'
+                                }`}
+                              >
+                                {video.textContent}
+                              </p>
+
+                              {/* Music Badge on Post Card */}
+                              {video.musicTitle && (
+                                <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-black/60 backdrop-blur-md border border-[#EC4899]/40 text-amber-300 text-[11px] font-bold mt-4 shadow-md">
+                                  <Music className="w-3.5 h-3.5 text-[#EC4899] animate-pulse" />
+                                  <span>{video.musicTitle}</span>
+                                </div>
+                              )}
+                            </div>
+                          )}
+
+                          {!video.textContent && !activePhotoUrl && safeImageSrc(video.thumbnail) && (
+                            <img
+                              src={getThumbnailImageUrl(video.thumbnail, DEFAULT_AVATAR_URL)}
+                              alt={video.title}
+                              loading={isActiveSlide ? 'eager' : 'lazy'}
+                              decoding="async"
+                              referrerPolicy="no-referrer"
+                              className="w-full h-full object-cover"
+                            />
+                          )}
+
+                          {/* Ambient Gradient Scrim */}
+                          <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-black/35 pointer-events-none" />
+                        </div>
+                      );
+                    })()
+                  ) : (
+                    /* Video Element: Adjacent-only decoder mounting for low RAM/data + resilient retry + progress scrubber */
+                    <>
+                      {isAdjacentSlide || isActiveSlide ? (
+                        <video
+                          key={`${video.id}_${videoRetryNonceMap[video.id] || 0}`}
+                          src={safeImageSrc(video.videoUrl)}
+                          poster={getThumbnailImageUrl(video.thumbnail, DEFAULT_AVATAR_URL)}
+                          loop
+                          muted={!isActiveSlide}
+                          playsInline
+                          preload={
+                            isActiveSlide
+                              ? netPolicy.activeVideoPreload
+                              : isNextSlide
+                              ? netPolicy.nextVideoPreload
+                              : 'none'
+                          }
+                          className="w-full h-full object-cover"
+                          onLoadedData={() => {
+                            if (videoErrorMap[video.id]) {
+                              setVideoErrorMap((prev) => ({ ...prev, [video.id]: false }));
+                            }
+                          }}
+                          onError={() => {
+                            setVideoErrorMap((prev) => ({ ...prev, [video.id]: true }));
+                          }}
+                          onTimeUpdate={(e) => {
+                            if (!isActiveSlide) return;
+                            const vEl = e.currentTarget;
+                            if (Number.isFinite(vEl.duration) && vEl.duration > 0) {
+                              setVideoProgressMap((prev) => ({
+                                ...prev,
+                                [video.id]: { current: vEl.currentTime, duration: vEl.duration },
+                              }));
+                            }
+                          }}
+                          onPlay={() => {
+                            if (isActiveSlide && !viewedReelIdsRef.current.has(video.id)) {
+                              viewedReelIdsRef.current.add(video.id);
+                              incrementReelViews(video.id).catch(() => {});
+                            }
+                          }}
+                          ref={(el) => {
+                            if (el) {
+                              videoRefsMap.current.set(video.id, el);
+                              if (!isActiveSlide) {
+                                el.muted = true;
+                                if (!el.paused) el.pause();
+                              }
+                            } else {
+                              const prevEl = videoRefsMap.current.get(video.id);
+                              if (prevEl) {
+                                prevEl.muted = true;
+                                prevEl.pause();
+                              }
+                              videoRefsMap.current.delete(video.id);
+                            }
+                          }}
+                        />
+                      ) : (
                         <img
                           src={getThumbnailImageUrl(video.thumbnail, DEFAULT_AVATAR_URL)}
                           alt={video.title}
-                          loading={isActiveSlide ? 'eager' : 'lazy'}
+                          loading="lazy"
                           decoding="async"
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
                       )}
 
-                      {/* Ambient Gradient Scrim */}
-                      <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/15 to-black/35 pointer-events-none" />
-                    </div>
-                  ) : (
-                    /* Video Element: Smart Network adaptive preload; autoplay disabled on very_weak/offline */
-                    <>
-                      <video
-                        src={safeImageSrc(video.videoUrl)}
-                        poster={getThumbnailImageUrl(video.thumbnail, DEFAULT_AVATAR_URL)}
-                        loop
-                        muted={!isActiveSlide}
-                        playsInline
-                        preload={
-                          isActiveSlide
-                            ? netPolicy.activeVideoPreload
-                            : isNextSlide
-                            ? netPolicy.nextVideoPreload
-                            : 'none'
-                        }
-                        className="w-full h-full object-cover"
-                        onPlay={() => {
-                          if (isActiveSlide && !viewedReelIdsRef.current.has(video.id)) {
-                            viewedReelIdsRef.current.add(video.id);
-                            incrementReelViews(video.id).catch(() => {});
-                          }
-                        }}
-                        ref={(el) => {
-                          if (el) {
-                            videoRefsMap.current.set(video.id, el);
-                            if (!isActiveSlide) {
-                              el.muted = true;
-                              if (!el.paused) el.pause();
-                            }
-                          } else {
-                            const prevEl = videoRefsMap.current.get(video.id);
-                            if (prevEl) {
-                              prevEl.muted = true;
-                              prevEl.pause();
-                            }
-                            videoRefsMap.current.delete(video.id);
-                          }
-                        }}
-                      />
-                      {isActiveSlide && !netPolicy.autoplayVideos && isPlayingMap[video.id] !== true && (
+                      {/* Video Retry Overlay on Transient Mobile Network Error */}
+                      {isActiveSlide && videoErrorMap[video.id] && (
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setVideoErrorMap((prev) => ({ ...prev, [video.id]: false }));
+                            setVideoRetryNonceMap((prev) => ({
+                              ...prev,
+                              [video.id]: (prev[video.id] || 0) + 1,
+                            }));
+                          }}
+                          className="absolute z-20 flex flex-col items-center justify-center gap-2 px-5 py-3.5 rounded-2xl bg-black/75 backdrop-blur-md border border-white/20 text-white shadow-xl cursor-pointer"
+                        >
+                          <RefreshCw className="w-6 h-6 text-[#EC4899]" />
+                          <span className="text-xs font-bold">Tap to Retry Video</span>
+                        </button>
+                      )}
+
+                      {isActiveSlide && !videoErrorMap[video.id] && !netPolicy.autoplayVideos && isPlayingMap[video.id] !== true && (
                         <button
                           type="button"
                           onClick={(e) => {
@@ -835,6 +962,21 @@ export const MomentsScreen: React.FC = () => {
                             {netPolicy.isOffline ? 'Offline — Cached Preview' : 'Tap to Play (Data Saver)'}
                           </span>
                         </button>
+                      )}
+
+                      {/* Subtle Sleek Video Progress Bar at Bottom Edge */}
+                      {isActiveSlide && videoProgressMap[video.id]?.duration > 0 && (
+                        <div className="absolute inset-x-0 bottom-0 z-30 h-[2.5px] bg-white/20 pointer-events-none">
+                          <div
+                            className="h-full bg-gradient-to-r from-[#A855F7] to-[#EC4899] transition-[width] duration-150"
+                            style={{
+                              width: `${Math.min(
+                                100,
+                                (videoProgressMap[video.id].current / videoProgressMap[video.id].duration) * 100
+                              )}%`,
+                            }}
+                          />
+                        </div>
                       )}
                     </>
                   )}
@@ -1355,13 +1497,19 @@ export const MomentsScreen: React.FC = () => {
       )}
 
       {/* =========================================================================
-          COMMENTS BOTTOM SHEET DRAWER
+          COMMENTS BOTTOM SHEET DRAWER (Keyboard-aware, zero layout shift)
           ========================================================================= */}
       {showCommentsVideoId && (
-        <div className="fixed inset-0 z-50 bg-black/80 backdrop-blur-sm flex flex-col justify-end animate-in fade-in duration-150">
-          <div className="flex-1" onClick={() => setShowCommentsVideoId(null)} />
+        <div
+          className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex flex-col justify-end animate-in fade-in duration-150"
+          style={{ paddingBottom: 'var(--app-keyboard-inset, 0px)' }}
+        >
+          <div className="flex-1 min-h-[40px]" onClick={() => setShowCommentsVideoId(null)} />
 
-          <div className="w-full max-w-md mx-auto rounded-t-3xl bg-[#130B24] border-t border-[#A855F7]/35 p-4 pb-6 shadow-2xl flex flex-col max-h-[70vh] animate-in slide-in-from-bottom duration-200">
+          <div
+            className="w-full max-w-md mx-auto rounded-t-3xl bg-[#130B24] border-t border-[#A855F7]/35 px-4 pt-3.5 pb-[max(14px,var(--app-safe-bottom,0px))] shadow-2xl flex flex-col animate-in slide-in-from-bottom duration-200"
+            style={{ maxHeight: 'calc(100dvh - var(--app-keyboard-inset, 0px) - 72px)' }}
+          >
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <h3 className="text-sm font-black text-white uppercase tracking-wider">
                 Comments ({(commentsMap[showCommentsVideoId] || []).length})

@@ -92,6 +92,14 @@ export type RoomSocketEvent =
       viewers?: RealtimeViewerProfile[];
       count?: number;
       events: RoomSocketEvent[];
+    }
+  | {
+      type: 'room:access_denied';
+      roomType: 'live' | 'party';
+      roomId: string;
+      roomSessionId?: string;
+      code?: string;
+      error?: string;
     };
 
 export interface RoomBatchSocketEvent {
@@ -144,6 +152,7 @@ class RealtimeSocketService {
     profile: RealtimeViewerProfile;
     initialHeartCount?: number;
     roomSessionId?: string;
+    accessToken?: string;
   } | null = null;
 
   private lastRoomSeqByKey = new Map<string, number>();
@@ -511,6 +520,9 @@ class RealtimeSocketService {
         ...(this.activeJoinedRoom.roomSessionId
           ? { roomSessionId: this.activeJoinedRoom.roomSessionId }
           : {}),
+        ...(this.activeJoinedRoom.accessToken
+          ? { accessToken: this.activeJoinedRoom.accessToken }
+          : {}),
         ...(typeof knownSeq === 'number' && knownSeq >= 0 ? { lastSeq: knownSeq } : {}),
       });
     }
@@ -612,7 +624,8 @@ class RealtimeSocketService {
           item.type === 'room:heart' ||
           item.type === 'room:signal' ||
           item.type === 'room:ack' ||
-          item.type === 'room:sync_response')
+          item.type === 'room:sync_response' ||
+          item.type === 'room:access_denied')
     );
   }
 
@@ -737,10 +750,11 @@ class RealtimeSocketService {
     roomId: string,
     profile: RealtimeViewerProfile,
     initialHeartCount?: number,
-    roomSessionId?: string
+    roomSessionId?: string,
+    accessToken?: string
   ): void {
     if (!roomId) return;
-    this.activeJoinedRoom = { roomType, roomId, profile, initialHeartCount, roomSessionId };
+    this.activeJoinedRoom = { roomType, roomId, profile, initialHeartCount, roomSessionId, accessToken };
     this.lastRoomSeqByKey.delete(`${roomType}:${roomId}`);
     this.sendAuthed({
       type: 'room:join',
@@ -749,6 +763,7 @@ class RealtimeSocketService {
       profile,
       ...(typeof initialHeartCount === 'number' ? { initialHeartCount } : {}),
       ...(roomSessionId ? { roomSessionId } : {}),
+      ...(accessToken ? { accessToken } : {}),
     });
   }
 

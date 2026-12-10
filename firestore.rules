@@ -1331,11 +1331,23 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidPartyReplyTo(replyTo) {
+      return replyTo is map
+        && replyTo.keys().hasAll(['messageId', 'senderName', 'text'])
+        && replyTo.keys().hasOnly(['messageId', 'senderId', 'senderName', 'text', 'type'])
+        && replyTo.messageId is string && replyTo.messageId.size() > 0 && replyTo.messageId.size() <= 128
+        && (!('senderId' in replyTo) || (replyTo.senderId is string && replyTo.senderId.size() <= 128))
+        && replyTo.senderName is string && replyTo.senderName.size() <= 128
+        && replyTo.text is string && replyTo.text.size() <= 350
+        && (!('type' in replyTo) || replyTo.type in ['room', 'host', 'gift', 'system']);
+    }
+
     function isValidPartyRoomMessage(data) {
       return data.keys().hasAll(['senderId', 'sender', 'text', 'type', 'createdAt'])
         && data.keys().hasOnly([
           'senderId', 'sender', 'text', 'type', 'createdAt',
-          'giftId', 'giftName', 'giftIcon', 'giftCoins', 'quantity', 'recipientId', 'recipientName'
+          'giftId', 'giftName', 'giftIcon', 'giftCoins', 'quantity', 'recipientId', 'recipientName',
+          'replyTo'
         ])
         && data.senderId == request.auth.uid
         && data.sender is map
@@ -1351,7 +1363,15 @@ service cloud.firestore {
         && (!('giftCoins' in data) || (data.giftCoins is number && data.giftCoins >= 0 && data.giftCoins <= 50000000))
         && (!('quantity' in data) || (data.quantity is number && data.quantity >= 1 && data.quantity <= 9999))
         && (!('recipientId' in data) || (data.recipientId is string && data.recipientId.size() <= 128))
-        && (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 128));
+        && (!('recipientName' in data) || (data.recipientName is string && data.recipientName.size() <= 128))
+        && (!('replyTo' in data) || isValidPartyReplyTo(data.replyTo));
+    }
+
+    function hasNoForbiddenPartyPasswordFields(data) {
+      return !('password' in data)
+        && !('roomPassword' in data)
+        && !('passwordHash' in data)
+        && !('passwordSalt' in data);
     }
 
     // Party rooms
@@ -1361,6 +1381,7 @@ service cloud.firestore {
       allow list: if isSignedIn() || ('isActive' in resource.data && resource.data.isActive == true);
       allow create: if isSignedIn()
         && isValidId(roomId)
+        && hasNoForbiddenPartyPasswordFields(request.resource.data)
         && (
           isOfficialAdmin()
           || (
@@ -1371,36 +1392,40 @@ service cloud.firestore {
             && isCurrentUserAllowedForParty()
           )
         );
-      allow update: if isSignedIn() && isValidId(roomId) && (
-        isOfficialAdmin()
-        || (
-          'host' in resource.data
-          && resource.data.host is map
-          && 'id' in resource.data.host
-          && resource.data.host.id == request.auth.uid
-          && (
-            ('isActive' in request.resource.data && request.resource.data.isActive == false)
-            || isCurrentUserAllowedForParty()
+      allow update: if isSignedIn()
+        && isValidId(roomId)
+        && hasNoForbiddenPartyPasswordFields(request.resource.data)
+        && (
+          isOfficialAdmin()
+          || (
+            'host' in resource.data
+            && resource.data.host is map
+            && 'id' in resource.data.host
+            && resource.data.host.id == request.auth.uid
+            && (
+              ('isActive' in request.resource.data && request.resource.data.isActive == false)
+              || isCurrentUserAllowedForParty()
+            )
           )
-        )
-        || (
-          roomId == ('party_host_' + request.auth.uid)
-          && 'host' in request.resource.data
-          && request.resource.data.host is map
-          && 'id' in request.resource.data.host
-          && request.resource.data.host.id == request.auth.uid
-          && isCurrentUserAllowedForParty()
-        )
-        || (
-          'moderatorIds' in resource.data
-          && resource.data.moderatorIds is list
-          && request.auth.uid in resource.data.moderatorIds
-        )
-        || (
-          isCurrentUserAllowedForParty()
-          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seats', 'updatedAt', 'activeViewers', 'totalGiftCoins', 'lastSeenAt', 'lastSeenAtMs'])
-        )
-      );
+          || (
+            roomId == ('party_host_' + request.auth.uid)
+            && 'host' in request.resource.data
+            && request.resource.data.host is map
+            && 'id' in request.resource.data.host
+            && request.resource.data.host.id == request.auth.uid
+            && isCurrentUserAllowedForParty()
+          )
+          || (
+            'moderatorIds' in resource.data
+            && resource.data.moderatorIds is list
+            && request.auth.uid in resource.data.moderatorIds
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['moderatorIds', 'isPrivate', 'passwordVersion', 'allSeatsLocked', 'host'])
+          )
+          || (
+            isCurrentUserAllowedForParty()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seats', 'updatedAt', 'activeViewers', 'totalGiftCoins', 'lastSeenAt', 'lastSeenAtMs'])
+          )
+        );
       allow delete: if isSignedIn() && isValidId(roomId) && (
         isOfficialAdmin()
         || ('host' in resource.data && resource.data.host is map && 'id' in resource.data.host && resource.data.host.id == request.auth.uid)
@@ -2316,6 +2341,27 @@ service cloud.firestore {
     }
     match /admin_live_actions/{docId} {
       allow read, write: if isAdmin();
+    }
+
+    // Persistent Host Party Settings (permanent moderators, saved gallery theme)
+    match /partyHostSettings/{hostId} {
+      allow read, write: if isAdmin();
+      allow get: if isSignedIn() && isValidId(hostId);
+      allow create, update: if isSignedIn()
+        && isValidId(hostId)
+        && request.auth.uid == hostId
+        && hasNoForbiddenPartyPasswordFields(request.resource.data)
+        && request.resource.data.keys().hasOnly(['hostId', 'permanentModeratorIds', 'customBackgroundUrl', 'backgroundTheme', 'updatedAt'])
+        && (!('permanentModeratorIds' in request.resource.data) || (request.resource.data.permanentModeratorIds is list && request.resource.data.permanentModeratorIds.size() <= 10))
+        && (!('customBackgroundUrl' in request.resource.data) || (request.resource.data.customBackgroundUrl is string && request.resource.data.customBackgroundUrl.size() <= 2048))
+        && (!('backgroundTheme' in request.resource.data) || (request.resource.data.backgroundTheme is string && request.resource.data.backgroundTheme.size() <= 64));
+      allow delete: if isSignedIn() && isValidId(hostId) && request.auth.uid == hostId;
+    }
+
+    // Admin Panel Managed App & BROAD Settings
+    match /appSettings/{docId} {
+      allow read, write: if isAdmin();
+      allow get, list: if isSignedIn() && isValidId(docId);
     }
   }
 }

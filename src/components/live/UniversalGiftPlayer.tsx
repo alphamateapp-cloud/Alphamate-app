@@ -691,6 +691,53 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       return;
     }
 
+    // If Admin configured a custom sound asset (cached in IndexedDB or HTTPS), play it first
+    const rawSoundUrl =
+      targetGift.soundUrl ||
+      config.soundUrl ||
+      (config.soundAssetId ? toFirestoreGiftAssetUrl(config.soundAssetId) : '');
+    if (rawSoundUrl) {
+      const cachedSoundUrl = getCachedGiftMediaUrlSync(rawSoundUrl);
+      const playableSoundUrl =
+        cachedSoundUrl || (!isFirestoreGiftAssetUrl(rawSoundUrl) ? rawSoundUrl : '');
+      if (playableSoundUrl) {
+        void audioManager
+          .playMediaAudioTrack(playableSoundUrl, {
+            cacheKey: rawSoundUrl,
+            volume: sfxVol,
+            playbackRate: 1,
+          })
+          .then((res) => {
+            if (
+              completedIdRef.current === targetEventId ||
+              audioTriggeredEventIdRef.current !== targetEventId ||
+              audioManager.getIsMuted() ||
+              roomSpeakerMuted ||
+              forceMuted
+            ) {
+              res.stop();
+              return;
+            }
+            if (res.played) {
+              stopMediaAudioRef.current?.();
+              stopMediaAudioRef.current = res.stop;
+            } else if (res.reason !== 'muted') {
+              void audioManager.playGiftSfx(targetGift, {
+                comboCount: targetCombo,
+                volume: sfxVol,
+              });
+            }
+          })
+          .catch(() => {
+            void audioManager.playGiftSfx(targetGift, {
+              comboCount: targetCombo,
+              volume: sfxVol,
+            });
+          });
+        return;
+      }
+    }
+
     // SVGA / GIF / SVG or silent video gifts -> play mapped celebration SFX via Web Audio API
     void audioManager.playGiftSfx(targetGift, {
       comboCount: targetCombo,

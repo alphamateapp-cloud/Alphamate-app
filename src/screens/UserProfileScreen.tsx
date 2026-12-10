@@ -231,14 +231,15 @@ export const UserProfileScreen: React.FC = () => {
   }, [effectiveUid]);
 
   // Video Collections for Profile Tabs:
-  // 1. My Public Videos (merged live Firestore reels + local session videos, deduplicated by id)
+  // 1. My Public Videos (merged live Firestore video reels + local session videos, deduplicated by id)
   const myVideos = useMemo(() => {
+    const isVideoPostType = (pt?: string) => !pt || pt === 'video';
     const contextOwned = videos.filter(
       (v) =>
         (v.user.id === currentUser.id ||
           v.user.id === effectiveUid ||
           v.user.username === currentUser.username) &&
-        v.postType !== 'post'
+        isVideoPostType(v.postType)
     );
     const byId = new Map<string, (typeof videos)[number]>();
 
@@ -247,6 +248,7 @@ export const UserProfileScreen: React.FC = () => {
     });
 
     myCreatorReels.forEach((reel) => {
+      if (!isVideoPostType(reel.postType)) return;
       const existing = byId.get(reel.id);
       if (existing) {
         byId.set(reel.id, {
@@ -279,7 +281,8 @@ export const UserProfileScreen: React.FC = () => {
           musicArtist: reel.musicArtist,
           isLiked: false,
           tags: Array.isArray(reel.tags) ? reel.tags : [],
-          timestamp: 'Just now',
+          timestamp: reel.createdAt ? new Date(reel.createdAt).toLocaleDateString() : 'Just now',
+          postType: 'video',
         });
       }
     });
@@ -287,18 +290,67 @@ export const UserProfileScreen: React.FC = () => {
     return Array.from(byId.values());
   }, [videos, myCreatorReels, currentUser, effectiveUid]);
 
-  // 2. My Posts (text posts, quotes, photos with text)
-  const myPosts = useMemo(
-    () =>
-      videos.filter(
-        (v) =>
-          (v.user.id === currentUser.id ||
-            v.user.id === effectiveUid ||
-            v.user.username === currentUser.username) &&
-          v.postType === 'post'
-      ),
-    [videos, currentUser.id, currentUser.username, effectiveUid]
-  );
+  // 2. My Posts (persistent photo posts, multi-photo galleries, text-only posts, and quote cards)
+  const myPosts = useMemo(() => {
+    const isRichPostType = (pt?: string) => pt === 'post' || pt === 'photo' || pt === 'text';
+    const contextPosts = videos.filter(
+      (v) =>
+        (v.user.id === currentUser.id ||
+          v.user.id === effectiveUid ||
+          v.user.username === currentUser.username) &&
+        isRichPostType(v.postType)
+    );
+    const byId = new Map<string, (typeof videos)[number]>();
+    contextPosts.forEach((p) => byId.set(p.id, p));
+
+    myCreatorReels.forEach((reel) => {
+      if (!isRichPostType(reel.postType)) return;
+      const existing = byId.get(reel.id);
+      if (existing) {
+        byId.set(reel.id, {
+          ...existing,
+          likes: Math.max(0, Number(reel.likesCount ?? existing.likes ?? 0)),
+          commentsCount: Math.max(0, Number(reel.commentsCount ?? existing.commentsCount ?? 0)),
+          viewsCount: Math.max(0, Number(reel.viewsCount ?? existing.viewsCount ?? 0)),
+          sharesCount: Math.max(0, Number(reel.sharesCount ?? existing.sharesCount ?? 0)),
+        });
+      } else {
+        byId.set(reel.id, {
+          id: reel.id,
+          user: {
+            ...currentUser,
+            id: reel.creator?.id || reel.uid || currentUser.id,
+            displayName: reel.creator?.displayName || currentUser.displayName,
+            username: reel.creator?.username || currentUser.username,
+            avatar: reel.creator?.avatar || currentUser.avatar,
+          },
+          title: reel.title || reel.caption || 'Post',
+          description: reel.caption || '',
+          videoUrl: reel.videoUrl || '',
+          videoKey: reel.videoKey || '',
+          thumbnail: reel.thumbnailUrl || reel.attachedPhotoUrl || reel.photoUrls?.[0] || currentUser.avatar,
+          photoUrls: reel.photoUrls,
+          attachedPhotoUrl: reel.attachedPhotoUrl,
+          textContent: reel.textContent,
+          isTextOnPhoto: reel.isTextOnPhoto,
+          backgroundColor: reel.backgroundColor,
+          fontStyle: reel.fontStyle,
+          likes: Math.max(0, Number(reel.likesCount || 0)),
+          commentsCount: Math.max(0, Number(reel.commentsCount || 0)),
+          viewsCount: Math.max(0, Number(reel.viewsCount || 0)),
+          sharesCount: Math.max(0, Number(reel.sharesCount || 0)),
+          musicTitle: reel.musicTitle,
+          musicArtist: reel.musicArtist,
+          isLiked: false,
+          tags: Array.isArray(reel.tags) ? reel.tags : [],
+          timestamp: reel.createdAt ? new Date(reel.createdAt).toLocaleDateString() : 'Just now',
+          postType: reel.postType || 'post',
+        });
+      }
+    });
+
+    return Array.from(byId.values());
+  }, [videos, myCreatorReels, currentUser, effectiveUid]);
 
   // Real-time aggregated creator statistics across all public videos & posts
   const { totalProfileLikes, totalProfileViews, totalProfileComments } = useMemo(() => {

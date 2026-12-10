@@ -382,6 +382,28 @@ export interface PartyRoom {
   kickedUserIds?: string[];
   blockedUserIds?: string[];
   viewers?: User[];
+  isPrivate?: boolean;
+  passwordVersion?: number;
+  allSeatsLocked?: boolean;
+}
+
+export interface PartyChatReplyTo {
+  messageId: string;
+  senderId?: string;
+  senderName: string;
+  text: string;
+  type?: 'room' | 'host' | 'gift' | 'system';
+}
+
+export interface BroadAdminConfig {
+  enabled?: boolean;
+  allowPrivateRooms?: boolean;
+  allowSeatEmojis?: boolean;
+  allowGalleryBackgrounds?: boolean;
+  allowMusicPlayer?: boolean;
+  announcementBanner?: string;
+  updatedAt?: string;
+  updatedBy?: string;
 }
 
 export interface RoomPKSession {
@@ -517,6 +539,8 @@ export interface AdvancedGiftConfig {
   priority: number; // 1..100
   enableParticles?: boolean;
   enableSound?: boolean;
+  soundUrl?: string;
+  soundAssetId?: string;
   edgeFeather?: boolean;
   blendMode?: GiftEdgeBlendMode;
   status: AdvancedGiftStatus;
@@ -550,6 +574,7 @@ export interface Gift {
   secondaryAnimationClassNames?: GiftCssAnimationClass[];
   thumbnailUrl?: string;
   audioAssetPath?: string;
+  soundUrl?: string;
   tier?: GiftRarityTier;
   durationMs?: number;
   triggersScreenShake?: boolean;
@@ -608,16 +633,18 @@ export interface VideoPost {
   isFollowing?: boolean;
   feedCategory?: 'Trending' | 'For You' | 'Following';
   timestamp: string;
-  postType?: 'video' | 'post';
+  postType?: 'video' | 'photo' | 'text' | 'post';
   savedCount?: number;
   textContent?: string;
   attachedPhotoUrl?: string;
+  photoUrls?: string[];
   isTextOnPhoto?: boolean;
   backgroundColor?: string;
   musicTitle?: string;
   musicArtist?: string;
   fontStyle?: string;
   videoKey?: string;
+  visibility?: 'public' | 'private' | 'friends';
 }
 
 export interface WalletTransaction {

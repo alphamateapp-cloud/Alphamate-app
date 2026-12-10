@@ -2217,8 +2217,11 @@ export const LiveStreamScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* LAYERS 6 & 7 (z-40 / z-50): Comments Feed & Bottom Controls HUD — NEVER obstructed by gift animations */}
-      <div className="relative z-40 px-2.5 pb-2.5 shrink-0 flex flex-col justify-end pointer-events-auto">
+      {/* LAYERS 6 & 7 (z-40 / z-50): Comments Feed & Bottom Controls HUD — Keyboard-aware, NEVER shifts host video/header */}
+      <div
+        className="relative z-40 px-2.5 shrink-0 flex flex-col justify-end pointer-events-auto"
+        style={{ paddingBottom: 'calc(var(--app-keyboard-inset, 0px) + max(0.625rem, var(--app-safe-bottom, 0px)))' }}
+      >
         {/* Live Chat Comments Header with Clear Chat for everyone */}
         <div className="flex items-center justify-between mb-1 px-1">
           <span className="text-[9.5px] text-purple-200 font-bold flex items-center gap-1">

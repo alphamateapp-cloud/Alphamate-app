@@ -28,6 +28,7 @@ const DB_VERSION = 1;
 interface CachedMediaRecord {
   url: string;
   giftId: string;
+  assetVersion?: string;
   blob: Blob;
   mimeType: string;
   sizeBytes: number;
@@ -37,17 +38,26 @@ interface CachedMediaRecord {
 export interface GiftMediaCacheSnapshot {
   cachedUrls: Set<string>;
   downloadingUrls: Set<string>;
+  failedUrls: Set<string>;
   sizeByUrl: Map<string, number>;
   totalBytes: number;
   ready: boolean;
 }
 
+const GIFT_VERSION_STORAGE_KEY = 'alphamate_gift_asset_versions_v1';
+
 const memoryObjectUrls = new Map<string, string>();
 const cachedUrls = new Set<string>();
 const downloadingUrls = new Set<string>();
+const failedUrls = new Set<string>();
 const sizeByUrl = new Map<string, number>();
 const inflightDownloads = new Map<string, Promise<string | null>>();
 const listeners = new Set<() => void>();
+const retryAttemptsByUrl = new Map<string, number>();
+const pendingRetryGifts = new Map<string, Gift>();
+let onlineRetryListenerBound = false;
+let adminSyncInFlight = false;
+let queuedAdminSyncGifts: Gift[] | null = null;
 
 let dbPromise: Promise<IDBDatabase | null> | null = null;
 let indexHydrated = false;
@@ -94,10 +104,143 @@ function isCacheableDataUri(url: string): boolean {
   const lower = url.toLowerCase();
   return (
     lower.startsWith('data:video/') ||
+    lower.startsWith('data:audio/') ||
     lower.startsWith('data:image/gif') ||
+    lower.startsWith('data:image/png') ||
+    lower.startsWith('data:image/webp') ||
     lower.startsWith('data:image/svg+xml') ||
     lower.startsWith('data:application/')
   );
+}
+
+/**
+ * Verifies blob integrity via magic bytes & header inspection before saving to IndexedDB.
+ * Rejects empty files, HTML error pages, and JSON API error bodies disguised as media.
+ */
+async function verifyMediaBlobIntegrity(blob: Blob, declaredMime: string): Promise<boolean> {
+  if (!blob || blob.size <= 0) return false;
+  if (isInvalidMediaMimeType(declaredMime) || isInvalidMediaMimeType(blob.type)) {
+    return false;
+  }
+  try {
+    const slice = blob.slice(0, Math.min(64, blob.size));
+    const buf = await slice.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    if (bytes.length === 0) return false;
+
+    const headText = new TextDecoder('utf-8', { fatal: false }).decode(bytes).trimStart();
+    const lowerHead = headText.toLowerCase();
+    // Reject HTML error documents or JSON API errors (allow Lottie JSON containing "v" or "layers")
+    if (
+      lowerHead.startsWith('<!doctype') ||
+      lowerHead.startsWith('<html') ||
+      lowerHead.startsWith('<head') ||
+      lowerHead.startsWith('<body')
+    ) {
+      return false;
+    }
+    if (lowerHead.startsWith('{') && !lowerHead.includes('"v"') && !lowerHead.includes('"layers"')) {
+      return false;
+    }
+
+    // Check common media magic bytes
+    const isPng = bytes.length >= 4 && bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
+    const isJpeg = bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    const isGif = bytes.length >= 4 && bytes[0] === 0x47 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x38;
+    const isRiff = bytes.length >= 4 && bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46; // WebP / WAV
+    const isWebm = bytes.length >= 4 && bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+    const isIsoBmff =
+      bytes.length >= 8 &&
+      bytes[4] === 0x66 &&
+      bytes[5] === 0x74 &&
+      bytes[6] === 0x79 &&
+      bytes[7] === 0x70; // MP4 / MOV / M4A
+    const isZlibOrZip =
+      (bytes.length >= 2 && bytes[0] === 0x78 && (bytes[1] === 0x9c || bytes[1] === 0xda || bytes[1] === 0x01)) ||
+      (bytes.length >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04); // SVGA / ZIP
+    const isMp3 =
+      (bytes.length >= 3 && bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33) ||
+      (bytes.length >= 2 && bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0);
+    const isOgg = bytes.length >= 4 && bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53;
+    const isSvg = lowerHead.startsWith('<svg') || lowerHead.startsWith('<?xml');
+    const isLottie = lowerHead.startsWith('{') && (lowerHead.includes('"v"') || lowerHead.includes('"layers"'));
+
+    if (
+      isPng ||
+      isJpeg ||
+      isGif ||
+      isRiff ||
+      isWebm ||
+      isIsoBmff ||
+      isZlibOrZip ||
+      isMp3 ||
+      isOgg ||
+      isSvg ||
+      isLottie
+    ) {
+      return true;
+    }
+
+    // Permit other binary video/audio/image/svga blobs that passed MIME & HTML/JSON rejection
+    const mime = String(declaredMime || blob.type || '').toLowerCase();
+    return (
+      mime.startsWith('video/') ||
+      mime.startsWith('audio/') ||
+      mime.startsWith('image/') ||
+      mime === 'application/octet-stream' ||
+      mime.includes('svga')
+    );
+  } catch {
+    return blob.size > 0;
+  }
+}
+
+async function deleteRecordFromDb(url: string): Promise<void> {
+  const existingObj = memoryObjectUrls.get(url);
+  if (existingObj) {
+    try {
+      URL.revokeObjectURL(existingObj);
+    } catch {
+      // ignore
+    }
+    memoryObjectUrls.delete(url);
+  }
+  cachedUrls.delete(url);
+  sizeByUrl.delete(url);
+  failedUrls.delete(url);
+  const db = await openCacheDb();
+  if (!db) return;
+  await new Promise<void>((resolve) => {
+    try {
+      const tx = db.transaction(STORE_NAME, 'readwrite');
+      tx.objectStore(STORE_NAME).delete(url);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function loadGiftVersionRegistry(): Record<string, { version: string; urls: string[] }> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(GIFT_VERSION_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveGiftVersionRegistry(reg: Record<string, { version: string; urls: string[] }>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(GIFT_VERSION_STORAGE_KEY, JSON.stringify(reg));
+  } catch {
+    // ignore quota errors
+  }
 }
 
 function isCacheableUrl(url: string | undefined | null): url is string {
@@ -482,7 +625,16 @@ export async function downloadMediaUrlToCache(
         }
       }
 
-      if (!blob || blob.size === 0) return null;
+      if (!blob || blob.size === 0) {
+        failedUrls.add(remoteUrl);
+        return null;
+      }
+
+      const integrityOk = await verifyMediaBlobIntegrity(blob, contentType);
+      if (!integrityOk) {
+        failedUrls.add(remoteUrl);
+        return null;
+      }
 
       const record: CachedMediaRecord = {
         url: remoteUrl,
@@ -498,9 +650,12 @@ export async function downloadMediaUrlToCache(
       const objectUrl = URL.createObjectURL(blob);
       memoryObjectUrls.set(remoteUrl, objectUrl);
       cachedUrls.add(remoteUrl);
+      failedUrls.delete(remoteUrl);
+      retryAttemptsByUrl.delete(remoteUrl);
       sizeByUrl.set(remoteUrl, blob.size);
       return objectUrl;
     } catch {
+      failedUrls.add(remoteUrl);
       return null;
     } finally {
       downloadingUrls.delete(remoteUrl);
@@ -528,18 +683,44 @@ export function getGiftPrimaryAnimationUrl(gift: Gift): string {
   );
 }
 
+export function getGiftSoundAssetUrl(gift: Gift): string {
+  const raw =
+    gift.soundUrl ||
+    gift.advancedConfig?.soundUrl ||
+    (gift.advancedConfig?.soundAssetId
+      ? toFirestoreGiftAssetUrl(gift.advancedConfig.soundAssetId)
+      : '') ||
+    '';
+  return normalizeDeployedAssetRuntimeUrl(raw);
+}
+
+export function getGiftThumbnailAssetUrl(gift: Gift): string {
+  const raw =
+    gift.thumbnailUrl ||
+    gift.advancedConfig?.thumbnailUrl ||
+    gift.advancedConfig?.previewImageUrl ||
+    (gift.advancedConfig?.thumbnailAssetId
+      ? toFirestoreGiftAssetUrl(gift.advancedConfig.thumbnailAssetId)
+      : '') ||
+    '';
+  return normalizeDeployedAssetRuntimeUrl(raw);
+}
+
+export function computeGiftAssetVersion(gift: Gift): string {
+  const anim = getGiftPrimaryAnimationUrl(gift);
+  const thumb = getGiftThumbnailAssetUrl(gift);
+  const sound = getGiftSoundAssetUrl(gift);
+  const updated = String(gift.advancedConfig?.updatedAt || '');
+  return `${updated}|${anim}|${thumb}|${sound}`;
+}
+
 /**
- * Downloads a gift's animation asset (and PNG/Firestore thumbnail if present) into local device cache.
+ * Downloads a gift's animation asset, PNG/Firestore thumbnail, and optional SFX audio into local IndexedDB cache.
  */
 export async function downloadGiftToLocalCache(gift: Gift): Promise<boolean> {
   const animUrl = getGiftPrimaryAnimationUrl(gift);
-  const rawThumbUrl =
-    gift.thumbnailUrl ||
-    gift.advancedConfig?.thumbnailUrl ||
-    (gift.advancedConfig?.thumbnailAssetId
-      ? toFirestoreGiftAssetUrl(gift.advancedConfig.thumbnailAssetId)
-      : '');
-  const thumbUrl = normalizeDeployedAssetRuntimeUrl(rawThumbUrl);
+  const thumbUrl = getGiftThumbnailAssetUrl(gift);
+  const soundUrl = getGiftSoundAssetUrl(gift);
   const tasks: Array<Promise<string | null>> = [];
 
   if (isCacheableUrl(animUrl)) {
@@ -548,13 +729,171 @@ export async function downloadGiftToLocalCache(gift: Gift): Promise<boolean> {
   if (isCacheableUrl(thumbUrl) && thumbUrl !== animUrl) {
     tasks.push(downloadMediaUrlToCache(thumbUrl, `${gift.id}_thumb`));
   }
+  if (isCacheableUrl(soundUrl) && soundUrl !== animUrl) {
+    tasks.push(downloadMediaUrlToCache(soundUrl, `${gift.id}_sfx`));
+  }
 
   if (tasks.length === 0) {
     // Bundled local APK assets on native Capacitor are already stored on device
     return Capacitor.isNativePlatform() && isBundledLocalAssetUrl(animUrl);
   }
   const results = await Promise.all(tasks);
-  return results.some((r) => Boolean(r));
+  const animOk = !isCacheableUrl(animUrl) || Boolean(results[0]);
+  return animOk;
+}
+
+/**
+ * Retries downloading a single gift immediately (clears prior failed state first).
+ */
+export async function retryGiftDownload(gift: Gift): Promise<boolean> {
+  const urls = [
+    getGiftPrimaryAnimationUrl(gift),
+    getGiftThumbnailAssetUrl(gift),
+    getGiftSoundAssetUrl(gift),
+  ].filter(Boolean);
+  urls.forEach((u) => {
+    failedUrls.delete(u);
+    retryAttemptsByUrl.delete(u);
+  });
+  notifyListeners();
+  return downloadGiftToLocalCache(gift);
+}
+
+function bindOnlineRetryListener(): void {
+  if (onlineRetryListenerBound || typeof window === 'undefined') return;
+  onlineRetryListenerBound = true;
+  window.addEventListener('online', () => {
+    if (pendingRetryGifts.size === 0) return;
+    const toRetry = Array.from(pendingRetryGifts.values());
+    pendingRetryGifts.clear();
+    void syncAdminGiftsCache(toRetry);
+  });
+}
+
+/**
+ * Automatically detects newly added or updated Admin gifts, invalidates stale cached versions,
+ * and downloads thumbnail + animation + sound assets into IndexedDB with controlled concurrency (2),
+ * exponential backoff retries, and automatic retry when network connectivity returns.
+ */
+export async function syncAdminGiftsCache(gifts: Gift[]): Promise<void> {
+  if (typeof window === 'undefined' || !Array.isArray(gifts) || gifts.length === 0) return;
+  bindOnlineRetryListener();
+
+  if (adminSyncInFlight) {
+    queuedAdminSyncGifts = gifts;
+    return;
+  }
+
+  adminSyncInFlight = true;
+  try {
+    await hydrateGiftMediaCacheIndex();
+    const versionRegistry = loadGiftVersionRegistry();
+    let registryChanged = false;
+
+    // 1. Detect updated Admin gifts and evict stale cached blobs immediately
+    const candidatesToDownload: Gift[] = [];
+    for (const gift of gifts) {
+      if (!gift?.id) continue;
+      const animUrl = getGiftPrimaryAnimationUrl(gift);
+      const thumbUrl = getGiftThumbnailAssetUrl(gift);
+      const soundUrl = getGiftSoundAssetUrl(gift);
+      const activeUrls = [animUrl, thumbUrl, soundUrl].filter((u) => isCacheableUrl(u));
+      if (activeUrls.length === 0) continue;
+
+      const nextVersion = computeGiftAssetVersion(gift);
+      const prevEntry = versionRegistry[gift.id];
+      if (prevEntry && prevEntry.version !== nextVersion) {
+        const activeSet = new Set(activeUrls);
+        for (const oldUrl of prevEntry.urls || []) {
+          if (!activeSet.has(oldUrl)) {
+            await deleteRecordFromDb(oldUrl);
+          }
+        }
+        // Also evict same-URL overwritten assets if updatedAt changed
+        for (const u of activeUrls) {
+          if (isFirestoreGiftAssetUrl(u) || u.includes('/api/gifts/')) {
+            await deleteRecordFromDb(u);
+          }
+        }
+        versionRegistry[gift.id] = { version: nextVersion, urls: activeUrls };
+        registryChanged = true;
+      } else if (!prevEntry) {
+        versionRegistry[gift.id] = { version: nextVersion, urls: activeUrls };
+        registryChanged = true;
+      }
+
+      const needsDownload = activeUrls.some(
+        (u) => !cachedUrls.has(u) && !memoryObjectUrls.has(u) && !downloadingUrls.has(u)
+      );
+      if (needsDownload) {
+        candidatesToDownload.push(gift);
+      }
+    }
+
+    if (registryChanged) {
+      saveGiftVersionRegistry(versionRegistry);
+      notifyListeners();
+    }
+
+    if (candidatesToDownload.length === 0) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+      candidatesToDownload.forEach((g) => pendingRetryGifts.set(g.id, g));
+      return;
+    }
+
+    // Prioritize Admin-uploaded / Firestore / remote gifts first, then bundled gifts
+    const ordered = [...candidatesToDownload].sort((a, b) => {
+      const aAnim = getGiftPrimaryAnimationUrl(a);
+      const bAnim = getGiftPrimaryAnimationUrl(b);
+      const aRemote = isBundledLocalAssetUrl(aAnim) ? 1 : 0;
+      const bRemote = isBundledLocalAssetUrl(bAnim) ? 1 : 0;
+      if (aRemote !== bRemote) return aRemote - bRemote;
+      return (a.priority || 50) - (b.priority || 50);
+    });
+
+    const queue = [...ordered];
+    const worker = async () => {
+      while (queue.length > 0) {
+        if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+          queue.forEach((g) => pendingRetryGifts.set(g.id, g));
+          break;
+        }
+        const gift = queue.shift();
+        if (!gift) break;
+        const ok = await downloadGiftToLocalCache(gift);
+        if (!ok) {
+          const animUrl = getGiftPrimaryAnimationUrl(gift) || gift.id;
+          const attempt = (retryAttemptsByUrl.get(animUrl) || 0) + 1;
+          retryAttemptsByUrl.set(animUrl, attempt);
+          pendingRetryGifts.set(gift.id, gift);
+          if (attempt <= 3) {
+            const backoffMs = Math.min(12_000, 1500 * Math.pow(2, attempt - 1));
+            window.setTimeout(() => {
+              if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+              void downloadGiftToLocalCache(gift).then((retryOk) => {
+                if (retryOk) {
+                  pendingRetryGifts.delete(gift.id);
+                }
+              });
+            }, backoffMs);
+          }
+        } else {
+          pendingRetryGifts.delete(gift.id);
+        }
+        // Yield briefly between gifts so UI & live voice stay completely smooth
+        await new Promise((r) => setTimeout(r, 120));
+      }
+    };
+
+    await Promise.all([worker(), worker()]);
+  } finally {
+    adminSyncInFlight = false;
+    if (queuedAdminSyncGifts) {
+      const nextBatch = queuedAdminSyncGifts;
+      queuedAdminSyncGifts = null;
+      void syncAdminGiftsCache(nextBatch);
+    }
+  }
 }
 
 /**
@@ -755,6 +1094,19 @@ export function isGiftAnimationDownloading(gift: Gift): boolean {
   return downloadingUrls.has(animUrl);
 }
 
+export function isGiftAnimationFailed(gift: Gift): boolean {
+  const animUrl = getGiftPrimaryAnimationUrl(gift);
+  if (!animUrl) return false;
+  return failedUrls.has(animUrl) && !cachedUrls.has(animUrl) && !downloadingUrls.has(animUrl);
+}
+
+export function getGiftCacheStatus(gift: Gift): 'ready' | 'downloading' | 'failed' | 'idle' {
+  if (isGiftAnimationCached(gift)) return 'ready';
+  if (isGiftAnimationDownloading(gift)) return 'downloading';
+  if (isGiftAnimationFailed(gift)) return 'failed';
+  return 'idle';
+}
+
 export function getGiftCachedSizeBytes(gift: Gift): number {
   const animUrl = getGiftPrimaryAnimationUrl(gift);
   if (!animUrl) return 0;
@@ -769,6 +1121,7 @@ export function getGiftMediaCacheSnapshot(): GiftMediaCacheSnapshot {
   return {
     cachedUrls: new Set(cachedUrls),
     downloadingUrls: new Set(downloadingUrls),
+    failedUrls: new Set(failedUrls),
     sizeByUrl: new Map(sizeByUrl),
     totalBytes,
     ready: indexHydrated,
@@ -801,7 +1154,17 @@ export async function clearGiftMediaCache(): Promise<void> {
   });
   memoryObjectUrls.clear();
   cachedUrls.clear();
+  failedUrls.clear();
+  retryAttemptsByUrl.clear();
+  pendingRetryGifts.clear();
   sizeByUrl.clear();
+  if (typeof window !== 'undefined') {
+    try {
+      window.localStorage.removeItem(GIFT_VERSION_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
 
   const db = await openCacheDb();
   if (db) {

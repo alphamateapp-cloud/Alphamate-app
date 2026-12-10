@@ -1,5 +1,6 @@
 import { Gift } from '../types';
 import { realtimeSocket, RealtimeViewerProfile, RoomSocketEvent } from './realtimeSocket';
+import { getPartyRoomAccessToken } from './partyPrivacyService';
 
 const BASE_BATCH_WINDOW_MS = 60;
 const CASCADE_BATCH_WINDOW_MS = 85;
@@ -627,8 +628,9 @@ class PartyRoomDataService {
     if (!roomId) return;
     const tracker = this.getOrCreateSequenceTracker(roomId);
     this.resetSequenceState(tracker, roomSessionId);
+    const accessToken = getPartyRoomAccessToken(roomId);
     // Join immediately so room subscription is established before any queued signals flush
-    realtimeSocket.joinRoom('party', roomId, profile, initialHeartCount, roomSessionId);
+    realtimeSocket.joinRoom('party', roomId, profile, initialHeartCount, roomSessionId, accessToken);
   }
 
   public leavePartyRoom(roomId: string): void {

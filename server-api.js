@@ -12,6 +12,7 @@ import agoraTokenPkg from 'agora-token';
 import { registerGiftMediaRoutes } from './server-gift-media.js';
 import { registerGeminiRoutes } from './server-gemini.js';
 import { registerMusicRoutes } from './server-music.js';
+import { registerPartyFeatureRoutes } from './server-party-features.js';
 import {
   createCompressionMiddleware,
   createPerformanceMetricsMiddleware,
@@ -1549,6 +1550,26 @@ export function createApiApp() {
       }
 
       const hostId = roomDoc.host?.id || '';
+      if (roomDoc.isPrivate === true && hostId !== uid) {
+        const privacyStore = app.locals.partyPrivacyStore;
+        const accessToken =
+          String(req.headers['x-party-access-token'] || req.body?.accessToken || '').trim() || undefined;
+        const allowed = privacyStore
+          ? privacyStore.hasAccess({
+              roomId,
+              uid,
+              accessToken,
+              hostIdHint: hostId,
+            })
+          : false;
+        if (!allowed) {
+          return res.status(403).json({
+            success: false,
+            code: 'PRIVATE_ROOM_PASSWORD_REQUIRED',
+            error: 'Room password verification is required before joining this Private Party Room.',
+          });
+        }
+      }
       const moderators = Array.isArray(roomDoc.moderatorIds) ? roomDoc.moderatorIds : [];
       const seats = Array.isArray(roomDoc.seats) ? roomDoc.seats : [];
       const isHostUser = hostId === uid;
@@ -3437,7 +3458,7 @@ export function createApiApp() {
 
     const uploadId = String(req.headers['x-upload-id'] || '').trim();
     const chunkIndex = Number(req.headers['x-chunk-index']);
-    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(uploadId) || !Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex > 200) {
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(uploadId) || !Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex > 400) {
       return res.status(400).json({
         success: false,
         error: 'Invalid X-Upload-Id or X-Chunk-Index header.',
@@ -3499,7 +3520,7 @@ export function createApiApp() {
       ? req.body.contentType.trim()
       : 'video/mp4';
 
-    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(uploadId) || !Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 200) {
+    if (!/^[a-zA-Z0-9_-]{8,64}$/.test(uploadId) || !Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > 400) {
       return res.status(400).json({
         success: false,
         error: 'Invalid uploadId or totalChunks for reel completion.',
@@ -3693,6 +3714,126 @@ export function createApiApp() {
     }
   });
 
+  // Persistent Moments Photo & Video Thumbnail Upload (authenticated, magic-byte validated)
+  const MOMENTS_UPLOAD_DIR = path.resolve(__dirname, 'public', 'uploads', 'moments');
+  const MAX_MOMENT_IMAGE_BYTES = 10 * 1024 * 1024; // 10 MB
+
+  function detectMomentImageMagic(buf) {
+    if (!Buffer.isBuffer(buf) || buf.length < 12) return null;
+    if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) {
+      return { ext: 'png', mime: 'image/png' };
+    }
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) {
+      return { ext: 'jpg', mime: 'image/jpeg' };
+    }
+    if (buf[0] === 0x47 && buf[1] === 0x49 && buf[2] === 0x46 && buf[3] === 0x38) {
+      return { ext: 'gif', mime: 'image/gif' };
+    }
+    if (
+      buf[0] === 0x52 &&
+      buf[1] === 0x49 &&
+      buf[2] === 0x46 &&
+      buf[3] === 0x46 &&
+      buf[8] === 0x57 &&
+      buf[9] === 0x45 &&
+      buf[10] === 0x42 &&
+      buf[11] === 0x50
+    ) {
+      return { ext: 'webp', mime: 'image/webp' };
+    }
+    return null;
+  }
+
+  try {
+    fs.mkdirSync(MOMENTS_UPLOAD_DIR, { recursive: true });
+  } catch {
+    // non-fatal
+  }
+
+  app.use(
+    '/uploads/moments',
+    express.static(MOMENTS_UPLOAD_DIR, {
+      maxAge: '365d',
+      immutable: true,
+      setHeaders: (res) => {
+        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+      },
+    })
+  );
+
+  const handleMomentPhotoUpload = async (req, res) => {
+    try {
+      const uid = String(req.firebaseUser?.uid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+      if (!uid) {
+        return res.status(401).json({ success: false, error: 'Authentication required.' });
+      }
+
+      const rawDataUrl = typeof req.body?.dataUrl === 'string' ? req.body.dataUrl.trim() : '';
+      const rawBase64 = typeof req.body?.base64 === 'string' ? req.body.base64.trim() : '';
+      let base64Payload = rawBase64;
+      if (rawDataUrl) {
+        const commaIdx = rawDataUrl.indexOf(',');
+        if (commaIdx > 0) {
+          base64Payload = rawDataUrl.slice(commaIdx + 1);
+        }
+      }
+      if (!base64Payload) {
+        return res.status(400).json({ success: false, error: 'Image payload is required.' });
+      }
+
+      const buf = Buffer.from(base64Payload, 'base64');
+      if (!buf.length || buf.length > MAX_MOMENT_IMAGE_BYTES) {
+        return res.status(buf.length > MAX_MOMENT_IMAGE_BYTES ? 413 : 400).json({
+          success: false,
+          error: buf.length > MAX_MOMENT_IMAGE_BYTES ? 'Image exceeds 10 MB limit.' : 'Empty image received.',
+        });
+      }
+
+      const detected = detectMomentImageMagic(buf);
+      if (!detected) {
+        return res.status(415).json({
+          success: false,
+          error: 'Unsupported image format. Allowed: JPEG, PNG, WebP, GIF.',
+        });
+      }
+
+      fs.mkdirSync(MOMENTS_UPLOAD_DIR, { recursive: true });
+      const fileName = `${uid}_${Date.now()}_${crypto.randomBytes(6).toString('hex')}.${detected.ext}`;
+      const resolvedPath = path.resolve(MOMENTS_UPLOAD_DIR, fileName);
+      if (!resolvedPath.startsWith(MOMENTS_UPLOAD_DIR + path.sep)) {
+        return res.status(400).json({ success: false, error: 'Invalid upload path.' });
+      }
+
+      fs.writeFileSync(resolvedPath, buf, { mode: 0o644 });
+
+      const forwardedProto = String(req.headers['x-forwarded-proto'] || req.protocol || 'https')
+        .split(',')[0]
+        .trim();
+      const host = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      const relativeUrl = `/uploads/moments/${fileName}`;
+      const absoluteUrl = host ? `${forwardedProto}://${host}${relativeUrl}` : relativeUrl;
+
+      return res.status(201).json({
+        success: true,
+        photoKey: `moments/${fileName}`,
+        photoUrl: absoluteUrl,
+        relativeUrl,
+        size: buf.length,
+        contentType: detected.mime,
+      });
+    } catch (error) {
+      console.error('[Moments Photo Upload] Failed:', error?.message || error);
+      return res.status(500).json({
+        success: false,
+        error: error?.message || 'Unable to store uploaded image.',
+      });
+    }
+  };
+
+  app.post('/api/reels/upload-photo', requireFirebaseAuth, handleMomentPhotoUpload);
+  app.post('/api/reels/upload-thumbnail', requireFirebaseAuth, handleMomentPhotoUpload);
+
   // Advanced Gift Animation Engine (Admin Upload, FFprobe Analysis, FFmpeg WebM Conversion & Validation)
   registerGiftMediaRoutes(app, { requireFirebaseAuth, requireAdmin });
 
@@ -3701,6 +3842,9 @@ export function createApiApp() {
 
   // Free-Tier Party Room Music Search & Voice-Safe Audio Streaming Proxy (Audius + Deezer + iTunes)
   registerMusicRoutes(app);
+
+  // Party Room Private Password Protection & Synced Gallery Background Upload Routes
+  registerPartyFeatureRoutes(app, { requireFirebaseAuth, fetchFirestoreDocument });
 
   // Ensure unmatched /api/* endpoints return JSON 404 instead of falling through to SPA HTML
   app.use('/api', (_req, res) => {

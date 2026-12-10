@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { User } from '../../types';
 import { VipAvatarFrame } from '../brand/VipAvatarFrame';
 import { LevelBadgeIcon } from '../brand/LevelBadgeIcon';
@@ -12,7 +12,7 @@ import {
   TrendingUp,
   Flame,
   Radio,
-  ChevronRight,
+  Search,
 } from 'lucide-react';
 
 export interface PartyLeaderboardEntry {
@@ -32,6 +32,7 @@ interface PartyLeaderboardModalProps {
   onClose: () => void;
   currentUser: User;
   sessionGivers: PartyLeaderboardEntry[];
+  topOverall?: PartyLeaderboardEntry[];
   dailyTopGivers?: PartyLeaderboardEntry[];
   topHosts?: PartyLeaderboardEntry[];
   activeRoomTitle?: string;
@@ -45,30 +46,46 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
   onClose,
   currentUser,
   sessionGivers,
+  topOverall = [],
   dailyTopGivers = [],
   topHosts = [],
   activeRoomTitle = 'Party Room',
   onSelectUser,
   onOpenGiftDrawer,
-  onJoinRoom,
 }) => {
-  const [activeTab, setActiveTab] = useState<'session' | 'daily' | 'hosts'>('session');
+  const [activeTab, setActiveTab] = useState<'top' | 'hosts' | 'gifters'>('top');
+  const [searchQuery, setSearchQuery] = useState('');
+  const [visibleLimit, setVisibleLimit] = useState(30);
+
+  const list = useMemo(() => {
+    if (activeTab === 'top') {
+      const source = topOverall.length > 0 ? topOverall : sessionGivers;
+      return [...source].sort((a, b) => b.totalCoins - a.totalCoins || (b.user.level || 0) - (a.user.level || 0));
+    }
+    if (activeTab === 'hosts') {
+      return [...topHosts].sort((a, b) => b.totalCoins - a.totalCoins || (b.user.level || 0) - (a.user.level || 0));
+    }
+    const gifterSource = dailyTopGivers.length > 0 ? dailyTopGivers : sessionGivers;
+    return [...gifterSource].sort((a, b) => b.totalCoins - a.totalCoins || (b.user.level || 0) - (a.user.level || 0));
+  }, [activeTab, topOverall, topHosts, dailyTopGivers, sessionGivers]);
+
+  const filteredList = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return list;
+    return list.filter(
+      (entry) =>
+        entry.user.displayName.toLowerCase().includes(q) ||
+        entry.user.username.toLowerCase().includes(q) ||
+        (entry.user.uniqueId || '').toLowerCase().includes(q)
+    );
+  }, [list, searchQuery]);
 
   if (!isOpen) return null;
 
-  // Active list based on tab
-  const getActiveList = () => {
-    if (activeTab === 'session') {
-      return [...sessionGivers].sort((a, b) => b.totalCoins - a.totalCoins);
-    }
-    if (activeTab === 'daily') {
-      return [...dailyTopGivers].sort((a, b) => b.totalCoins - a.totalCoins);
-    }
-    return [...topHosts].sort((a, b) => b.totalCoins - a.totalCoins);
-  };
-
-  const list = getActiveList();
-  const top3 = list.slice(0, 3);
+  const isSearching = searchQuery.trim().length > 0;
+  const top3 = isSearching ? [] : filteredList.slice(0, 3);
+  const contenders = isSearching ? filteredList : filteredList.slice(3);
+  const visibleContenders = contenders.slice(0, visibleLimit);
   const totalSessionCoins = sessionGivers.reduce((acc, g) => acc + g.totalCoins, 0);
 
   // Current user's rank in active list
@@ -93,11 +110,11 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
                 <Sparkles className="w-3.5 h-3.5 text-amber-400 animate-pulse" />
               </h3>
               <p className="text-[10px] text-zinc-400">
-                {activeTab === 'session'
-                  ? `${activeRoomTitle} • Top Contributors`
-                  : activeTab === 'daily'
-                  ? 'Daily Top Supporters & Gifters'
-                  : 'Top Party Room Hosts & Lounges'}
+                {activeTab === 'top'
+                  ? `Top Ranking • ${list.length} Real Users (${activeRoomTitle})`
+                  : activeTab === 'hosts'
+                  ? `Host Ranking • ${list.length} Active & Platform Hosts`
+                  : `Gifter Ranking • ${list.length} Top Supporters`}
               </p>
             </div>
           </div>
@@ -117,35 +134,29 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
         </div>
 
         {/* ===================================================================
-            TAB SWITCHER: Room Session | Daily Top | Top Hosts
+            TAB SWITCHER: Top Ranking | Host Ranking | Gifter Ranking
            =================================================================== */}
-        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[#0C061A] border border-white/5 my-3">
+        <div className="grid grid-cols-3 gap-1.5 p-1 rounded-2xl bg-[#0C061A] border border-white/5 mt-3 mb-2">
           <button
-            onClick={() => setActiveTab('session')}
+            onClick={() => {
+              setActiveTab('top');
+              setVisibleLimit(30);
+            }}
             className={`py-1.5 rounded-xl text-[10.5px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
-              activeTab === 'session'
+              activeTab === 'top'
                 ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md'
                 : 'text-zinc-400 hover:text-white'
             }`}
           >
             <Sparkles className="w-3 h-3 text-amber-300" />
-            <span>Room</span>
+            <span>Top</span>
           </button>
 
           <button
-            onClick={() => setActiveTab('daily')}
-            className={`py-1.5 rounded-xl text-[10.5px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
-              activeTab === 'daily'
-                ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md'
-                : 'text-zinc-400 hover:text-white'
-            }`}
-          >
-            <Flame className="w-3 h-3 text-rose-400" />
-            <span>Daily</span>
-          </button>
-
-          <button
-            onClick={() => setActiveTab('hosts')}
+            onClick={() => {
+              setActiveTab('hosts');
+              setVisibleLimit(30);
+            }}
             className={`py-1.5 rounded-xl text-[10.5px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
               activeTab === 'hosts'
                 ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md'
@@ -155,6 +166,33 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
             <Radio className="w-3 h-3 text-cyan-400" />
             <span>Hosts</span>
           </button>
+
+          <button
+            onClick={() => {
+              setActiveTab('gifters');
+              setVisibleLimit(30);
+            }}
+            className={`py-1.5 rounded-xl text-[10.5px] font-black transition-all cursor-pointer flex items-center justify-center gap-1 ${
+              activeTab === 'gifters'
+                ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md'
+                : 'text-zinc-400 hover:text-white'
+            }`}
+          >
+            <Flame className="w-3 h-3 text-rose-400" />
+            <span>Gifters</span>
+          </button>
+        </div>
+
+        {/* Search Users in Rankings */}
+        <div className="relative mb-2.5">
+          <Search className="w-3.5 h-3.5 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search ranked users by name or ID..."
+            className="w-full h-8 pl-8 pr-3 rounded-xl bg-[#0C061A] border border-white/10 text-xs text-white placeholder:text-zinc-500 focus:outline-none focus:border-purple-400/60"
+          />
         </div>
 
         {/* ===================================================================
@@ -292,17 +330,23 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
           )}
 
           {/* ===================================================================
-              CONTENDERS LIST (Ranks 4 to 10)
+              ALL RANKED USERS LIST (Paginated, Real Users Only)
              =================================================================== */}
-          {list.length > 3 && (
+          {visibleContenders.length > 0 && (
             <div className="space-y-1.5 pt-1">
               <div className="text-[10px] font-black text-zinc-400 px-1 uppercase tracking-wider flex items-center justify-between">
-                <span>Contenders (4 - 10)</span>
-                <span>Contributions</span>
+                <span>
+                  {isSearching
+                    ? `Matches (${filteredList.length})`
+                    : `All Ranked Users (4 - ${Math.min(filteredList.length, 3 + visibleContenders.length)} of ${filteredList.length})`}
+                </span>
+                <span>{activeTab === 'hosts' ? 'Host Score' : activeTab === 'gifters' ? 'Gifted' : 'Score'}</span>
               </div>
 
-              {list.slice(3, 10).map((entry, idx) => {
-                const rank = idx + 4;
+              {visibleContenders.map((entry, idx) => {
+                const rank = isSearching
+                  ? list.findIndex((x) => x.user.id === entry.user.id) + 1
+                  : idx + 4;
                 const isCurrentUser = entry.user.id === currentUser.id;
 
                 return (
@@ -316,7 +360,7 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
                     }`}
                   >
                     <div className="flex items-center gap-2.5 min-w-0">
-                      <span className="w-5 text-center text-xs font-black text-zinc-400 shrink-0">
+                      <span className="w-7 text-center text-xs font-black text-zinc-400 shrink-0 tabular-nums">
                         #{rank}
                       </span>
                       <div className="relative shrink-0">
@@ -344,22 +388,36 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
                           )}
                         </div>
                         <div className="text-[10px] text-zinc-400 truncate">
-                          {entry.giftCount ? `${entry.giftCount} gifts sent` : entry.roomTitle || 'Active supporter'}
+                          {entry.badge
+                            ? entry.badge
+                            : entry.giftCount
+                            ? `${entry.giftCount} gifts sent`
+                            : entry.roomTitle || `@${entry.user.username || 'alpha'}`}
                         </div>
                       </div>
                     </div>
 
                     <div className="text-right shrink-0">
-                      <div className="text-xs font-black text-amber-400">
-                        +{entry.totalCoins.toLocaleString()} 💰
+                      <div className="text-xs font-black text-amber-400 tabular-nums">
+                        {entry.totalCoins.toLocaleString()} 💰
                       </div>
                       <div className="text-[9px] text-zinc-500 font-semibold">
-                        {activeTab === 'hosts' ? 'Earned' : 'Gifted'}
+                        {activeTab === 'hosts' ? 'Earned' : activeTab === 'gifters' ? 'Gifted' : 'Total'}
                       </div>
                     </div>
                   </div>
                 );
               })}
+
+              {contenders.length > visibleLimit && (
+                <button
+                  type="button"
+                  onClick={() => setVisibleLimit((prev) => prev + 30)}
+                  className="w-full py-2 rounded-xl bg-white/8 hover:bg-white/12 border border-white/10 text-[11px] font-bold text-purple-200 cursor-pointer"
+                >
+                  Show More ({contenders.length - visibleLimit} remaining)
+                </button>
+              )}
             </div>
           )}
         </div>

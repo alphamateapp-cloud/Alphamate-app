@@ -33,6 +33,7 @@ import {
   AdvancedGiftConfig,
   UnifiedGiftConfig,
   UnifiedGiftCatalogSyncStats,
+  BroadAdminConfig,
 } from '../types';
 import {
   ALPHA_MATE_10_ANIMATED_GIFTS,
@@ -44,6 +45,7 @@ import {
   migrateLegacyGiftsToUnifiedCatalog,
   validateGiftSendOnServer,
 } from '../services/giftAnimationEngine';
+import { syncAdminGiftsCache } from '../services/giftMediaCache';
 import {
   CURRENT_USER,
   MOCK_CONVERSATIONS,
@@ -82,6 +84,8 @@ import {
   deletePartyRoomFromFirestore,
   subscribeToPartyRooms,
   updatePartyRoomSeat,
+  getHostPartySettingsFromFirestore,
+  subscribeToBroadAdminConfig,
   syncLiveStreamToFirestore,
   deleteLiveStreamFromFirestore,
   subscribeToLiveStreams,
@@ -145,6 +149,8 @@ import {
   subscribeToActiveReels,
   deleteReel,
   toggleReelLike,
+  loadCachedReels,
+  recoverAllMomentsForUser,
   Reel,
 } from '../services/reelsService';
 import { p2pStreamingEngine } from '../services/webrtcService';
@@ -470,6 +476,9 @@ interface AppContextType {
   setUserSeatIndex: React.Dispatch<React.SetStateAction<number | null>>;
   isMicMuted: boolean;
   setIsMicMuted: (muted: boolean) => void;
+  isPartyMinimized: boolean;
+  setIsPartyMinimized: (minimized: boolean) => void;
+  broadAdminConfig: BroadAdminConfig;
 
   // Chat & Messaging
   conversations: Conversation[];
@@ -482,7 +491,9 @@ interface AppContextType {
   videos: VideoPost[];
   uploadInitialMode: 'record' | 'photo' | 'gallery' | 'post';
   openUploadScreen: (mode?: 'record' | 'photo' | 'gallery' | 'post') => void;
-  addVideoPost: (video: Omit<VideoPost, 'id' | 'likes' | 'commentsCount' | 'sharesCount' | 'timestamp'>) => void;
+  addVideoPost: (
+    video: Omit<VideoPost, 'id' | 'likes' | 'commentsCount' | 'sharesCount' | 'timestamp'> & { id?: string }
+  ) => void;
   toggleLikeVideo: (videoId: string) => void;
   deleteVideoPost: (postId: string, videoKey?: string) => Promise<void>;
 
@@ -766,6 +777,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     return published.sort((a, b) => (a.priority || 50) - (b.priority || 50));
   }, [unifiedCatalogGifts, adminCatalogLoaded]);
+
+  // Automatically download, verify, and cache newly added or updated Admin gifts into IndexedDB
+  useEffect(() => {
+    if (!publishedCatalogGifts || publishedCatalogGifts.length === 0) return;
+    const timer = window.setTimeout(() => {
+      void syncAdminGiftsCache(publishedCatalogGifts);
+    }, 600);
+    return () => window.clearTimeout(timer);
+  }, [publishedCatalogGifts]);
 
   const saveAdvancedGift = useCallback(
     async (config: AdvancedGiftConfig): Promise<{ success: boolean; message: string }> => {
@@ -1763,88 +1783,146 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [firebaseAuthLoading, firebaseUser?.uid, discoveryRefreshEpoch]);
 
-  // Real-time Firestore Reels & Cloudflare R2 Feed Subscription (screen-scoped: active on Moments/Upload/Admin, disposed on exit)
-  const shouldSubscribeReels =
-    deviceMode === 'admin' ||
-    currentScreen === 'moments' ||
-    currentScreen === 'upload' ||
-    currentScreen === 'admin_dashboard';
-  useEffect(() => {
-    if (firebaseAuthLoading || !shouldSubscribeReels) return;
-    const uidKey = firebaseUser?.uid || 'guest';
-    const readLikedSet = (): Set<string> => {
-      try {
-        const raw = window.localStorage.getItem(`alphamate_liked_reels_${uidKey}`);
-        const parsed = raw ? JSON.parse(raw) : [];
-        return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : []);
-      } catch {
-        return new Set();
-      }
-    };
+  // Helper to convert Firestore/R2 Reel documents into UI VideoPost objects (supporting Video, Photo & Text posts)
+  const mapReelToVideoPost = useCallback(
+    (reel: Reel, likedSet: Set<string>, prevLikedById: Map<string, boolean>): VideoPost => ({
+      id: reel.id,
+      user: {
+        id: reel.creator?.id || reel.uid,
+        uniqueId: reel.creator?.uniqueId || (reel.uid || '').slice(0, 8),
+        username: reel.creator?.username || 'creator',
+        displayName: reel.creator?.displayName || 'Alpha Creator',
+        avatar: reel.creator?.avatar || DEFAULT_AVATAR_URL,
+        bio: '',
+        followersCount: 0,
+        followingCount: 0,
+        likesCount: reel.likesCount || 0,
+        level: Number(reel.creator?.level ?? 0),
+        xp: 0,
+        nextLevelXp: 50000,
+        vipTier: Number(reel.creator?.vipTier ?? 0),
+        coins: 0,
+        diamonds: 0,
+        isVerified: !!reel.creator?.isVerified,
+        isAccountVerified: !!reel.creator?.isAccountVerified,
+        greenTick: !!reel.creator?.isAccountVerified,
+      },
+      videoUrl: reel.videoUrl || '',
+      videoKey: reel.videoKey || '',
+      thumbnail:
+        reel.thumbnailUrl ||
+        reel.attachedPhotoUrl ||
+        (Array.isArray(reel.photoUrls) ? reel.photoUrls[0] : '') ||
+        reel.creator?.avatar ||
+        DEFAULT_AVATAR_URL,
+      title: reel.title || reel.caption || 'Alpha Moment',
+      description: reel.caption || '',
+      tags: reel.tags || ['#AlphaMoments'],
+      likes: Math.max(0, reel.likesCount || 0),
+      commentsCount: Math.max(0, reel.commentsCount || 0),
+      sharesCount: Math.max(0, reel.sharesCount || 0),
+      viewsCount: Math.max(0, reel.viewsCount || 0),
+      musicTitle: reel.musicTitle,
+      musicArtist: reel.musicArtist,
+      isLiked: likedSet.has(reel.id) || prevLikedById.get(reel.id) === true,
+      feedCategory: 'For You',
+      timestamp: reel.createdAt ? new Date(reel.createdAt).toLocaleDateString() : 'Just now',
+      postType: reel.postType || (reel.videoUrl ? 'video' : 'text'),
+      photoUrls: reel.photoUrls,
+      attachedPhotoUrl: reel.attachedPhotoUrl,
+      textContent: reel.textContent,
+      isTextOnPhoto: reel.isTextOnPhoto,
+      backgroundColor: reel.backgroundColor,
+      fontStyle: reel.fontStyle,
+      visibility: reel.visibility || 'public',
+    }),
+    []
+  );
 
-    const unsubscribeReels = subscribeToActiveReels((remoteReels: Reel[]) => {
-      if (remoteReels && remoteReels.length > 0) {
-        const likedSet = readLikedSet();
-        setVideos((prevLocal) => {
-          const prevLikedById = new Map<string, boolean>();
-          prevLocal.forEach((p) => {
-            if (p.isLiked) prevLikedById.set(p.id, true);
-          });
+  // Merge recovered/live remote reels cleanly without duplicates and dropping mock placeholders once real data loads
+  const mergeRemoteReelsIntoState = useCallback(
+    (remoteReels: Reel[], uidKey: string) => {
+      if (!remoteReels || remoteReels.length === 0) return;
+      const readLikedSet = (): Set<string> => {
+        try {
+          const raw = window.localStorage.getItem(`alphamate_liked_reels_${uidKey}`);
+          const parsed = raw ? JSON.parse(raw) : [];
+          return new Set(Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : []);
+        } catch {
+          return new Set();
+        }
+      };
 
-          const remotePosts: VideoPost[] = remoteReels.map((reel) => ({
-            id: reel.id,
-            user: {
-              id: reel.creator?.id || reel.uid,
-              uniqueId: reel.creator?.uniqueId || reel.uid.slice(0, 8),
-              username: reel.creator?.username || 'creator',
-              displayName: reel.creator?.displayName || 'Alpha Creator',
-              avatar: reel.creator?.avatar || DEFAULT_AVATAR_URL,
-              bio: '',
-              followersCount: 0,
-              followingCount: 0,
-              likesCount: reel.likesCount || 0,
-              level: Number(reel.creator?.level ?? 0),
-              xp: 0,
-              nextLevelXp: 50000,
-              vipTier: Number(reel.creator?.vipTier ?? 0),
-              coins: 0,
-              diamonds: 0,
-              isVerified: !!reel.creator?.isVerified,
-              isAccountVerified: !!reel.creator?.isAccountVerified,
-              greenTick: !!reel.creator?.isAccountVerified,
-            },
-            videoUrl: reel.videoUrl,
-            videoKey: reel.videoKey,
-            thumbnail: reel.thumbnailUrl || reel.creator?.avatar || DEFAULT_AVATAR_URL,
-            title: reel.title || reel.caption || 'Alpha Moment',
-            description: reel.caption || '',
-            tags: reel.tags || ['#AlphaMoments'],
-            likes: Math.max(0, reel.likesCount || 0),
-            commentsCount: Math.max(0, reel.commentsCount || 0),
-            sharesCount: Math.max(0, reel.sharesCount || 0),
-            viewsCount: Math.max(0, reel.viewsCount || 0),
-            musicTitle: reel.musicTitle,
-            musicArtist: reel.musicArtist,
-            isLiked: likedSet.has(reel.id) || prevLikedById.get(reel.id) === true,
-            feedCategory: 'For You',
-            timestamp: reel.createdAt ? new Date(reel.createdAt).toLocaleDateString() : 'Just now',
-            postType: 'video',
-          }));
+      const likedSet = readLikedSet();
+      const mockIds = new Set(MOCK_VIDEOS.map((m) => m.id));
 
-          const remoteIds = new Set(remotePosts.map((r) => r.id));
-          const remoteUrls = new Set(remotePosts.map((r) => r.videoUrl).filter(Boolean));
-          const localOnly = prevLocal.filter(
-            (p) => !remoteIds.has(p.id) && !p.videoKey && (!p.videoUrl || !remoteUrls.has(p.videoUrl))
-          );
-          return [...remotePosts, ...localOnly];
+      setVideos((prevLocal) => {
+        const prevLikedById = new Map<string, boolean>();
+        prevLocal.forEach((p) => {
+          if (p.isLiked) prevLikedById.set(p.id, true);
         });
+
+        const remotePosts: VideoPost[] = remoteReels.map((reel) =>
+          mapReelToVideoPost(reel, likedSet, prevLikedById)
+        );
+
+        const remoteIds = new Set(remotePosts.map((r) => r.id));
+        const remoteKeys = new Set(remotePosts.map((r) => r.videoKey).filter(Boolean));
+        const remoteUrls = new Set(remotePosts.map((r) => r.videoUrl).filter(Boolean));
+
+        // Preserve any real previously recovered posts or freshly created local posts, while dropping static MOCK_VIDEOS
+        const retained = prevLocal.filter((p) => {
+          if (mockIds.has(p.id)) return false;
+          if (remoteIds.has(p.id)) return false;
+          if (p.videoKey && remoteKeys.has(p.videoKey)) return false;
+          if (p.videoUrl && remoteUrls.has(p.videoUrl)) return false;
+          return true;
+        });
+
+        return [...remotePosts, ...retained];
+      });
+    },
+    [mapReelToVideoPost]
+  );
+
+  // One-time non-destructive Moments recovery loader (ensures all existing Moments appear immediately on Profile & Moments)
+  useEffect(() => {
+    if (firebaseAuthLoading) return;
+    let cancelled = false;
+    const uidKey = firebaseUser?.uid || 'guest';
+
+    recoverAllMomentsForUser(firebaseUser?.uid).then((recoveredReels) => {
+      if (!cancelled && recoveredReels.length > 0) {
+        mergeRemoteReelsIntoState(recoveredReels, uidKey);
       }
     });
 
     return () => {
+      cancelled = true;
+    };
+  }, [firebaseAuthLoading, firebaseUser?.uid, reelsRefreshEpoch, mergeRemoteReelsIntoState]);
+
+  // Real-time Firestore Reels & Cloudflare R2 Feed Subscription (active on Moments/Upload/Profile/Admin, disposed on exit)
+  const shouldSubscribeReels =
+    deviceMode === 'admin' ||
+    currentScreen === 'moments' ||
+    currentScreen === 'upload' ||
+    currentScreen === 'profile' ||
+    currentScreen === 'admin_dashboard';
+  useEffect(() => {
+    if (firebaseAuthLoading || !shouldSubscribeReels) return;
+    const uidKey = firebaseUser?.uid || 'guest';
+
+    const unsubscribeReels = subscribeToActiveReels((remoteReels: Reel[]) => {
+      if (remoteReels && remoteReels.length > 0) {
+        mergeRemoteReelsIntoState(remoteReels, uidKey);
+      }
+    }, 150);
+
+    return () => {
       unsubscribeReels();
     };
-  }, [firebaseAuthLoading, firebaseUser?.uid, reelsRefreshEpoch, shouldSubscribeReels]);
+  }, [firebaseAuthLoading, firebaseUser?.uid, reelsRefreshEpoch, shouldSubscribeReels, mergeRemoteReelsIntoState]);
 
   // =========================================================================
   // GLOBAL & WEEKLY LEADERBOARD (MONTHLY REFRESH + 1-MONTH RETENTION)
@@ -2034,13 +2112,88 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [activePartyRoom, setActivePartyRoom] = useState<PartyRoom | null>(null);
   const [userSeatIndex, setUserSeatIndex] = useState<number | null>(null);
   const [isMicMuted, setIsMicMuted] = useState<boolean>(false);
+  const [isPartyMinimized, setIsPartyMinimized] = useState<boolean>(false);
+  const [broadAdminConfig, setBroadAdminConfig] = useState<BroadAdminConfig>({
+    enabled: true,
+    allowPrivateRooms: true,
+    allowSeatEmojis: true,
+    allowGalleryBackgrounds: true,
+    allowMusicPlayer: true,
+    announcementBanner: '',
+  });
+
+  useEffect(() => {
+    if (firebaseAuthLoading || !firebaseUser?.uid) return;
+    const unsub = subscribeToBroadAdminConfig((cfg) => {
+      setBroadAdminConfig(cfg);
+    });
+    return () => {
+      unsub?.();
+    };
+  }, [firebaseAuthLoading, firebaseUser?.uid]);
 
   // Chat
   const [conversations, setConversations] = useState<Conversation[]>(MOCK_CONVERSATIONS);
   const [activeConversation, setActiveConversation] = useState<Conversation | null>(null);
 
-  // Videos
-  const [videos, setVideos] = useState<VideoPost[]>(MOCK_VIDEOS);
+  // Videos — hydrate immediately from locally cached real Moments to avoid flashing mock videos on startup
+  const [videos, setVideos] = useState<VideoPost[]>(() => {
+    const cached = loadCachedReels();
+    if (cached.length > 0) {
+      return cached.map((reel) => ({
+        id: reel.id,
+        user: {
+          id: reel.creator?.id || reel.uid,
+          uniqueId: reel.creator?.uniqueId || (reel.uid || '').slice(0, 8),
+          username: reel.creator?.username || 'creator',
+          displayName: reel.creator?.displayName || 'Alpha Creator',
+          avatar: reel.creator?.avatar || DEFAULT_AVATAR_URL,
+          bio: '',
+          followersCount: 0,
+          followingCount: 0,
+          likesCount: reel.likesCount || 0,
+          level: Number(reel.creator?.level ?? 0),
+          xp: 0,
+          nextLevelXp: 50000,
+          vipTier: Number(reel.creator?.vipTier ?? 0),
+          coins: 0,
+          diamonds: 0,
+          isVerified: !!reel.creator?.isVerified,
+          isAccountVerified: !!reel.creator?.isAccountVerified,
+          greenTick: !!reel.creator?.isAccountVerified,
+        },
+        videoUrl: reel.videoUrl || '',
+        videoKey: reel.videoKey || '',
+        thumbnail:
+          reel.thumbnailUrl ||
+          reel.attachedPhotoUrl ||
+          (Array.isArray(reel.photoUrls) ? reel.photoUrls[0] : '') ||
+          reel.creator?.avatar ||
+          DEFAULT_AVATAR_URL,
+        title: reel.title || reel.caption || 'Alpha Moment',
+        description: reel.caption || '',
+        tags: reel.tags || ['#AlphaMoments'],
+        likes: Math.max(0, reel.likesCount || 0),
+        commentsCount: Math.max(0, reel.commentsCount || 0),
+        sharesCount: Math.max(0, reel.sharesCount || 0),
+        viewsCount: Math.max(0, reel.viewsCount || 0),
+        musicTitle: reel.musicTitle,
+        musicArtist: reel.musicArtist,
+        isLiked: false,
+        feedCategory: 'For You',
+        timestamp: reel.createdAt ? new Date(reel.createdAt).toLocaleDateString() : 'Just now',
+        postType: reel.postType || (reel.videoUrl ? 'video' : 'text'),
+        photoUrls: reel.photoUrls,
+        attachedPhotoUrl: reel.attachedPhotoUrl,
+        textContent: reel.textContent,
+        isTextOnPhoto: reel.isTextOnPhoto,
+        backgroundColor: reel.backgroundColor,
+        fontStyle: reel.fontStyle,
+        visibility: reel.visibility || 'public',
+      }));
+    }
+    return MOCK_VIDEOS;
+  });
 
   // Stories & Friends
   const [friendStories, setFriendStories] = useState<FriendStory[]>(MOCK_FRIEND_STORIES);
@@ -6598,6 +6751,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const mySeat = safeSeats.find((s: any) => s.user?.id === uid);
     setUserSeatIndex(mySeat ? Number(mySeat.seatIndex) : null);
     setIsMicMuted(mySeat ? Boolean(mySeat.isMuted || mySeat.isHostMuted) : false);
+    setIsPartyMinimized(false);
     setCurrentScreen('party_room');
   };
 
@@ -6726,6 +6880,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
     setActivePartyRoom(null);
+    setIsPartyMinimized(false);
     setUserSeatIndex(null);
     setIsMicMuted(false);
     navigateBack();
@@ -6775,6 +6930,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       receivedCoins: 0,
     }));
 
+    // Hydrate Host's persistent settings (permanent moderators + saved gallery theme)
+    // so assigned moderators & custom background survive BROAD close & reopen.
+    const hostSettings = await getHostPartySettingsFromFirestore(firebaseUid).catch(() => null);
+    const hydratedModerators = Array.from(
+      new Set([
+        ...(Array.isArray(room.moderatorIds) ? room.moderatorIds : []),
+        ...(Array.isArray(hostSettings?.permanentModeratorIds) ? hostSettings.permanentModeratorIds : []),
+      ])
+    )
+      .filter((id) => typeof id === 'string' && id.trim() && id !== firebaseUid)
+      .slice(0, 10);
+    const hydratedCustomBg =
+      room.customBackgroundUrl !== undefined
+        ? room.customBackgroundUrl
+        : hostSettings?.customBackgroundUrl || '';
+
     const normalizedRoom: PartyRoom = {
       ...room,
       id: canonicalId,
@@ -6785,9 +6956,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       autoCloseAtMs: null,
       activeViewers: 1,
       totalGiftCoins: 0,
-      moderatorIds: [],
+      moderatorIds: hydratedModerators,
       kickedUserIds: [],
       blockedUserIds: [],
+      customBackgroundUrl: hydratedCustomBg,
+      isPrivate: Boolean(room.isPrivate),
+      ...(typeof room.passwordVersion === 'number' ? { passwordVersion: room.passwordVersion } : {}),
       seats: cleanSeats,
       host: { ...room.host, id: firebaseUid },
     };
@@ -6921,7 +7095,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveConversation(conv);
     if (conv) {
       setCurrentScreen('chat_conversation');
-    } else if (activePartyRoom) {
+    } else if (activePartyRoom && !isPartyMinimized) {
       setCurrentScreen('party_room');
     } else if (activeStream) {
       setCurrentScreen('live_stream');
@@ -6968,25 +7142,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const startDirectMessage = async (targetUser: User) => {
-    if (!targetUser?.id) return;
     const myUid = auth.currentUser?.uid || currentUser.id;
-    if (targetUser.id === myUid) return;
+    let resolvedTarget: User | null = targetUser || null;
+
+    if (resolvedTarget && (!resolvedTarget.id || resolvedTarget.id === myUid)) {
+      const byUnique = resolvedTarget.uniqueId
+        ? realUsers.find((u) => u.uniqueId === resolvedTarget?.uniqueId)
+        : undefined;
+      if (byUnique) resolvedTarget = byUnique;
+    }
+
+    if (!resolvedTarget?.id || resolvedTarget.id === myUid) return;
+
+    // Enrich with latest directory profile so offline recipients still display accurate name/avatar/ID
+    const dirMatch = realUsers.find((u) => u.id === resolvedTarget!.id);
+    if (dirMatch) {
+      resolvedTarget = {
+        ...dirMatch,
+        ...resolvedTarget,
+        displayName: resolvedTarget.displayName || dirMatch.displayName || 'Alpha Mate User',
+        username: resolvedTarget.username || dirMatch.username || '',
+        uniqueId: resolvedTarget.uniqueId || dirMatch.uniqueId || '',
+        avatar: resolvedTarget.avatar || dirMatch.avatar || DEFAULT_AVATAR_URL,
+      };
+    }
 
     const chatId = auth.currentUser?.uid
-      ? buildDirectChatId(auth.currentUser.uid, targetUser.id)
-      : `conv_${targetUser.id}`;
+      ? buildDirectChatId(auth.currentUser.uid, resolvedTarget.id)
+      : `conv_${resolvedTarget.id}`;
 
     const existingConv = conversations.find(
-      (c) => c.id === chatId || (!c.isGroup && c.user?.id === targetUser.id)
+      (c) => c.id === chatId || (!c.isGroup && c.user?.id === resolvedTarget!.id)
     );
     const convToOpen: Conversation = existingConv || {
       id: chatId,
       user: {
-        ...targetUser,
-        displayName: targetUser.displayName || 'Alpha Mate User',
-        username: targetUser.username || '',
-        uniqueId: targetUser.uniqueId || '',
-        avatar: targetUser.avatar || DEFAULT_AVATAR_URL,
+        ...resolvedTarget,
+        displayName: resolvedTarget.displayName || 'Alpha Mate User',
+        username: resolvedTarget.username || '',
+        uniqueId: resolvedTarget.uniqueId || '',
+        avatar: resolvedTarget.avatar || DEFAULT_AVATAR_URL,
       },
       lastMessage: 'Selected for chat',
       lastTimestamp: 'Just now',
@@ -7119,11 +7314,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
-  const addVideoPost = (videoData: Omit<VideoPost, 'id' | 'likes' | 'commentsCount' | 'sharesCount' | 'timestamp'>) => {
+  const addVideoPost = (
+    videoData: Omit<VideoPost, 'id' | 'likes' | 'commentsCount' | 'sharesCount' | 'timestamp'> & { id?: string }
+  ) => {
     const newPost: VideoPost = {
-      id: `vid_${Date.now()}`,
       ...videoData,
-      likes: 1,
+      id: videoData.id || `vid_${Date.now()}`,
+      likes: 0,
       commentsCount: 0,
       sharesCount: 0,
       viewsCount: 1,
@@ -7131,7 +7328,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       isLiked: false,
       timestamp: 'Just now',
     };
-    setVideos((prev) => [newPost, ...prev]);
+    setVideos((prev) => {
+      if (prev.some((p) => p.id === newPost.id)) return prev;
+      return [newPost, ...prev];
+    });
   };
 
   const toggleLikeVideo = (videoId: string) => {
@@ -7820,6 +8020,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         setUserSeatIndex,
         isMicMuted,
         setIsMicMuted,
+        isPartyMinimized,
+        setIsPartyMinimized,
+        broadAdminConfig,
         conversations,
         activeConversation,
         openConversation,

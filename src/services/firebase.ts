@@ -102,16 +102,12 @@ function isEmbeddedIframeContext(): boolean {
 }
 
 function createFirestoreInstance() {
-  // Always use XHR long-polling (experimentalForceLongPolling + useFetchStreams: false)
-  // so mobile carriers, VPNs, proxies, Capacitor WebViews, and preview iframes never
-  // stall for 10+ seconds waiting for HTTP/2 streaming auto-detection to fall back.
+  // Use experimentalAutoDetectLongPolling (modern HTTP/2 WebChannel by default with automatic
+  // long-polling fallback only when a buffering proxy is detected) instead of forcing slow 30s
+  // legacy XHR long-polling on every client, which can exceed Firestore's 10s online-state timer.
   const isIframe = isEmbeddedIframeContext();
   const baseSettings = {
-    experimentalForceLongPolling: true,
-    experimentalLongPollingOptions: {
-      timeoutSeconds: 30,
-    },
-    useFetchStreams: false,
+    experimentalAutoDetectLongPolling: true,
     ignoreUndefinedProperties: true,
   };
 
@@ -470,15 +466,20 @@ export async function testConnection(): Promise<boolean> {
 // race an unauthenticated WatchStream/getDocFromServer against an incoming ID token.
 if (typeof window !== 'undefined') {
   let bootConnectionVerified = false;
+  let bootConnectionInFlight = false;
   const runBootConnectionTest = () => {
-    if (bootConnectionVerified) return;
+    if (bootConnectionVerified || bootConnectionInFlight) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+    bootConnectionInFlight = true;
     testConnection()
       .then((ok) => {
         if (ok) bootConnectionVerified = true;
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        bootConnectionInFlight = false;
+      });
   };
 
   const waitForAuthReady =
@@ -1461,7 +1462,12 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
       roomStatus: room.isActive !== false ? 'ready' : 'ended',
       coverImageUrl: typeof room.coverImageUrl === 'string' && room.coverImageUrl.startsWith('https://') ? room.coverImageUrl : '',
       backgroundTheme: room.backgroundTheme || 'moon_express',
-      customBackgroundUrl: typeof room.customBackgroundUrl === 'string' && room.customBackgroundUrl.startsWith('https://') ? room.customBackgroundUrl.slice(0, 2048) : '',
+      customBackgroundUrl:
+        typeof room.customBackgroundUrl === 'string' &&
+        (room.customBackgroundUrl.startsWith('https://') ||
+          room.customBackgroundUrl.startsWith('/uploads/party-backgrounds/'))
+          ? room.customBackgroundUrl.slice(0, 2048)
+          : '',
       seatTheme: room.seatTheme || 'royal_gold_diya',
       nowPlaying: room.nowPlaying || '',
       isMusicPlaying: typeof room.isMusicPlaying === 'boolean' ? room.isMusicPlaying : false,
@@ -1472,6 +1478,11 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
       ...(Array.isArray(room.musicQueue) ? { musicQueue: room.musicQueue.slice(0, 15) } : {}),
       ...(typeof room.musicLoop === 'boolean' ? { musicLoop: room.musicLoop } : {}),
       ...(typeof room.musicUpdatedBy === 'string' ? { musicUpdatedBy: room.musicUpdatedBy.slice(0, 64) } : {}),
+      isPrivate: Boolean(room.isPrivate),
+      ...(typeof room.passwordVersion === 'number' && Number.isFinite(room.passwordVersion)
+        ? { passwordVersion: Math.max(0, Math.floor(room.passwordVersion)) }
+        : {}),
+      ...(typeof room.allSeatsLocked === 'boolean' ? { allSeatsLocked: room.allSeatsLocked } : {}),
       moderatorIds: (room.moderatorIds || []).slice(0, 10),
       kickedUserIds: (room.kickedUserIds || []).slice(0, 100),
       blockedUserIds: (room.blockedUserIds || []).slice(0, 100),
@@ -1575,10 +1586,24 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
 export async function updatePartyRoomFields(roomId: string, fields: Record<string, any>) {
   if (!roomId || isFirestoreQuotaExceeded() || !auth.currentUser?.uid) return;
   const path = `partyRooms/${roomId}`;
+  const safeFields: Record<string, any> = { ...fields };
+  delete safeFields.password;
+  delete safeFields.roomPassword;
+  delete safeFields.passwordHash;
+  delete safeFields.passwordSalt;
+  if (typeof safeFields.customBackgroundUrl === 'string') {
+    const trimmedBg = safeFields.customBackgroundUrl.trim();
+    safeFields.customBackgroundUrl =
+      trimmedBg === '' ||
+      trimmedBg.startsWith('https://') ||
+      trimmedBg.startsWith('/uploads/party-backgrounds/')
+        ? trimmedBg.slice(0, 2048)
+        : '';
+  }
   try {
     await updateDoc(doc(db, 'partyRooms', roomId), stripUndefinedFields({
-      ...fields,
-      ...(Object.prototype.hasOwnProperty.call(fields, 'seats') ? { lastSeenAtMs: Date.now() } : {}),
+      ...safeFields,
+      ...(Object.prototype.hasOwnProperty.call(safeFields, 'seats') ? { lastSeenAtMs: Date.now() } : {}),
       updatedAt: new Date().toISOString(),
     }));
   } catch (error: any) {
@@ -1984,6 +2009,240 @@ export async function togglePartySeatLockInFirestore(
   } catch (error) {
     console.warn('Failed to toggle seat lock:', error);
     return { success: false };
+  }
+}
+
+/**
+ * Atomically lock or unlock ALL guest seats in a Party Room (Host-only action).
+ * Preserves seat indices, VIP seat metadata, and prevents race conflicts with concurrent joins.
+ */
+export async function setAllPartySeatsLockInFirestore(
+  roomId: string,
+  shouldLock: boolean
+): Promise<{ success: boolean; seats?: any[]; reason?: string }> {
+  const uid = auth.currentUser?.uid;
+  if (!roomId || !uid) return { success: false, reason: 'AUTH_REQUIRED' };
+  const roomRef = doc(db, 'partyRooms', roomId);
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(roomRef);
+      if (!snapshot.exists()) return { success: false, reason: 'ROOM_NOT_FOUND' };
+      const room = snapshot.data() as any;
+      if (room.host?.id && room.host.id !== uid) {
+        return { success: false, reason: 'HOST_ONLY' };
+      }
+
+      const totalCapacity =
+        room.level === 4 ? 16 : room.level === 3 ? 12 : room.level === 1 ? 4 : 8;
+      const existingSeats = Array.isArray(room.seats) ? room.seats.map((s: any) => ({ ...s })) : [];
+      const seatByIndex = new Map<number, any>();
+      existingSeats.forEach((s: any) => {
+        const idx = Number(s?.seatIndex);
+        if (Number.isFinite(idx)) seatByIndex.set(idx, s);
+      });
+
+      const nextSeats: any[] = [];
+      for (let idx = 0; idx < totalCapacity; idx++) {
+        const prev = seatByIndex.get(idx);
+        nextSeats.push({
+          seatIndex: idx,
+          user: shouldLock ? null : (prev?.user ?? null),
+          isMuted: shouldLock ? false : Boolean(prev?.isMuted),
+          isHostMuted: shouldLock ? false : Boolean(prev?.isHostMuted),
+          isLocked: shouldLock,
+          isSpeaking: shouldLock ? false : Boolean(prev?.isSpeaking),
+          receivedCoins: Number(prev?.receivedCoins) || 0,
+        });
+      }
+
+      // Preserve VIP seat (index 100) and apply lock state consistently
+      const prevVip = seatByIndex.get(100);
+      if (prevVip) {
+        nextSeats.push({
+          ...prevVip,
+          seatIndex: 100,
+          isVipGuest: true,
+          isLocked: shouldLock,
+          ...(shouldLock ? { user: null, isSpeaking: false, isMuted: false, isHostMuted: false } : {}),
+        });
+      }
+
+      transaction.update(roomRef, {
+        seats: nextSeats,
+        allSeatsLocked: shouldLock,
+        lastSeenAtMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+      });
+      return { success: true, seats: nextSeats };
+    });
+  } catch (error) {
+    console.warn('Failed to update bulk seat lock:', error);
+    return { success: false, reason: 'FIRESTORE_ERROR' };
+  }
+}
+
+export interface HostPartySettings {
+  hostId: string;
+  permanentModeratorIds: string[];
+  customBackgroundUrl?: string;
+  backgroundTheme?: string;
+  updatedAt?: string;
+}
+
+/**
+ * Fetch Host's permanent Party Room settings (permanent moderators, saved gallery background theme).
+ * Persists across BROAD close & reopen cycles.
+ */
+export async function getHostPartySettingsFromFirestore(hostUid: string): Promise<HostPartySettings | null> {
+  if (!hostUid || !FIRESTORE_VALID_ID_RE.test(hostUid) || isFirestoreQuotaExceeded()) return null;
+  try {
+    const snap = await getDoc(doc(db, 'partyHostSettings', hostUid));
+    if (!snap.exists()) return null;
+    const data = snap.data() as any;
+    const mods: string[] = Array.isArray(data.permanentModeratorIds)
+      ? Array.from(
+          new Set<string>(
+            data.permanentModeratorIds
+              .filter((id: unknown): id is string => typeof id === 'string' && id.trim().length > 0 && id !== hostUid)
+              .map((id: string) => id.trim())
+          )
+        ).slice(0, 10)
+      : [];
+    return {
+      hostId: hostUid,
+      permanentModeratorIds: mods,
+      customBackgroundUrl: typeof data.customBackgroundUrl === 'string' ? data.customBackgroundUrl : '',
+      backgroundTheme: typeof data.backgroundTheme === 'string' ? data.backgroundTheme : '',
+      updatedAt: typeof data.updatedAt === 'string' ? data.updatedAt : undefined,
+    };
+  } catch (error) {
+    console.warn('Could not read host party settings:', error);
+    return null;
+  }
+}
+
+/**
+ * Persist Host's permanent moderators and/or theme settings in `partyHostSettings/{hostUid}`.
+ */
+export async function saveHostPartySettingsToFirestore(
+  hostUid: string,
+  patch: Partial<Omit<HostPartySettings, 'hostId'>>
+): Promise<boolean> {
+  if (!hostUid || !FIRESTORE_VALID_ID_RE.test(hostUid) || isFirestoreQuotaExceeded() || !auth.currentUser?.uid) {
+    return false;
+  }
+  const path = `partyHostSettings/${hostUid}`;
+  try {
+    const payload: Record<string, any> = {
+      hostId: hostUid,
+      updatedAt: new Date().toISOString(),
+    };
+    if (Array.isArray(patch.permanentModeratorIds)) {
+      payload.permanentModeratorIds = Array.from(
+        new Set(
+          patch.permanentModeratorIds
+            .filter((id) => typeof id === 'string' && id.trim() && id !== hostUid)
+            .map((id) => id.trim())
+        )
+      ).slice(0, 10);
+    }
+    if (typeof patch.customBackgroundUrl === 'string') {
+      const bg = patch.customBackgroundUrl.trim();
+      payload.customBackgroundUrl =
+        bg === '' || bg.startsWith('https://') || bg.startsWith('/uploads/party-backgrounds/')
+          ? bg.slice(0, 2048)
+          : '';
+    }
+    if (typeof patch.backgroundTheme === 'string') {
+      payload.backgroundTheme = patch.backgroundTheme.slice(0, 64);
+    }
+    await setDoc(doc(db, 'partyHostSettings', hostUid), stripUndefinedFields(payload), { merge: true });
+    return true;
+  } catch (error) {
+    handleBackgroundWriteError(error, OperationType.WRITE, path);
+    return false;
+  }
+}
+
+/**
+ * Subscribe to Admin Panel BROAD settings (`appSettings/broadConfig`).
+ */
+export function subscribeToBroadAdminConfig(
+  callback: (config: {
+    enabled: boolean;
+    allowPrivateRooms: boolean;
+    allowSeatEmojis: boolean;
+    allowGalleryBackgrounds: boolean;
+    allowMusicPlayer: boolean;
+    announcementBanner: string;
+    updatedAt?: string;
+  }) => void
+) {
+  const defaultConfig = {
+    enabled: true,
+    allowPrivateRooms: true,
+    allowSeatEmojis: true,
+    allowGalleryBackgrounds: true,
+    allowMusicPlayer: true,
+    announcementBanner: '',
+  };
+  if (isFirestoreQuotaExceeded() || !auth.currentUser) {
+    callback(defaultConfig);
+    return () => {};
+  }
+  const ref = doc(db, 'appSettings', 'broadConfig');
+  return onSnapshot(
+    ref,
+    (snap) => {
+      if (!snap.exists()) {
+        callback(defaultConfig);
+        return;
+      }
+      const d = snap.data() as any;
+      callback({
+        enabled: d.enabled !== false,
+        allowPrivateRooms: d.allowPrivateRooms !== false,
+        allowSeatEmojis: d.allowSeatEmojis !== false,
+        allowGalleryBackgrounds: d.allowGalleryBackgrounds !== false,
+        allowMusicPlayer: d.allowMusicPlayer !== false,
+        announcementBanner: typeof d.announcementBanner === 'string' ? d.announcementBanner.slice(0, 240) : '',
+        updatedAt: typeof d.updatedAt === 'string' ? d.updatedAt : undefined,
+      });
+    },
+    () => {
+      callback(defaultConfig);
+    }
+  );
+}
+
+export async function saveBroadAdminConfigToFirestore(config: {
+  enabled?: boolean;
+  allowPrivateRooms?: boolean;
+  allowSeatEmojis?: boolean;
+  allowGalleryBackgrounds?: boolean;
+  allowMusicPlayer?: boolean;
+  announcementBanner?: string;
+}): Promise<boolean> {
+  if (!auth.currentUser?.uid || isFirestoreQuotaExceeded()) return false;
+  try {
+    await setDoc(
+      doc(db, 'appSettings', 'broadConfig'),
+      stripUndefinedFields({
+        enabled: config.enabled !== false,
+        allowPrivateRooms: config.allowPrivateRooms !== false,
+        allowSeatEmojis: config.allowSeatEmojis !== false,
+        allowGalleryBackgrounds: config.allowGalleryBackgrounds !== false,
+        allowMusicPlayer: config.allowMusicPlayer !== false,
+        announcementBanner: String(config.announcementBanner || '').trim().slice(0, 240),
+        updatedBy: auth.currentUser.email || auth.currentUser.uid,
+        updatedAt: new Date().toISOString(),
+      }),
+      { merge: true }
+    );
+    return true;
+  } catch (error) {
+    handleBackgroundWriteError(error, OperationType.WRITE, 'appSettings/broadConfig');
+    return false;
   }
 }
 

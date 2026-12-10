@@ -1,5 +1,6 @@
 import type { PartyMusicTrack } from '../types';
 import { resolvePlayableStreamUrls } from './partyMusicService';
+import { getLocalMusicBlobUrl } from './localMusicStore';
 
 export interface PartyMusicSyncInput {
   roomId: string;
@@ -474,12 +475,28 @@ class PartyMusicPlayer {
       this.activeTrack = incomingTrack;
       this.activeTrackId = incomingTrack.id;
       const { primaryUrl, fallbackUrl } = resolvePlayableStreamUrls(incomingTrack);
+      const isBlobUrl = primaryUrl.startsWith('blob:');
       const isSameOriginOrProxy =
-        primaryUrl.startsWith('/api/') ||
-        (typeof window !== 'undefined' && primaryUrl.startsWith(window.location.origin));
+        !isBlobUrl &&
+        (primaryUrl.startsWith('/api/') ||
+          (typeof window !== 'undefined' && primaryUrl.startsWith(window.location.origin)));
       this.activeUrlCandidate = 'primary';
       const chosenUrl = primaryUrl || fallbackUrl || '';
       if (!chosenUrl) {
+        if (incomingTrack.source === 'local') {
+          void getLocalMusicBlobUrl(incomingTrack.id).then((blobUrl) => {
+            if (this.activeTrackId !== incomingTrack.id) return;
+            if (blobUrl) {
+              this.loadAndPlayUrl({ ...incomingTrack, streamUrl: blobUrl }, blobUrl, false, expectedSec);
+            } else {
+              // Remote listener viewing a DJ's local gallery track metadata
+              this.isLoading = false;
+              this.errorMessage = null;
+              this.emit(true);
+            }
+          });
+          return;
+        }
         this.errorMessage = 'No playable audio stream for this track.';
         this.emit(true);
         return;
@@ -528,11 +545,21 @@ class PartyMusicPlayer {
     this.previewTrack = track;
     this.activeUrlCandidate = 'primary';
     const { primaryUrl, fallbackUrl } = resolvePlayableStreamUrls(track);
+    const isBlobUrl = primaryUrl.startsWith('blob:');
     const isSameOriginOrProxy =
-      primaryUrl.startsWith('/api/') ||
-      (typeof window !== 'undefined' && primaryUrl.startsWith(window.location.origin));
+      !isBlobUrl &&
+      (primaryUrl.startsWith('/api/') ||
+        (typeof window !== 'undefined' && primaryUrl.startsWith(window.location.origin)));
     const chosenUrl = primaryUrl || fallbackUrl || '';
-    if (!chosenUrl) return;
+    if (!chosenUrl) {
+      if (track.source === 'local') {
+        void getLocalMusicBlobUrl(track.id).then((blobUrl) => {
+          if (this.previewTrack?.id !== track.id || !blobUrl) return;
+          this.loadAndPlayUrl({ ...track, streamUrl: blobUrl }, blobUrl, false, 0);
+        });
+      }
+      return;
+    }
     this.loadAndPlayUrl(track, chosenUrl, isSameOriginOrProxy, 0);
   }
 

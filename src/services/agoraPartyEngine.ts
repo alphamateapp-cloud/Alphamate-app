@@ -4,6 +4,7 @@ import { agoraPartyNative } from './agoraPartyNative';
 import { audioFilter, VoiceFilterPresetId } from './audioFilter';
 import type { PartyParticipantPresence } from './webrtcService';
 import { smartNetworkService } from './smartNetworkService';
+import { getPartyRoomAccessToken } from './partyPrivacyService';
 
 export type PartyProfile = {
   userId: string;
@@ -200,6 +201,7 @@ class AgoraPartyEngine {
         ? setTimeout(() => abortController.abort(), TOKEN_FETCH_TIMEOUT_MS)
         : null;
       try {
+        const accessToken = getPartyRoomAccessToken(roomId);
         const response = await fetch(
           `${baseUrl}/api/agora/party/rooms/${encodeURIComponent(roomId)}/token`,
           {
@@ -207,10 +209,12 @@ class AgoraPartyEngine {
             headers: {
               'Content-Type': 'application/json',
               Authorization: `Bearer ${idToken}`,
+              ...(accessToken ? { 'x-party-access-token': accessToken } : {}),
             },
             body: JSON.stringify({
               wantPublish,
               mode: !wantPublish ? 'pk_listen' : 'party',
+              ...(accessToken ? { accessToken } : {}),
             }),
             signal: abortController?.signal,
           }

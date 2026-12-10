@@ -23,7 +23,7 @@ export const BottomNavigation: React.FC = () => {
     <nav
       role="navigation"
       aria-label={t('nav.mainNavigation')}
-      className="relative shrink-0 w-full z-40 pointer-events-auto bg-white/95 dark:bg-[#0B0617]/95 backdrop-blur-xl border-t border-[#7928CA]/15 dark:border-[#A855F7]/20 shadow-[0_-8px_24px_rgba(88,28,135,0.08)] dark:shadow-[0_-8px_30px_rgba(0,0,0,0.7)] transition-colors duration-200"
+      className="am-bottom-nav relative shrink-0 w-full z-40 pointer-events-auto bg-white/95 dark:bg-[#0B0617]/95 backdrop-blur-xl border-t border-[#7928CA]/15 dark:border-[#A855F7]/20 shadow-[0_-8px_24px_rgba(88,28,135,0.08)] dark:shadow-[0_-8px_30px_rgba(0,0,0,0.7)] transition-colors duration-200"
     >
       {/* 6-item Equal Width Bottom Bar with Non-Overlapping Touch Targets */}
       <div className="relative h-15 sm:h-16 px-0.5 sm:px-1 grid grid-cols-6 items-center">

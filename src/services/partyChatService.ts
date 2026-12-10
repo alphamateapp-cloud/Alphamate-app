@@ -11,6 +11,8 @@ import {
 import { sanitizeAvatarString } from '../utils/imageCompressor';
 import { addDoc, collection, deleteDoc, doc, getDocs, limit, onSnapshot, orderBy, query, serverTimestamp, setDoc, where, writeBatch } from 'firebase/firestore';
 
+import type { PartyChatReplyTo } from '../types';
+
 export type PartyRoomMessage = {
   id: string;
   sender: { id: string; displayName: string; avatar: string; vipTier?: number; level?: number; isHost?: boolean };
@@ -23,6 +25,7 @@ export type PartyRoomMessage = {
   quantity?: number;
   recipientId?: string;
   recipientName?: string;
+  replyTo?: PartyChatReplyTo;
   createdAt?: any;
 };
 
@@ -179,6 +182,28 @@ export async function sendPartyRoomMessage(
     recipientName:
       typeof message.recipientName === 'string' && message.recipientName.trim()
         ? message.recipientName.trim().slice(0, 128)
+        : undefined,
+    replyTo:
+      message.replyTo &&
+      typeof message.replyTo === 'object' &&
+      typeof message.replyTo.messageId === 'string' &&
+      message.replyTo.messageId.trim()
+        ? sanitizeObject({
+            messageId: message.replyTo.messageId.trim().slice(0, 128),
+            senderId:
+              typeof message.replyTo.senderId === 'string' && message.replyTo.senderId.trim()
+                ? message.replyTo.senderId.trim().slice(0, 128)
+                : undefined,
+            senderName:
+              String(message.replyTo.senderName || 'User')
+                .trim()
+                .slice(0, 100) || 'User',
+            text: String(message.replyTo.text || '').slice(0, 300),
+            type:
+              message.replyTo.type && VALID_MSG_TYPES.has(message.replyTo.type)
+                ? message.replyTo.type
+                : 'room',
+          })
         : undefined,
   });
 

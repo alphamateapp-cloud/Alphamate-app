@@ -17,6 +17,7 @@
   --app-safe-right: env(safe-area-inset-right, 0px);
   --app-viewport-height: 100dvh;
   --app-viewport-width: 100vw;
+  --app-keyboard-inset: 0px;
 }
 
 /* Native Android MainActivity applies exact physical status-bar, notch, and nav-bar padding
@@ -26,6 +27,12 @@ html.am-native-insets {
   --app-safe-bottom: 0px;
   --app-safe-left: 0px;
   --app-safe-right: 0px;
+}
+
+/* Hide main bottom navigation bar cleanly while the soft keyboard is active so it never
+   floats mid-screen or consumes vertical space above the keyboard. */
+html.am-keyboard-open .am-bottom-nav {
+  display: none !important;
 }
 
 *,
@@ -1242,7 +1249,52 @@ html.light :where(
   .animate-splash-aurora-b,
   .animate-splash-halo,
   .animate-splash-wordmark,
-  .animate-splash-progress {
+  .animate-splash-progress,
+  .animate-seat-emoji-float,
+  .animate-msg-jump-highlight {
     animation: none !important;
   }
 }
+
+@keyframes seatEmojiFloat {
+  0% {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.45);
+  }
+  18% {
+    opacity: 1;
+    transform: translate3d(0, -10px, 0) scale(1.18);
+  }
+  45% {
+    opacity: 1;
+    transform: translate3d(0, -34px, 0) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translate3d(0, -78px, 0) scale(0.85);
+  }
+}
+
+.animate-seat-emoji-float {
+  animation: seatEmojiFloat 2.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+  will-change: transform, opacity;
+}
+
+@keyframes msgJumpHighlight {
+  0% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0.8);
+    background-color: rgba(251, 191, 36, 0.28);
+  }
+  65% {
+    box-shadow: 0 0 0 6px rgba(251, 191, 36, 0.15);
+    background-color: rgba(251, 191, 36, 0.16);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(251, 191, 36, 0);
+  }
+}
+
+.animate-msg-jump-highlight {
+  animation: msgJumpHighlight 1.6s ease-out forwards;
+}
+

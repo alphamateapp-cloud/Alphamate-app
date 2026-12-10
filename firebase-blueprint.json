@@ -1227,6 +1227,14 @@
     "/liveStreams/{streamId}/viewers/{viewerId}": {
       "schema": "LiveViewer",
       "description": "Active viewers inside a Solo Live stream"
+    },
+    "/partyHostSettings/{hostId}": {
+      "schema": "PartyHostSettings",
+      "description": "Persistent host-owned Party Room settings including permanent moderators and saved gallery background URL"
+    },
+    "/appSettings/{docId}": {
+      "schema": "BroadAdminConfig",
+      "description": "Admin Panel managed global application and BROAD section configuration"
     }
   }
 }

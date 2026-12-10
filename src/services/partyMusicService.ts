@@ -69,33 +69,38 @@ export function sanitizePartyMusicTrackForFirestore(
   requestedBy?: string
 ): PartyMusicTrack | null {
   if (!track || !track.id || !track.title) return null;
+  const isLocal = track.source === 'local';
+  const rawStream = String(track.streamUrl || '');
+  const cleanStreamUrl =
+    isLocal || rawStream.startsWith('blob:') ? '' : rawStream.slice(0, 1400);
   const clean: PartyMusicTrack = {
     id: String(track.id).slice(0, 96),
     sourceTrackId: track.sourceTrackId ? String(track.sourceTrackId).slice(0, 64) : undefined,
     title: String(track.title).slice(0, 110),
-    artist: String(track.artist || 'Unknown Artist').slice(0, 80),
+    artist: String(track.artist || (isLocal ? 'My Device Gallery' : 'Unknown Artist')).slice(0, 80),
     album: track.album ? String(track.album).slice(0, 80) : undefined,
     artworkUrl:
       typeof track.artworkUrl === 'string' && track.artworkUrl.startsWith('https://')
         ? track.artworkUrl.slice(0, 1024)
         : undefined,
-    durationSec: Math.max(10, Math.min(7200, Math.round(Number(track.durationSec) || 30))),
+    durationSec: Math.max(1, Math.min(7200, Math.round(Number(track.durationSec) || 30))),
     fullDurationSec: track.fullDurationSec
-      ? Math.max(10, Math.min(7200, Math.round(Number(track.fullDurationSec))))
+      ? Math.max(1, Math.min(7200, Math.round(Number(track.fullDurationSec))))
       : undefined,
-    streamUrl: String(track.streamUrl || '').slice(0, 1400),
+    streamUrl: cleanStreamUrl,
     directStreamUrl:
       typeof track.directStreamUrl === 'string' && track.directStreamUrl.startsWith('https://')
         ? track.directStreamUrl.slice(0, 1400)
         : undefined,
     source:
+      track.source === 'local' ||
       track.source === 'audius' ||
       track.source === 'deezer' ||
       track.source === 'itunes' ||
       track.source === 'jamendo'
         ? track.source
         : 'audius',
-    isFullTrack: Boolean(track.isFullTrack),
+    isFullTrack: isLocal ? true : Boolean(track.isFullTrack),
     requestedBy: (requestedBy || track.requestedBy || '').slice(0, 64) || undefined,
   };
   return clean;
