@@ -139,32 +139,19 @@ export const PartyAudioVisualizer: React.FC<PartyAudioVisualizerProps> = React.m
 
         if (document.hidden || widthCss <= 0 || heightCss <= 0) return;
         const isReducedMotion = Boolean(reducedMotionQuery?.matches);
-        if (isReducedMotion && nowMs - lastReducedDrawAt < 180) return;
+        const minInterval = isReducedMotion ? 180 : 40;
+        if (nowMs - lastReducedDrawAt < minInterval) return;
         lastReducedDrawAt = nowMs;
 
         const frame = sampleSpectrum(bandValues, nowMs, {
           isMusicPlaying: isMusicPlayingRef.current,
         });
 
-        // Smooth stage energy & publish to CSS custom properties for synchronized seat theme frames
+        // Keep smoothing purely inside Canvas (no CSS var mutations on stageContainerRef so seats stay zero-overhead & shake-free)
         const energyLerp = frame.energy > smoothedEnergy ? 0.32 : 0.14;
         smoothedEnergy += (frame.energy - smoothedEnergy) * energyLerp;
         smoothedBass += (frame.bass - smoothedBass) * 0.25;
-
-        if (stageContainerRef?.current && nowMs - lastCssUpdateAt >= 32) {
-          lastCssUpdateAt = nowMs;
-          const clampedEnergy = isReducedMotion
-            ? Math.min(0.35, smoothedEnergy * 0.5)
-            : smoothedEnergy;
-          stageContainerRef.current.style.setProperty(
-            '--party-audio-energy',
-            clampedEnergy.toFixed(3)
-          );
-          stageContainerRef.current.style.setProperty(
-            '--party-audio-bass',
-            smoothedBass.toFixed(3)
-          );
-        }
+        void lastCssUpdateAt;
 
         const palette = VISUALIZER_THEME_PALETTES[themeRef.current];
         ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);

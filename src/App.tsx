@@ -530,10 +530,22 @@ const AppContent: React.FC = () => {
     }
   };
 
+  const AUTH_OR_COMPETING_SCREENS = new Set([
+    'splash',
+    'welcome',
+    'register',
+    'signin',
+    'privacy_policy',
+    'terms_conditions',
+    'delete_account',
+    'account_recovery',
+    'live_stream',
+    'pk_battle',
+  ]);
+
   const fullScreenElement = renderFullScreenRoute();
-  if (fullScreenElement) {
-    return <Suspense fallback={<ScreenRouteFallback />}>{fullScreenElement}</Suspense>;
-  }
+  const isAuthOrCompetingScreen = AUTH_OR_COMPETING_SCREENS.has(currentScreen);
+  const keepPersistentPartyMounted = activePartyRoom !== null && !isAuthOrCompetingScreen;
 
   const isPrivateInboxActive =
     currentScreen === 'chat_conversation' ||
@@ -541,94 +553,86 @@ const AppContent: React.FC = () => {
     (activePartyRoom !== null && !isPartyMinimized && currentScreen === 'chat');
 
   const isPartyRoomOverlayFull =
-    (currentScreen === 'party_room' || activePartyRoom !== null) && !isPartyMinimized;
+    keepPersistentPartyMounted &&
+    !fullScreenElement &&
+    !isPrivateInboxActive &&
+    !isPartyMinimized;
 
-  // Inside full-screen party room OR transitioning into private Inbox while Party Room voice stays live
-  if (isPartyRoomOverlayFull) {
-    return (
-      <div className="relative w-full h-full flex flex-col overflow-hidden">
-        <div
-          className={isPrivateInboxActive ? 'hidden' : 'w-full h-full flex flex-col overflow-hidden'}
-          aria-hidden={isPrivateInboxActive}
-        >
-          <Suspense fallback={<ScreenRouteFallback />}>
-            <PartyRoomsScreen />
-          </Suspense>
-        </div>
-        {isPrivateInboxActive && (
-          <div className="w-full h-full flex flex-col overflow-hidden">
-            <Suspense fallback={<ScreenRouteFallback />}>
-              <ChatScreen />
-            </Suspense>
-          </div>
-        )}
-      </div>
-    );
-  }
+  const showFloatingPartyMiniDock =
+    keepPersistentPartyMounted &&
+    !isPartyRoomOverlayFull &&
+    !isPrivateInboxActive;
 
-  // Direct chat full-screen (keeps minimized Party Room audio alive in background if open)
-  if (currentScreen === 'chat_conversation' || activeConversation !== null) {
-    return (
-      <div className="relative w-full h-full flex flex-col overflow-hidden">
-        {activePartyRoom !== null && (
-          <div className="hidden" aria-hidden="true">
-            <Suspense fallback={null}>
-              <PartyRoomsScreen />
-            </Suspense>
-          </div>
-        )}
-        <Suspense fallback={<ScreenRouteFallback />}>
-          <ChatScreen />
-        </Suspense>
-      </div>
-    );
-  }
-
-  // Main navigation tab views with fixed bottom navigation
-  // When KEEP (isPartyMinimized) is active, PartyRoomsScreen stays mounted hidden so Agora voice continues
-  // seamlessly while the user freely accesses the BROAD section & all app tabs + floating Mini-BROAD dock.
   const usesDedicatedPullToRefresh =
     currentScreen === 'moments' || currentScreen === 'upload';
 
   return (
     <div className="relative w-full h-full bg-[#F5F3FA] dark:bg-[#09070F] flex flex-col overflow-hidden transition-colors duration-200">
-      {activePartyRoom !== null && isPartyMinimized && (
-        <div className="hidden" aria-hidden="true">
-          <Suspense fallback={null}>
+      {/* SINGLE PERSISTENT PARTY ROOM SLOT:
+          Never unmounts across Keep, Profile, Settings, Wallet/Recharge, Chat, or any other tab.
+          Keeps Agora voice audio, host broadcast heartbeat, and all guest seats 100% live without dropping. */}
+      {keepPersistentPartyMounted && (
+        <div
+          className={
+            isPartyRoomOverlayFull
+              ? 'fixed inset-0 z-30 w-full h-full flex flex-col overflow-hidden bg-[#09070F]'
+              : 'fixed left-[-200vw] top-0 w-[100vw] h-[100dvh] opacity-0 pointer-events-none overflow-hidden'
+          }
+          aria-hidden={!isPartyRoomOverlayFull}
+        >
+          <Suspense fallback={isPartyRoomOverlayFull ? <ScreenRouteFallback /> : null}>
             <PartyRoomsScreen />
           </Suspense>
         </div>
       )}
 
-      <div
-        ref={mainTabScrollRef}
-        className={`flex-1 w-full overflow-x-hidden min-h-0 overscroll-contain ${
-          currentScreen === 'moments' ? 'overflow-hidden' : 'overflow-y-auto'
-        }`}
-      >
-        {!usesDedicatedPullToRefresh && (
-          <PullToRefresh
-            scrollContainerRef={mainTabScrollRef}
-            onRefresh={() => refreshScope()}
-          />
-        )}
-        <Suspense fallback={<ScreenRouteFallback />}>
-          {currentScreen === 'home' && <HomeScreen />}
-          {currentScreen === 'party' && (
-            <ModerationGuard scope="party">
-              <PartyRoomsScreen forceDiscoveryView={Boolean(activePartyRoom && isPartyMinimized)} />
-            </ModerationGuard>
-          )}
-          {currentScreen === 'moments' && <MomentsScreen />}
-          {currentScreen === 'store' && <StoreScreen />}
-          {currentScreen === 'upload' && <VideoUploadScreen />}
-          {currentScreen === 'chat' && <ChatScreen />}
-          {currentScreen === 'profile' && <UserProfileScreen />}
-        </Suspense>
-      </div>
+      {/* Active Foremost Screen Layer (Full-screen routes, Direct Chat, or Main Tabs) */}
+      {fullScreenElement ? (
+        <div className="relative z-10 w-full h-full flex flex-col overflow-hidden">
+          <Suspense fallback={<ScreenRouteFallback />}>{fullScreenElement}</Suspense>
+        </div>
+      ) : isPrivateInboxActive ? (
+        <div className="relative z-10 w-full h-full flex flex-col overflow-hidden">
+          <Suspense fallback={<ScreenRouteFallback />}>
+            <ChatScreen />
+          </Suspense>
+        </div>
+      ) : !isPartyRoomOverlayFull ? (
+        <>
+          <div
+            ref={mainTabScrollRef}
+            className={`flex-1 w-full overflow-x-hidden min-h-0 overscroll-contain ${
+              currentScreen === 'moments' ? 'overflow-hidden' : 'overflow-y-auto'
+            }`}
+          >
+            {!usesDedicatedPullToRefresh && (
+              <PullToRefresh
+                scrollContainerRef={mainTabScrollRef}
+                onRefresh={() => refreshScope()}
+              />
+            )}
+            <Suspense fallback={<ScreenRouteFallback />}>
+              {currentScreen === 'home' && <HomeScreen />}
+              {currentScreen === 'party' && (
+                <ModerationGuard scope="party">
+                  <PartyRoomsScreen forceDiscoveryView={Boolean(activePartyRoom && isPartyMinimized)} />
+                </ModerationGuard>
+              )}
+              {currentScreen === 'moments' && <MomentsScreen />}
+              {currentScreen === 'store' && <StoreScreen />}
+              {currentScreen === 'upload' && <VideoUploadScreen />}
+              {currentScreen === 'chat' && <ChatScreen />}
+              {currentScreen === 'profile' && <UserProfileScreen />}
+            </Suspense>
+          </div>
 
-      {/* Floating Mini-BROAD dock when user pressed KEEP */}
-      {activePartyRoom !== null && isPartyMinimized && (
+          {/* Fixed Bottom Navigation (Home, Party, Upload, Chat, Me) */}
+          <BottomNavigation />
+        </>
+      ) : null}
+
+      {/* Floating Mini-BROAD dock whenever Party Room is active in background (Keep / Wallet / Settings / Profile / Tabs) */}
+      {showFloatingPartyMiniDock && activePartyRoom && (
         <PartyMiniDock
           room={activePartyRoom}
           isMuted={isMicMuted}
@@ -641,9 +645,6 @@ const AppContent: React.FC = () => {
           }}
         />
       )}
-
-      {/* Fixed Bottom Navigation (Home, Party, Upload, Chat, Me) */}
-      <BottomNavigation />
     </div>
   );
 };

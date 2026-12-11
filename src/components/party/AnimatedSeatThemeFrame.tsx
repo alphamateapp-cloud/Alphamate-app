@@ -145,27 +145,13 @@ export const AnimatedSeatThemeFrame: React.FC<AnimatedSeatThemeFrameProps> = ({
 
   return (
     <div
-      className={`relative ${sizeClass} rounded-full flex items-center justify-center shrink-0 transition-transform duration-200 group-hover:scale-[1.04]`}
+      className={`relative ${sizeClass} rounded-full flex items-center justify-center shrink-0`}
     >
-      {/* Synchronized Audio-Reactive Glass Orb Halo (driven by Web Audio AnalyserNode) */}
+      {/* Inner Circular Glass Orb Surface — rock-solid stationary frame, zero audio shake */}
       <div
-        aria-hidden="true"
-        className="pointer-events-none select-none absolute -inset-[14%] rounded-full z-[2]"
-        style={{
-          background: `radial-gradient(circle, ${palette.reactiveAura} 0%, transparent 70%)`,
-          opacity: 'calc(var(--party-audio-energy, 0) * 0.78)',
-          transform: 'scale(calc(0.95 + var(--party-audio-energy, 0) * 0.25)) translateZ(0)',
-          willChange: 'transform, opacity',
-        }}
-      />
-
-      {/* Inner Circular Glass Orb Surface — translucent backdrop + unobstructed content */}
-      <div
-        className="relative z-10 w-full h-full rounded-full overflow-hidden backdrop-blur-[2.5px]"
+        className="relative z-10 w-full h-full rounded-full overflow-hidden backdrop-blur-[2px]"
         style={{
           boxShadow: isHero ? palette.heroOuterShadow : palette.outerShadow,
-          transform: 'scale(calc(1 + var(--party-audio-bass, 0) * 0.04)) translateZ(0)',
-          willChange: 'transform',
         }}
       >
         {children}

@@ -654,6 +654,7 @@ export interface VideoPost {
   backgroundColor?: string;
   musicTitle?: string;
   musicArtist?: string;
+  musicUrl?: string;
   fontStyle?: string;
   videoKey?: string;
   visibility?: 'public' | 'private' | 'friends';
@@ -796,12 +797,15 @@ export interface GiftTransactionRecord {
 export interface StoryItem {
   id: string;
   mediaUrl: string;
+  mediaType?: 'image' | 'video';
   caption?: string;
   createdAt: string;
   likes: number;
   isLiked?: boolean;
   viewsCount?: number;
   musicTitle?: string;
+  musicArtist?: string;
+  musicUrl?: string;
   backgroundColor?: string;
   stickers?: string[];
 }

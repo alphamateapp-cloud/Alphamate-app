@@ -40,6 +40,9 @@ import {
   Video,
   Smile,
   Reply,
+  Volume2,
+  VolumeX,
+  Loader2,
 } from 'lucide-react';
 import { auth } from '../services/firebase';
 import {
@@ -102,6 +105,9 @@ export const MomentsScreen: React.FC = () => {
   const [videoRetryNonceMap, setVideoRetryNonceMap] = useState<Record<string, number>>({});
   const [videoProgressMap, setVideoProgressMap] = useState<Record<string, { current: number; duration: number }>>({});
   const [photoSlideIndexMap, setPhotoSlideIndexMap] = useState<Record<string, number>>({});
+  const [bufferingVideoId, setBufferingVideoId] = useState<string | null>(null);
+  const [isUserMuted, setIsUserMuted] = useState<boolean>(false);
+  const [isAutoplayMuted, setIsAutoplayMuted] = useState<boolean>(false);
 
   // Floating heart burst on double-tap
   const [heartBurst, setHeartBurst] = useState<{ x: number; y: number; id: number } | null>(null);
@@ -134,6 +140,8 @@ export const MomentsScreen: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const slideRefsMap = useRef<Map<string, HTMLDivElement>>(new Map());
   const videoRefsMap = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const momentMusicAudioRef = useRef<HTMLAudioElement | null>(null);
+  const stallRecoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewedReelIdsRef = useRef<Set<string>>(new Set());
   const scrollRafRef = useRef<number | null>(null);
 
@@ -266,12 +274,22 @@ export const MomentsScreen: React.FC = () => {
     }
   }, [activeVideoId]);
 
-  // Strictly enforce single-video direct-audio playback across the entire feed.
+  const activeMomentPost = useMemo(
+    () => filteredVideos.find((v) => v.id === activeVideoId) || null,
+    [filteredVideos, activeVideoId]
+  );
+
+  // Strictly enforce single-video direct-audio playback + attached music audio across the entire feed.
   // Audio plays directly with sound ON whenever entering or scrolling Moments.
   useEffect(() => {
-    const isCoveredByStory = Boolean(viewingStoryFriend);
+    const isCoveredByStory = Boolean(viewingStoryFriend) || isViewingMyStory;
     const isPageHidden = typeof document !== 'undefined' && document.hidden;
     let cleanupGestureUnlock: (() => void) | null = null;
+
+    if (stallRecoveryTimerRef.current) {
+      clearTimeout(stallRecoveryTimerRef.current);
+      stallRecoveryTimerRef.current = null;
+    }
 
     // Pass 1: Immediately mute and pause ALL non-active videos so audio can never overlap/mix
     videoRefsMap.current.forEach((el, id) => {
@@ -290,10 +308,17 @@ export const MomentsScreen: React.FC = () => {
       }
     });
 
-    // Pass 2: Play ONLY the single active video with sound ON directly
-    if (!activeVideoId) return;
-    const activeEl = videoRefsMap.current.get(activeVideoId);
-    if (!activeEl) return;
+    const musicAudio = momentMusicAudioRef.current;
+
+    // Pass 2: Play ONLY the single active video / attached music with reliable sound
+    if (!activeVideoId || !activeMomentPost) {
+      if (musicAudio) {
+        musicAudio.pause();
+        musicAudio.removeAttribute('src');
+      }
+      setBufferingVideoId(null);
+      return;
+    }
 
     const manualOverride = isPlayingMap[activeVideoId];
     const allowAutoplay = netPolicy.autoplayVideos || manualOverride === true;
@@ -304,72 +329,153 @@ export const MomentsScreen: React.FC = () => {
       allowAutoplay &&
       manualOverride !== false;
 
+    const hasAttachedMusic = Boolean(activeMomentPost.musicUrl);
+    const activeEl = videoRefsMap.current.get(activeVideoId);
+
+    // Sync attached background music track (for photo/text posts or videos with custom searched music)
+    if (musicAudio) {
+      if (hasAttachedMusic && activeMomentPost.musicUrl) {
+        if (musicAudio.src !== activeMomentPost.musicUrl) {
+          musicAudio.src = activeMomentPost.musicUrl;
+          musicAudio.currentTime = 0;
+        }
+        musicAudio.loop = true;
+        musicAudio.muted = isUserMuted;
+        musicAudio.volume = 0.9;
+        if (shouldPlay) {
+          const mp = musicAudio.play();
+          if (mp && typeof mp.catch === 'function') {
+            mp.catch(() => {
+              if (!isUserMuted) setIsAutoplayMuted(true);
+            });
+          }
+        } else {
+          musicAudio.pause();
+        }
+      } else {
+        musicAudio.pause();
+        if (musicAudio.src) {
+          musicAudio.removeAttribute('src');
+          musicAudio.load();
+        }
+      }
+    }
+
+    if (!activeEl) {
+      setBufferingVideoId(null);
+      return;
+    }
+
     if (!shouldPlay) {
       activeEl.muted = true;
       if (!activeEl.paused) {
         activeEl.pause();
       }
+      setBufferingVideoId(null);
       return;
     }
 
-    activeEl.muted = false;
+    const wantVideoMuted = isUserMuted || hasAttachedMusic;
+    activeEl.muted = wantVideoMuted;
     activeEl.volume = 1;
+
     const playPromise = activeEl.play();
-    if (playPromise && typeof playPromise.catch === 'function') {
-      playPromise.catch(() => {
-        // Cold page load before first browser gesture: start video smoothly and
-        // immediately restore direct audio on the very first touch/pointer/key gesture.
-        if (videoRefsMap.current.get(activeVideoId) !== activeEl) return;
-        activeEl.muted = true;
-        activeEl.play().catch(() => {});
-
-        const unlockDirectAudio = () => {
-          const currentEl = videoRefsMap.current.get(activeVideoId);
-          if (currentEl) {
-            currentEl.muted = false;
-            currentEl.volume = 1;
-            if (currentEl.paused) {
-              currentEl.play().catch(() => {});
-            }
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          if (!wantVideoMuted) {
+            setIsAutoplayMuted(false);
           }
-          cleanupGestureUnlock?.();
-        };
+        })
+        .catch(() => {
+          // Cold page load before first browser gesture: start video smoothly and
+          // immediately restore direct audio on the very first touch/pointer/key gesture.
+          if (videoRefsMap.current.get(activeVideoId) !== activeEl) return;
+          activeEl.muted = true;
+          if (!isUserMuted) {
+            setIsAutoplayMuted(true);
+          }
+          activeEl.play().catch(() => {});
 
-        window.addEventListener('pointerdown', unlockDirectAudio, { passive: true, once: true });
-        window.addEventListener('touchstart', unlockDirectAudio, { passive: true, once: true });
-        window.addEventListener('keydown', unlockDirectAudio, { passive: true, once: true });
-        cleanupGestureUnlock = () => {
-          window.removeEventListener('pointerdown', unlockDirectAudio);
-          window.removeEventListener('touchstart', unlockDirectAudio);
-          window.removeEventListener('keydown', unlockDirectAudio);
-          cleanupGestureUnlock = null;
-        };
-      });
+          const unlockDirectAudio = () => {
+            if (isUserMuted) return;
+            const currentEl = videoRefsMap.current.get(activeVideoId);
+            if (currentEl) {
+              currentEl.muted = hasAttachedMusic;
+              currentEl.volume = 1;
+              if (currentEl.paused) {
+                currentEl.play().catch(() => {});
+              }
+            }
+            if (momentMusicAudioRef.current && activeMomentPost?.musicUrl) {
+              momentMusicAudioRef.current.muted = false;
+              momentMusicAudioRef.current.volume = 0.9;
+              if (momentMusicAudioRef.current.paused) {
+                momentMusicAudioRef.current.play().catch(() => {});
+              }
+            }
+            setIsAutoplayMuted(false);
+            cleanupGestureUnlock?.();
+          };
+
+          window.addEventListener('pointerdown', unlockDirectAudio, { passive: true, once: true });
+          window.addEventListener('touchstart', unlockDirectAudio, { passive: true, once: true });
+          window.addEventListener('keydown', unlockDirectAudio, { passive: true, once: true });
+          cleanupGestureUnlock = () => {
+            window.removeEventListener('pointerdown', unlockDirectAudio);
+            window.removeEventListener('touchstart', unlockDirectAudio);
+            window.removeEventListener('keydown', unlockDirectAudio);
+            cleanupGestureUnlock = null;
+          };
+        });
     }
 
     return () => {
       cleanupGestureUnlock?.();
     };
-  }, [activeVideoId, isPlayingMap, viewingStoryFriend, filteredVideoIdsKey, netPolicy.autoplayVideos, netPolicy.isOffline]);
+  }, [
+    activeVideoId,
+    activeMomentPost,
+    isPlayingMap,
+    isUserMuted,
+    viewingStoryFriend,
+    isViewingMyStory,
+    filteredVideoIdsKey,
+    netPolicy.autoplayVideos,
+    netPolicy.isOffline,
+  ]);
 
-  // Pause and mute all videos when app goes to background or when leaving MomentsScreen
+  // Pause and mute all videos & attached music when app goes to background or when leaving MomentsScreen
   useEffect(() => {
     const pauseAllVideos = () => {
       videoRefsMap.current.forEach((el) => {
         el.muted = true;
         if (!el.paused) el.pause();
       });
+      if (momentMusicAudioRef.current) {
+        momentMusicAudioRef.current.pause();
+      }
     };
 
     const handleVisibilityChange = () => {
       if (document.hidden) {
         pauseAllVideos();
-      } else if (activeVideoId && !viewingStoryFriend && isPlayingMap[activeVideoId] !== false) {
+      } else if (
+        activeVideoId &&
+        !viewingStoryFriend &&
+        !isViewingMyStory &&
+        isPlayingMap[activeVideoId] !== false
+      ) {
         const activeEl = videoRefsMap.current.get(activeVideoId);
+        const hasAttachedMusic = Boolean(activeMomentPost?.musicUrl);
         if (activeEl) {
-          activeEl.muted = false;
+          activeEl.muted = isUserMuted || hasAttachedMusic;
           activeEl.volume = 1;
           activeEl.play().catch(() => {});
+        }
+        if (momentMusicAudioRef.current && hasAttachedMusic) {
+          momentMusicAudioRef.current.muted = isUserMuted;
+          momentMusicAudioRef.current.play().catch(() => {});
         }
       }
     };
@@ -381,9 +487,13 @@ export const MomentsScreen: React.FC = () => {
         window.cancelAnimationFrame(scrollRafRef.current);
         scrollRafRef.current = null;
       }
+      if (stallRecoveryTimerRef.current) {
+        clearTimeout(stallRecoveryTimerRef.current);
+        stallRecoveryTimerRef.current = null;
+      }
       pauseAllVideos();
     };
-  }, [activeVideoId, isPlayingMap, viewingStoryFriend]);
+  }, [activeVideoId, activeMomentPost, isPlayingMap, isUserMuted, viewingStoryFriend, isViewingMyStory]);
 
   // Real-time Firestore comments listener when drawer is open
   useEffect(() => {
@@ -524,7 +634,33 @@ export const MomentsScreen: React.FC = () => {
     showToast('Comment posted! 💬');
   };
 
-  // Tap on video: Single tap toggles Play/Pause; Double tap Likes
+  const handleToggleGlobalSound = (e?: React.MouseEvent) => {
+    e?.stopPropagation();
+    const nextMuted = isAutoplayMuted ? false : !isUserMuted;
+    setIsUserMuted(nextMuted);
+    setIsAutoplayMuted(false);
+
+    if (activeVideoId) {
+      const vEl = videoRefsMap.current.get(activeVideoId);
+      const hasAttachedMusic = Boolean(activeMomentPost?.musicUrl);
+      if (vEl) {
+        vEl.muted = nextMuted || hasAttachedMusic;
+        vEl.volume = 1;
+        if (!nextMuted && vEl.paused && isPlayingMap[activeVideoId] !== false) {
+          vEl.play().catch(() => {});
+        }
+      }
+      if (momentMusicAudioRef.current && hasAttachedMusic) {
+        momentMusicAudioRef.current.muted = nextMuted;
+        momentMusicAudioRef.current.volume = 0.9;
+        if (!nextMuted && momentMusicAudioRef.current.paused && isPlayingMap[activeVideoId] !== false) {
+          momentMusicAudioRef.current.play().catch(() => {});
+        }
+      }
+    }
+  };
+
+  // Tap on video: First tap unmutes if autoplay-muted; single tap toggles Play/Pause; Double tap Likes
   const handleVideoAreaClick = (e: React.MouseEvent, video: VideoPost) => {
     const now = Date.now();
     const timeDiff = now - lastTapRef.current;
@@ -541,6 +677,9 @@ export const MomentsScreen: React.FC = () => {
         toggleLikeVideo(video.id);
       }
       showToast('Liked! 💖');
+    } else if (isAutoplayMuted && !isUserMuted) {
+      // Unlock direct sound immediately without pausing the video
+      handleToggleGlobalSound();
     } else {
       // Single Tap -> Play/Pause toggle
       const currentlyPlaying = isPlayingMap[video.id] !== false;
@@ -565,6 +704,9 @@ export const MomentsScreen: React.FC = () => {
 
   return (
     <div className="relative w-full h-full bg-black text-white overflow-hidden select-none">
+      {/* Managed Background Music Audio for Photo/Text/Video Moments */}
+      <audio ref={momentMusicAudioRef} playsInline preload="auto" className="hidden" />
+
       <GiftAnimationOverlay
         currentEvent={activeMomentGift}
         layer="both"
@@ -579,7 +721,7 @@ export const MomentsScreen: React.FC = () => {
       )}
 
       {/* =========================================================================
-          TOP BAR OVERLAY: Clean TikTok-style Branding & Feed Tabs (No Speaker Toggle)
+          TOP BAR OVERLAY: Clean TikTok-style Branding, Feed Tabs & Sound Control
           ========================================================================= */}
       <div className="absolute top-0 inset-x-0 z-30 pointer-events-auto bg-gradient-to-b from-black/75 via-black/30 to-transparent px-3 pt-2.5 pb-5 flex items-center justify-between gap-2">
         {/* Left: Alpha Mate Logo Emblem */}
@@ -624,8 +766,27 @@ export const MomentsScreen: React.FC = () => {
           })}
         </div>
 
-        {/* Right spacer to keep tabs visually centered */}
-        <div className="w-7 sm:w-16 shrink-0 pointer-events-none" aria-hidden="true" />
+        {/* Right: Sound On/Off Control so users always have instant audio control */}
+        <button
+          type="button"
+          onClick={handleToggleGlobalSound}
+          className={`h-8 px-2 rounded-full backdrop-blur-md border flex items-center justify-center gap-1 shrink-0 transition-all cursor-pointer ${
+            isAutoplayMuted && !isUserMuted
+              ? 'bg-[#EC4899]/85 border-pink-300/50 text-white animate-pulse'
+              : 'bg-black/45 border-white/15 text-white hover:bg-black/70'
+          }`}
+          title={isUserMuted || isAutoplayMuted ? 'Tap to turn sound ON' : 'Mute sound'}
+          aria-label={isUserMuted || isAutoplayMuted ? 'Unmute video sound' : 'Mute video sound'}
+        >
+          {isUserMuted || isAutoplayMuted ? (
+            <VolumeX className="w-4 h-4 text-rose-200" />
+          ) : (
+            <Volume2 className="w-4 h-4 text-emerald-300" />
+          )}
+          {isAutoplayMuted && !isUserMuted && (
+            <span className="text-[10px] font-extrabold pr-0.5">Sound</span>
+          )}
+        </button>
       </div>
 
       {/* Desktop Up/Down Navigation Chevrons */}
@@ -865,13 +1026,15 @@ export const MomentsScreen: React.FC = () => {
                           src={safeImageSrc(video.videoUrl)}
                           poster={getThumbnailImageUrl(video.thumbnail, DEFAULT_AVATAR_URL)}
                           loop
-                          muted={!isActiveSlide}
+                          muted={!isActiveSlide || isUserMuted || Boolean(video.musicUrl)}
                           playsInline
                           preload={
-                            isActiveSlide
-                              ? netPolicy.activeVideoPreload
+                            netPolicy.isOffline
+                              ? 'none'
+                              : isActiveSlide
+                              ? 'auto'
                               : isNextSlide
-                              ? netPolicy.nextVideoPreload
+                              ? 'metadata'
                               : 'none'
                           }
                           className="w-full h-full object-cover"
@@ -879,12 +1042,91 @@ export const MomentsScreen: React.FC = () => {
                             if (videoErrorMap[video.id]) {
                               setVideoErrorMap((prev) => ({ ...prev, [video.id]: false }));
                             }
+                            if (bufferingVideoId === video.id) {
+                              setBufferingVideoId(null);
+                            }
+                          }}
+                          onCanPlay={(e) => {
+                            if (bufferingVideoId === video.id) {
+                              setBufferingVideoId(null);
+                            }
+                            if (stallRecoveryTimerRef.current) {
+                              clearTimeout(stallRecoveryTimerRef.current);
+                              stallRecoveryTimerRef.current = null;
+                            }
+                            // Auto-start cleanly once frames are decoded so Android WebView never freezes on frame 1
+                            const vEl = e.currentTarget;
+                            const manualOverride = isPlayingMap[video.id];
+                            const allowAutoplay = netPolicy.autoplayVideos || manualOverride === true;
+                            const shouldPlayNow =
+                              isActiveSlide &&
+                              !viewingStoryFriend &&
+                              !isViewingMyStory &&
+                              !netPolicy.isOffline &&
+                              allowAutoplay &&
+                              manualOverride !== false;
+                            if (shouldPlayNow && vEl.paused) {
+                              vEl.muted = isUserMuted || Boolean(video.musicUrl);
+                              vEl.volume = 1;
+                              vEl.play().catch(() => {
+                                vEl.muted = true;
+                                if (!isUserMuted) setIsAutoplayMuted(true);
+                                vEl.play().catch(() => {});
+                              });
+                            }
+                          }}
+                          onPlaying={() => {
+                            if (bufferingVideoId === video.id) {
+                              setBufferingVideoId(null);
+                            }
+                            if (stallRecoveryTimerRef.current) {
+                              clearTimeout(stallRecoveryTimerRef.current);
+                              stallRecoveryTimerRef.current = null;
+                            }
+                          }}
+                          onWaiting={() => {
+                            if (!isActiveSlide) return;
+                            setBufferingVideoId(video.id);
+                            if (stallRecoveryTimerRef.current) clearTimeout(stallRecoveryTimerRef.current);
+                            stallRecoveryTimerRef.current = setTimeout(() => {
+                              const vEl = videoRefsMap.current.get(video.id);
+                              if (vEl && isActiveSlide && isPlayingMap[video.id] !== false) {
+                                try {
+                                  vEl.currentTime = Math.max(0, vEl.currentTime + 0.08);
+                                } catch {
+                                  // ignore seek errors
+                                }
+                                vEl.play().catch(() => {});
+                              }
+                            }, 3800);
+                          }}
+                          onStalled={() => {
+                            if (!isActiveSlide) return;
+                            setBufferingVideoId(video.id);
+                            if (stallRecoveryTimerRef.current) clearTimeout(stallRecoveryTimerRef.current);
+                            stallRecoveryTimerRef.current = setTimeout(() => {
+                              const vEl = videoRefsMap.current.get(video.id);
+                              if (vEl && isActiveSlide && isPlayingMap[video.id] !== false) {
+                                const resumeAt = vEl.currentTime || 0;
+                                vEl.load();
+                                if (resumeAt > 0.2) {
+                                  try {
+                                    vEl.currentTime = resumeAt;
+                                  } catch {
+                                    // ignore
+                                  }
+                                }
+                                vEl.play().catch(() => {});
+                              }
+                            }, 4500);
                           }}
                           onError={() => {
+                            if (bufferingVideoId === video.id) setBufferingVideoId(null);
                             setVideoErrorMap((prev) => ({ ...prev, [video.id]: true }));
                           }}
                           onTimeUpdate={(e) => {
                             if (!isActiveSlide) return;
+                            if (bufferingVideoId === video.id) setBufferingVideoId(null);
                             const vEl = e.currentTarget;
                             if (Number.isFinite(vEl.duration) && vEl.duration > 0) {
                               setVideoProgressMap((prev) => ({
@@ -925,6 +1167,13 @@ export const MomentsScreen: React.FC = () => {
                           referrerPolicy="no-referrer"
                           className="w-full h-full object-cover"
                         />
+                      )}
+
+                      {/* Subtle Buffering Spinner when network pauses mid-stream */}
+                      {isActiveSlide && bufferingVideoId === video.id && !videoErrorMap[video.id] && (
+                        <div className="absolute z-20 pointer-events-none w-12 h-12 rounded-full bg-black/55 backdrop-blur-md border border-white/15 flex items-center justify-center">
+                          <Loader2 className="w-6 h-6 text-[#EC4899] animate-spin" />
+                        </div>
                       )}
 
                       {/* Video Retry Overlay on Transient Mobile Network Error */}

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Gift as GiftIcon, Sparkles, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Flame, Gift as GiftIcon, Layers, ListOrdered, Sparkles, X } from 'lucide-react';
 import { Gift } from '../../types';
 import { GiftCacheBadge, GiftCacheBar, GiftIconImage } from './GiftBoxMedia';
 import {
@@ -8,6 +8,8 @@ import {
   isGiftAnimationCached,
   subscribeGiftMediaCache,
 } from '../../services/giftMediaCache';
+
+export type GiftPlaybackMode = 'all' | 'sequential';
 
 interface FastGiftCardProps {
   gift: Gift;
@@ -84,6 +86,11 @@ const FastGiftCard: React.FC<FastGiftCardProps> = React.memo(
   }
 );
 
+export interface FastGiftSendOptions {
+  keepDrawerOpen?: boolean;
+  comboCount?: number;
+}
+
 interface FastGiftDrawerProps {
   isOpen: boolean;
   mode: 'party' | 'live';
@@ -92,22 +99,25 @@ interface FastGiftDrawerProps {
   coins: number;
   recipientLabel?: string;
   quantityMultiplier?: number;
+  playbackMode?: GiftPlaybackMode;
+  onChangePlaybackMode?: (mode: GiftPlaybackMode) => void;
   onSelectGift: (gift: Gift) => void;
   onSelectQuantity?: (qty: number) => void;
-  onSend: () => void;
+  onSend: (options?: FastGiftSendOptions) => void;
   onClose: () => void;
   onRecharge: () => void;
   onOpenLuckyDraw?: () => void;
 }
 
 const LIVE_QUANTITIES = [1, 5, 10, 66, 99, 188, 520] as const;
+const COMBO_WINDOW_MS = 4500;
 
 /**
  * High-performance isolated Gift Drawer component.
  * - Completely decoupled from high-frequency Party Room / Live Stream re-renders via React.memo.
  * - Marked `data-no-ptr="true"` and stops touch bubbling so PullToRefresh NEVER blocks or slows scroll.
- * - Uses native GPU-composited touch scrolling with zero heavy backdrop-blur/shadow repaints during scroll.
- * - Single batched cache snapshot subscription shared by all cards instead of N subscriptions.
+ * - Includes Play All vs Play One by One playback toggle directly above the Gift Gallery.
+ * - Includes smooth continuous Combo sending with live xN counter without closing the Gift Box.
  */
 const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
   isOpen,
@@ -117,6 +127,8 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
   coins,
   recipientLabel,
   quantityMultiplier = 1,
+  playbackMode = 'sequential',
+  onChangePlaybackMode,
   onSelectGift,
   onSelectQuantity,
   onSend,
@@ -126,6 +138,9 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
 }) => {
   const [cacheSnapshot, setCacheSnapshot] = useState(() => getGiftMediaCacheSnapshot());
   const [priceSortOrder, setPriceSortOrder] = useState<'default' | 'desc' | 'asc'>('desc');
+  const [comboCount, setComboCount] = useState<number>(0);
+  const [comboGiftId, setComboGiftId] = useState<string | null>(null);
+  const comboResetTimerRef = useRef<number | null>(null);
   const giftGridRef = useRef<HTMLDivElement | null>(null);
 
   const sortedGifts = useMemo(() => {
@@ -155,6 +170,7 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
     onClose,
     onRecharge,
     onOpenLuckyDraw,
+    onChangePlaybackMode,
   });
   callbacksRef.current = {
     onSelectGift,
@@ -163,24 +179,68 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
     onClose,
     onRecharge,
     onOpenLuckyDraw,
+    onChangePlaybackMode,
   };
 
-  const handleSelectGift = React.useCallback((g: Gift) => {
-    callbacksRef.current.onSelectGift(g);
+  const resetComboSession = React.useCallback(() => {
+    if (comboResetTimerRef.current !== null) {
+      window.clearTimeout(comboResetTimerRef.current);
+      comboResetTimerRef.current = null;
+    }
+    setComboCount(0);
+    setComboGiftId(null);
   }, []);
 
+  const handleSelectGift = React.useCallback(
+    (g: Gift) => {
+      if (g.id !== comboGiftId) {
+        resetComboSession();
+      }
+      callbacksRef.current.onSelectGift(g);
+    },
+    [comboGiftId, resetComboSession]
+  );
+
   useEffect(() => {
-    if (!isOpen) return;
+    if (!isOpen) {
+      resetComboSession();
+      return;
+    }
     setCacheSnapshot(getGiftMediaCacheSnapshot());
     return subscribeGiftMediaCache(() => {
       setCacheSnapshot(getGiftMediaCacheSnapshot());
     });
-  }, [isOpen]);
+  }, [isOpen, resetComboSession]);
+
+  useEffect(() => {
+    return () => {
+      if (comboResetTimerRef.current !== null) {
+        window.clearTimeout(comboResetTimerRef.current);
+      }
+    };
+  }, []);
 
   if (!isOpen) return null;
 
   const unitCost = selectedGift.costInCoins ?? selectedGift.coins;
   const totalCost = unitCost * (mode === 'live' ? quantityMultiplier : 1);
+  const canAfford = coins >= totalCost;
+
+  const handleComboSendTap = () => {
+    const nextCombo = comboGiftId === selectedGift.id ? comboCount + 1 : 1;
+    setComboGiftId(selectedGift.id);
+    setComboCount(nextCombo);
+    if (comboResetTimerRef.current !== null) {
+      window.clearTimeout(comboResetTimerRef.current);
+    }
+    comboResetTimerRef.current = window.setTimeout(() => {
+      setComboCount(0);
+      setComboGiftId(null);
+      comboResetTimerRef.current = null;
+    }, COMBO_WINDOW_MS);
+
+    callbacksRef.current.onSend({ keepDrawerOpen: true, comboCount: nextCombo });
+  };
 
   return (
     <div
@@ -188,7 +248,7 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
       onClick={() => callbacksRef.current.onClose()}
       onTouchStart={(e) => e.stopPropagation()}
       onTouchMove={(e) => e.stopPropagation()}
-      className="fixed inset-0 z-50 bg-black/70 flex flex-col justify-end"
+      className="fixed inset-0 z-50 bg-black/65 flex flex-col justify-end"
     >
       <div
         data-no-ptr="true"
@@ -285,6 +345,41 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
           </div>
         </div>
 
+        {/* Gift Playback Mode Bar directly above Gift Gallery: Play All vs Play One by One */}
+        {onChangePlaybackMode && (
+          <div className="mt-2.5 mb-1.5 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-2xl bg-[#1D1338] border border-[#A855F7]/25">
+            <span className="text-[10.5px] font-bold text-zinc-300 shrink-0">Playback:</span>
+            <div className="grid grid-cols-2 gap-1.5 flex-1">
+              <button
+                type="button"
+                onClick={() => callbacksRef.current.onChangePlaybackMode?.('all')}
+                aria-pressed={playbackMode === 'all'}
+                className={`h-7 px-2.5 rounded-xl text-[10.5px] font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  playbackMode === 'all'
+                    ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-sm'
+                    : 'bg-white/5 text-zinc-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                <Layers className="w-3.5 h-3.5 shrink-0" />
+                <span>Play All</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => callbacksRef.current.onChangePlaybackMode?.('sequential')}
+                aria-pressed={playbackMode === 'sequential'}
+                className={`h-7 px-2.5 rounded-xl text-[10.5px] font-extrabold flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
+                  playbackMode === 'sequential'
+                    ? 'bg-gradient-to-r from-emerald-500 to-cyan-500 text-black shadow-sm'
+                    : 'bg-white/5 text-zinc-300 hover:text-white hover:bg-white/10'
+                }`}
+              >
+                <ListOrdered className="w-3.5 h-3.5 shrink-0" />
+                <span>Play One by One</span>
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* On-device Gift Animation Cache Bar */}
         <GiftCacheBar gifts={sortedGifts} />
 
@@ -292,7 +387,7 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
         <div
           ref={giftGridRef}
           data-no-ptr="true"
-          className="grid grid-cols-4 gap-2 py-3 max-h-[42vh] min-h-[190px] overflow-y-auto overscroll-contain touch-pan-y"
+          className="grid grid-cols-4 gap-2 py-2.5 max-h-[38vh] min-h-[176px] overflow-y-auto overscroll-contain touch-pan-y"
           style={{
             WebkitOverflowScrolling: 'touch',
             willChange: 'scroll-position',
@@ -347,7 +442,7 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
           </div>
         )}
 
-        {/* Selected Gift Footer */}
+        {/* Selected Gift Footer with Send + Smooth Continuous Combo Button */}
         <div className="flex items-center justify-between pt-2 border-t border-[#A855F7]/15 gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <GiftIconImage
@@ -357,19 +452,42 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
             />
             <div className="min-w-0">
               <div className="text-xs font-bold text-white truncate">{selectedGift.name}</div>
-              <div className="text-[10px] text-zinc-400 truncate">
-                {selectedGift.description || 'Animated Virtual Gift'}
+              <div className="text-[10px] text-amber-300 font-semibold tabular-nums truncate">
+                {totalCost.toLocaleString()} 💰{recipientLabel ? ` • ${recipientLabel}` : ''}
               </div>
             </div>
           </div>
 
-          <button
-            type="button"
-            onClick={() => callbacksRef.current.onSend()}
-            className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#7928CA] via-[#9333EA] to-[#EC4899] text-white font-bold text-xs shadow-lg active:scale-95 cursor-pointer shrink-0"
-          >
-            Send ({totalCost.toLocaleString()} 💰)
-          </button>
+          <div className="flex items-center gap-1.5 shrink-0">
+            {/* Continuous Combo Button: Tap repeatedly to fire smooth combo sequences without closing drawer */}
+            <button
+              type="button"
+              onClick={handleComboSendTap}
+              disabled={!canAfford}
+              className={`px-3 py-2.5 rounded-xl font-black text-xs shadow-lg active:scale-90 transition-transform cursor-pointer flex items-center gap-1 shrink-0 disabled:opacity-45 ${
+                comboCount > 0 && comboGiftId === selectedGift.id
+                  ? 'bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 text-black ring-2 ring-amber-200/80'
+                  : 'bg-gradient-to-r from-amber-500 to-orange-500 text-black'
+              }`}
+              title="Tap repeatedly to send a continuous Combo without closing Gift Box"
+            >
+              <Flame className="w-3.5 h-3.5 fill-current shrink-0" />
+              <span className="tabular-nums">
+                {comboCount > 0 && comboGiftId === selectedGift.id ? `Combo x${comboCount}` : 'Combo'}
+              </span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                resetComboSession();
+                callbacksRef.current.onSend({ keepDrawerOpen: false, comboCount: 1 });
+              }}
+              className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#7928CA] via-[#9333EA] to-[#EC4899] text-white font-bold text-xs shadow-lg active:scale-95 cursor-pointer shrink-0"
+            >
+              Send
+            </button>
+          </div>
         </div>
       </div>
     </div>
@@ -385,6 +503,7 @@ export const FastGiftDrawer = React.memo(FastGiftDrawerInner, (prev, next) => {
     prev.selectedGift.id === next.selectedGift.id &&
     prev.coins === next.coins &&
     prev.recipientLabel === next.recipientLabel &&
-    prev.quantityMultiplier === next.quantityMultiplier
+    prev.quantityMultiplier === next.quantityMultiplier &&
+    prev.playbackMode === next.playbackMode
   );
 });

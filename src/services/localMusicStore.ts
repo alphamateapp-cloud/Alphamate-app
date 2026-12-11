@@ -45,17 +45,29 @@ function getBlobUrlForRecord(rec: StoredAudioRecord): string {
 
 const MAX_LOCAL_AUDIO_BYTES = 80 * 1024 * 1024; // 80 MB safety cap
 
-function probeAudioFile(file: File): Promise<{ valid: boolean; durationSec: number }> {
+const AUDIO_EXT_REGEX = /\.(mp3|m4a|wav|ogg|oga|aac|flac|opus|webm|amr|3gp|mp4|m4r|wma)$/i;
+
+function guessAudioMimeType(file: File): string {
+  if (file.type && (file.type.startsWith('audio/') || file.type === 'video/mp4' || file.type === 'video/webm')) {
+    return file.type;
+  }
+  const lower = (file.name || '').toLowerCase();
+  if (lower.endsWith('.m4a') || lower.endsWith('.mp4') || lower.endsWith('.m4r')) return 'audio/mp4';
+  if (lower.endsWith('.wav')) return 'audio/wav';
+  if (lower.endsWith('.ogg') || lower.endsWith('.oga')) return 'audio/ogg';
+  if (lower.endsWith('.aac')) return 'audio/aac';
+  if (lower.endsWith('.flac')) return 'audio/flac';
+  if (lower.endsWith('.opus') || lower.endsWith('.webm')) return 'audio/webm';
+  return 'audio/mpeg';
+}
+
+function probeAudioDuration(blob: Blob): Promise<number> {
   return new Promise((resolve) => {
-    if (!file || file.size <= 0 || file.size > MAX_LOCAL_AUDIO_BYTES) {
-      resolve({ valid: false, durationSec: 0 });
-      return;
-    }
     try {
-      const url = URL.createObjectURL(file);
+      const url = URL.createObjectURL(blob);
       const audio = new Audio();
       let settled = false;
-      const finish = (valid: boolean, durationSec: number) => {
+      const finish = (durationSec: number) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
@@ -63,23 +75,18 @@ function probeAudioFile(file: File): Promise<{ valid: boolean; durationSec: numb
           audio.removeAttribute('src');
           URL.revokeObjectURL(url);
         } catch {}
-        resolve({ valid, durationSec });
+        resolve(durationSec);
       };
-      const timer = setTimeout(() => {
-        // Some Android WebViews delay metadata on large valid files; allow if MIME/ext matched
-        finish(true, 0);
-      }, 3200);
+      const timer = setTimeout(() => finish(0), 2200);
       audio.preload = 'metadata';
       audio.onloadedmetadata = () => {
         const dur = Number.isFinite(audio.duration) && audio.duration > 0 ? Math.round(audio.duration) : 0;
-        finish(true, dur);
+        finish(dur);
       };
-      audio.onerror = () => {
-        finish(false, 0);
-      };
+      audio.onerror = () => finish(0);
       audio.src = url;
     } catch {
-      resolve({ valid: false, durationSec: 0 });
+      resolve(0);
     }
   });
 }
@@ -101,14 +108,30 @@ export async function addGalleryAudioFilesDetailed(files: FileList | File[]): Pr
   added: PartyMusicTrack[];
   skippedNames: string[];
 }> {
+  // Snapshot immediately so resetting <input>.value never empties a live FileList
   const inputFiles = Array.from(files || []);
   const skippedNames: string[] = [];
   const validCandidates = inputFiles.filter((f) => {
-    const ok = Boolean(
-      f && (f.type.startsWith('audio/') || /\.(mp3|m4a|wav|ogg|aac|flac|opus|webm)$/i.test(f.name))
-    );
-    if (!ok && f?.name) skippedNames.push(f.name);
-    return ok;
+    if (!f || f.size <= 0 || f.size > MAX_LOCAL_AUDIO_BYTES) {
+      if (f?.name) skippedNames.push(f.name);
+      return false;
+    }
+    const mime = (f.type || '').toLowerCase();
+    const isExplicitNonAudio =
+      mime.startsWith('image/') ||
+      mime.startsWith('text/') ||
+      mime === 'application/pdf' ||
+      mime === 'application/zip';
+    const isLikelyAudio =
+      !isExplicitNonAudio &&
+      (mime.startsWith('audio/') ||
+        mime === 'video/mp4' ||
+        mime === 'video/webm' ||
+        mime === '' ||
+        mime === 'application/octet-stream' ||
+        AUDIO_EXT_REGEX.test(f.name || ''));
+    if (!isLikelyAudio && f.name) skippedNames.push(f.name);
+    return isLikelyAudio;
   });
 
   if (validCandidates.length === 0) {
@@ -124,23 +147,31 @@ export async function addGalleryAudioFilesDetailed(files: FileList | File[]): Pr
   }
 
   for (const file of validCandidates) {
-    const probe = await probeAudioFile(file);
-    if (!probe.valid) {
-      skippedNames.push(file.name);
-      continue;
+    const resolvedMime = guessAudioMimeType(file);
+    let persistentBlob: Blob = file;
+    try {
+      // Materialize into an independent Blob so Android content:// picker permissions never expire
+      const buffer = await file.arrayBuffer();
+      if (buffer.byteLength > 0) {
+        persistentBlob = new Blob([buffer], { type: resolvedMime });
+      }
+    } catch {
+      persistentBlob = file;
     }
 
+    const durationSec = await probeAudioDuration(persistentBlob);
+
     const id = `local_audio_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
-    const title = cleanFileTitle(file.name);
+    const title = cleanFileTitle(file.name || 'Device Song');
     const rec: StoredAudioRecord = {
       id,
       title,
       artist: 'My Device Gallery',
-      durationSec: probe.durationSec,
-      mimeType: file.type || 'audio/mpeg',
-      sizeBytes: file.size,
+      durationSec,
+      mimeType: resolvedMime,
+      sizeBytes: persistentBlob.size || file.size,
       addedAtMs: Date.now(),
-      blob: file,
+      blob: persistentBlob,
     };
 
     if (db) {
@@ -163,7 +194,7 @@ export async function addGalleryAudioFilesDetailed(files: FileList | File[]): Pr
       artist: rec.artist,
       artworkUrl: '',
       streamUrl: blobUrl,
-      durationSec: rec.durationSec || 30,
+      durationSec: rec.durationSec || 0,
       source: 'local',
       isFullTrack: true,
     });

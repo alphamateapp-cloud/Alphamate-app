@@ -1848,9 +1848,62 @@ export function subscribeToPartyRooms(onUpdate: (rooms: any[]) => void) {
 }
 
 /**
+ * Normalize a party room's seats array cleanly by seatIndex, ensuring:
+ * - No duplicate seatIndex entries
+ * - No user occupies two seats simultaneously (preserves first valid seatIndex)
+ * - Every normal seat slot 0..(totalCapacity-1) exists at its exact seatIndex
+ */
+function normalizePartySeatsPreservingPositions(rawSeats: any[], totalCapacity: number): any[] {
+  const byIndex = new Map<number, any>();
+  const seenUserIds = new Set<string>();
+
+  if (Array.isArray(rawSeats)) {
+    for (const raw of rawSeats) {
+      const idx = Number(raw?.seatIndex);
+      if (!Number.isFinite(idx) || idx < 0) continue;
+      if (byIndex.has(idx)) continue;
+      let seatUser = raw.user || null;
+      if (seatUser?.id) {
+        if (seenUserIds.has(seatUser.id)) {
+          seatUser = null;
+        } else {
+          seenUserIds.add(seatUser.id);
+        }
+      }
+      byIndex.set(idx, {
+        ...raw,
+        seatIndex: idx,
+        user: seatUser,
+        isMuted: Boolean(seatUser ? raw.isMuted : false),
+        isHostMuted: Boolean(seatUser ? raw.isHostMuted : false),
+        isLocked: Boolean(raw.isLocked),
+        isSpeaking: Boolean(seatUser && !raw.isMuted && !raw.isHostMuted && raw.isSpeaking),
+        receivedCoins: Number(raw.receivedCoins) || 0,
+      });
+    }
+  }
+
+  for (let idx = 0; idx < totalCapacity; idx++) {
+    if (!byIndex.has(idx)) {
+      byIndex.set(idx, {
+        seatIndex: idx,
+        user: null,
+        isMuted: false,
+        isHostMuted: false,
+        isLocked: false,
+        isSpeaking: false,
+        receivedCoins: 0,
+      });
+    }
+  }
+
+  return Array.from(byIndex.values()).sort((a, b) => Number(a.seatIndex) - Number(b.seatIndex));
+}
+
+/**
  * Atomically claim or release a party seat.
  * A user may occupy only one guest seat in a room. The host seat is never claimable.
- * Firestore transaction prevents two clients from successfully claiming the same seat.
+ * Firestore transaction prevents two clients from successfully claiming the same seat or shifting other guests.
  */
 export async function updatePartyRoomSeat(
   roomId: string,
@@ -1858,7 +1911,7 @@ export async function updatePartyRoomSeat(
   user: any | null,
   currentUserId?: string,
   initialMuted: boolean = false
-): Promise<{ success: boolean; seats?: any[]; reason?: string }> {
+): Promise<{ success: boolean; seats?: any[]; seatVersion?: number; reason?: string }> {
   if (!roomId || !auth.currentUser?.uid) {
     return { success: false, reason: 'AUTH_REQUIRED' };
   }
@@ -1879,21 +1932,7 @@ export async function updatePartyRoomSeat(
 
       const totalCapacity =
         room.level === 4 ? 16 : room.level === 3 ? 12 : room.level === 1 ? 4 : 8;
-      let seats = Array.isArray(room.seats) ? room.seats.map((seat: any) => ({ ...seat })) : [];
-
-      for (let idx = 0; idx < totalCapacity; idx++) {
-        if (!seats.some((s: any) => Number(s.seatIndex) === idx)) {
-          seats.push({
-            seatIndex: idx,
-            user: null,
-            isMuted: false,
-            isHostMuted: false,
-            isLocked: false,
-            isSpeaking: false,
-            receivedCoins: 0,
-          });
-        }
-      }
+      let seats = normalizePartySeatsPreservingPositions(room.seats || [], totalCapacity);
 
       let target = seats.findIndex((seat: any) => Number(seat.seatIndex) === seatIndex);
       if (target < 0) {
@@ -1908,15 +1947,19 @@ export async function updatePartyRoomSeat(
           isSpeaking: false,
           receivedCoins: 0,
         });
-        target = seats.length - 1;
+        seats.sort((a, b) => Number(a.seatIndex) - Number(b.seatIndex));
+        target = seats.findIndex((seat: any) => Number(seat.seatIndex) === seatIndex);
       }
 
       const targetSeat = seats[target];
 
       if (!user) {
-        // Leaving seat: clear any seat occupied by this user or this target seat
+        // Leaving seat: clear ONLY the seat occupied by this user (never touch other guests)
         seats = seats.map((s: any) => {
-          if (Number(s.seatIndex) === seatIndex || (s.user && s.user.id === effectiveUserId)) {
+          if (
+            (Number(s.seatIndex) === seatIndex && s.user?.id === effectiveUserId) ||
+            (s.user && s.user.id === effectiveUserId)
+          ) {
             return { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false };
           }
           return s;
@@ -1929,7 +1972,7 @@ export async function updatePartyRoomSeat(
           return { success: false, reason: 'SEAT_OCCUPIED' };
         }
 
-        // Vacate previous seat occupied by this user
+        // Vacate previous seat ONLY if this same user manually moved to another seat
         seats = seats.map((s: any) => {
           if (s.user && s.user.id === user.id && Number(s.seatIndex) !== seatIndex) {
             return { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false };
@@ -1937,7 +1980,7 @@ export async function updatePartyRoomSeat(
           return s;
         });
 
-        // Claim target seat
+        // Claim exact target seatIndex without disturbing any other guest
         seats[target] = {
           ...targetSeat,
           seatIndex,
@@ -1955,17 +1998,109 @@ export async function updatePartyRoomSeat(
         };
       }
 
+      const nextSeatVersion = (Number(room.seatVersion) || 0) + 1;
       transaction.update(roomRef, {
         seats,
+        seatVersion: nextSeatVersion,
         lastSeenAtMs: Date.now(),
         updatedAt: new Date().toISOString(),
       });
-      return { success: true, seats };
+      return { success: true, seats, seatVersion: nextSeatVersion };
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `partyRooms/${roomId}/seats`);
     return { success: false, reason: 'FIRESTORE_ERROR' };
   }
+}
+
+/**
+ * Atomically mutate party room seats inside a Firestore transaction.
+ * Guarantees concurrent joins/leaves/mutes/gifts never clobber or shift other guests' seat positions.
+ */
+export async function mutatePartySeatsAtomic(
+  roomId: string,
+  mutator: (seats: any[], roomData: any) => { seats: any[]; extraFields?: Record<string, any> } | null
+): Promise<{ success: boolean; seats?: any[]; seatVersion?: number }> {
+  if (!roomId || !auth.currentUser?.uid) return { success: false };
+  const roomRef = doc(db, 'partyRooms', roomId);
+  try {
+    return await runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(roomRef);
+      if (!snapshot.exists()) return { success: false };
+      const room = snapshot.data() as any;
+      const totalCapacity =
+        room.level === 4 ? 16 : room.level === 3 ? 12 : room.level === 1 ? 4 : 8;
+      const normalizedSeats = normalizePartySeatsPreservingPositions(room.seats || [], totalCapacity);
+      const outcome = mutator(normalizedSeats, room);
+      if (!outcome) return { success: false };
+      const finalSeats = normalizePartySeatsPreservingPositions(outcome.seats, totalCapacity);
+      const nextSeatVersion = (Number(room.seatVersion) || 0) + 1;
+      transaction.update(roomRef, {
+        ...(outcome.extraFields || {}),
+        seats: finalSeats,
+        seatVersion: nextSeatVersion,
+        lastSeenAtMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+      });
+      return { success: true, seats: finalSeats, seatVersion: nextSeatVersion };
+    });
+  } catch (error) {
+    console.warn('[PartySeats] Atomic seat mutation failed:', error);
+    return { success: false };
+  }
+}
+
+/**
+ * Atomically update mute flags on a single seated user without touching any other guest's seat.
+ */
+export async function updatePartySeatMuteAtomic(
+  roomId: string,
+  seatIndex: number,
+  targetUserId: string | null,
+  isMuted: boolean,
+  isHostMuted?: boolean
+): Promise<{ success: boolean; seats?: any[]; seatVersion?: number }> {
+  return mutatePartySeatsAtomic(roomId, (seats) => {
+    let changed = false;
+    const nextSeats = seats.map((s) => {
+      const matchesSeat =
+        targetUserId ? s.user?.id === targetUserId : Number(s.seatIndex) === Number(seatIndex);
+      if (!matchesSeat) return s;
+      changed = true;
+      return {
+        ...s,
+        isMuted,
+        ...(typeof isHostMuted === 'boolean' ? { isHostMuted } : {}),
+        isSpeaking: isMuted ? false : s.isSpeaking,
+      };
+    });
+    return changed ? { seats: nextSeats } : null;
+  });
+}
+
+/**
+ * Atomically increment receivedCoins on a seated guest without overwriting any other guest's seat.
+ */
+export async function incrementPartySeatCoinsAtomic(
+  roomId: string,
+  recipientUserId: string,
+  deltaCoins: number
+): Promise<{ success: boolean; seats?: any[]; seatVersion?: number }> {
+  if (!recipientUserId || !Number.isFinite(deltaCoins) || deltaCoins <= 0) {
+    return { success: false };
+  }
+  return mutatePartySeatsAtomic(roomId, (seats) => {
+    let changed = false;
+    const nextSeats = seats.map((s) => {
+      if (s.user?.id !== recipientUserId) return s;
+      changed = true;
+      return {
+        ...s,
+        receivedCoins: (Number(s.receivedCoins) || 0) + deltaCoins,
+      };
+    });
+    return changed ? { seats: nextSeats } : null;
+  });
 }
 
 /**

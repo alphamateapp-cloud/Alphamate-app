@@ -67,7 +67,7 @@ import { User } from '../types';
 import { UserActionSheetModal } from '../components/live/UserActionSheetModal';
 import { RoomViewersModal } from '../components/live/RoomViewersModal';
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
-import { FastGiftDrawer } from '../components/live/FastGiftDrawer';
+import { FastGiftDrawer, GiftPlaybackMode } from '../components/live/FastGiftDrawer';
 import { LiveGiftComboCounter, LiveGiftComboState } from '../components/live/LiveGiftComboCounter';
 import { TopGiversLeaderboard, SessionGiver } from '../components/live/TopGiversLeaderboard';
 import { LuckyDrawModal } from '../components/live/LuckyDrawModal';
@@ -202,8 +202,21 @@ export const LiveStreamScreen: React.FC = () => {
     setSelectedGift((current) => publishedCatalogGifts.find((gift) => gift.id === current.id) || publishedCatalogGifts[0]);
   }, [publishedCatalogGifts]);
 
-  // Strict 1-by-1 sequential gift animation queue (one finishes cleanly -> next starts immediately from pre-buffered blob)
-  const MAX_CONCURRENT_LIVE_GIFTS = 1;
+  const [giftPlaybackMode, setGiftPlaybackMode] = useState<GiftPlaybackMode>(() => {
+    try {
+      return localStorage.getItem('alphamate_party_gift_playback_mode') === 'all'
+        ? 'all'
+        : 'sequential';
+    } catch {
+      return 'sequential';
+    }
+  });
+  const giftPlaybackModeRef = useRef<GiftPlaybackMode>(giftPlaybackMode);
+  giftPlaybackModeRef.current = giftPlaybackMode;
+  const getMaxConcurrentLiveGifts = useCallback(
+    () => (giftPlaybackModeRef.current === 'all' ? 3 : 1),
+    []
+  );
   const [activeGiftAnimations, setActiveGiftAnimations] = useState<ActiveGiftEvent[]>([]);
   const giftQueueRef = useRef<ActiveGiftEvent[]>([]);
   const seenLiveGiftEventIdsRef = useRef<Set<string>>(new Set());
@@ -224,6 +237,31 @@ export const LiveStreamScreen: React.FC = () => {
     lastTapAt: number;
   } | null>(null);
 
+  const handleChangeGiftPlaybackMode = useCallback((nextMode: GiftPlaybackMode) => {
+    giftPlaybackModeRef.current = nextMode;
+    setGiftPlaybackMode(nextMode);
+    try {
+      localStorage.setItem('alphamate_party_gift_playback_mode', nextMode);
+    } catch {
+      // ignore storage errors
+    }
+    if (nextMode === 'all') {
+      setActiveGiftAnimations((current) => {
+        const next = [...current];
+        while (next.length < 3 && giftQueueRef.current.length > 0) {
+          const queued = giftQueueRef.current.shift();
+          if (queued && !next.some((item) => item.id === queued.id)) {
+            const now = Date.now();
+            liveGiftStartedAtRef.current.set(queued.id, now);
+            liveGiftHeartbeatsRef.current.set(queued.id, now);
+            next.push(queued);
+          }
+        }
+        return next;
+      });
+    }
+  }, []);
+
   const enqueueLiveGiftAnimation = useCallback((incoming: ActiveGiftEvent) => {
     // Proactively pre-download into local Blob cache so queued gifts start in 0ms when their turn arrives
     void import('../services/giftMediaCache').then(({ downloadGiftToLocalCache }) => {
@@ -232,7 +270,8 @@ export const LiveStreamScreen: React.FC = () => {
 
     setActiveGiftAnimations((current) => {
       if (current.some((item) => item.id === incoming.id)) return current;
-      if (current.length < MAX_CONCURRENT_LIVE_GIFTS) {
+      const maxConcurrent = getMaxConcurrentLiveGifts();
+      if (current.length < maxConcurrent) {
         const now = Date.now();
         liveGiftStartedAtRef.current.set(incoming.id, now);
         liveGiftHeartbeatsRef.current.set(incoming.id, now);
@@ -243,7 +282,7 @@ export const LiveStreamScreen: React.FC = () => {
       }
       return current;
     });
-  }, []);
+  }, [getMaxConcurrentLiveGifts]);
 
   const handleGiftOverlayComplete = useCallback((completedEventId?: string) => {
     setActiveGiftAnimations((current) => {
@@ -253,7 +292,8 @@ export const LiveStreamScreen: React.FC = () => {
       liveGiftHeartbeatsRef.current.delete(targetId);
       liveGiftDurationMapRef.current.delete(targetId);
       const remaining = current.filter((item) => item.id !== targetId);
-      while (remaining.length < MAX_CONCURRENT_LIVE_GIFTS && giftQueueRef.current.length > 0) {
+      const maxConcurrent = getMaxConcurrentLiveGifts();
+      while (remaining.length < maxConcurrent && giftQueueRef.current.length > 0) {
         const nextQueued = giftQueueRef.current.shift();
         if (nextQueued && !remaining.some((item) => item.id === nextQueued.id)) {
           const now = Date.now();
@@ -271,7 +311,7 @@ export const LiveStreamScreen: React.FC = () => {
       }
       return remaining;
     });
-  }, []);
+  }, [getMaxConcurrentLiveGifts]);
 
   const handleLiveGiftDurationDetected = useCallback((eventId: string, durationMs: number) => {
     if (Number.isFinite(durationMs) && durationMs > 0) {
@@ -2598,7 +2638,7 @@ export const LiveStreamScreen: React.FC = () => {
         )}
       </div>
 
-      {/* Ultra-Fast Isolated Virtual Gifts Drawer Modal (60fps GPU scroll, zero PullToRefresh interference) */}
+      {/* Ultra-Fast Isolated Virtual Gifts Drawer Modal (Play All / Play One by One + Continuous Combo) */}
       <FastGiftDrawer
         isOpen={showGiftDrawer}
         mode="live"
@@ -2607,9 +2647,16 @@ export const LiveStreamScreen: React.FC = () => {
         coins={coins}
         recipientLabel={giftRecipientUser ? `To: ${giftRecipientUser.displayName}` : 'To Host 👑'}
         quantityMultiplier={giftQuantityMultiplier}
+        playbackMode={giftPlaybackMode}
+        onChangePlaybackMode={handleChangeGiftPlaybackMode}
         onSelectGift={setSelectedGift}
         onSelectQuantity={setGiftQuantityMultiplier}
-        onSend={() => handleSendSelectedGift()}
+        onSend={(opts) => {
+          handleSendSelectedGift();
+          if (!opts?.keepDrawerOpen) {
+            setShowGiftDrawer(false);
+          }
+        }}
         onClose={() => {
           setShowGiftDrawer(false);
           setGiftRecipientUser(null);

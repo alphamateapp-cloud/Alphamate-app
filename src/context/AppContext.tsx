@@ -502,8 +502,11 @@ interface AppContextType {
   myStories: StoryItem[];
   addMyStory: (story: {
     mediaUrl: string;
+    mediaType?: 'image' | 'video';
     caption?: string;
     musicTitle?: string;
+    musicArtist?: string;
+    musicUrl?: string;
     backgroundColor?: string;
     stickers?: string[];
   }) => void;
@@ -1547,13 +1550,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (!fresh) return currentActive;
         const currentTs = Number(currentActive.lastSeenAtMs || 0);
         const freshTs = Number(fresh.lastSeenAtMs || 0);
-        if (seatMutationInFlightRef.current.has(currentActive.id) || freshTs < currentTs) {
+        const currentSeatVer = Number((currentActive as any).seatVersion || 0);
+        const freshSeatVer = Number((fresh as any).seatVersion || 0);
+        const isStaleSeatsSnapshot =
+          seatMutationInFlightRef.current.has(currentActive.id) ||
+          (currentSeatVer > 0 && freshSeatVer < currentSeatVer) ||
+          (freshSeatVer === currentSeatVer && freshTs < currentTs);
+        if (isStaleSeatsSnapshot) {
           return {
             ...currentActive,
             ...fresh,
             seats: currentActive.seats,
+            seatVersion: Math.max(currentSeatVer, freshSeatVer),
             lastSeenAtMs: Math.max(currentTs, freshTs),
-          };
+          } as PartyRoom;
         }
         return { ...currentActive, ...fresh };
       });
@@ -1831,6 +1841,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       viewsCount: Math.max(0, reel.viewsCount || 0),
       musicTitle: reel.musicTitle,
       musicArtist: reel.musicArtist,
+      musicUrl: reel.musicUrl,
       isLiked: likedSet.has(reel.id) || prevLikedById.get(reel.id) === true,
       feedCategory: 'For You',
       timestamp: reel.createdAt ? new Date(reel.createdAt).toLocaleDateString() : 'Just now',
@@ -2186,6 +2197,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         viewsCount: Math.max(0, reel.viewsCount || 0),
         musicTitle: reel.musicTitle,
         musicArtist: reel.musicArtist,
+        musicUrl: reel.musicUrl,
         isLiked: false,
         feedCategory: 'For You',
         timestamp: reel.createdAt ? new Date(reel.createdAt).toLocaleDateString() : 'Just now',
@@ -4829,6 +4841,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       newHistory.pop();
       const prevScreen = newHistory[newHistory.length - 1];
       setScreenHistory(newHistory);
+      if (prevScreen === 'party_room' && activePartyRoom) {
+        setIsPartyMinimized(false);
+      }
       setCurrentScreenState(prevScreen);
       syncBrowserUrlForScreen(prevScreen);
     } else {
@@ -6866,12 +6881,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             activeViewers: nextViewers,
           };
           setPartyRooms((prev) => prev.map((r) => (r.id === roomToClose.id ? updatedRoom : r)));
-          // Only update discovery if room isn't already closing after Host Left
+          // Only update discovery if room isn't already closing after Host Left.
+          // Do NOT overwrite whole seats over WS; let the atomic Firestore seat transaction be the sole source of truth.
           if (roomToClose.isHostPresent !== false) {
             realtimeSocket.announcePartyRoom({
               id: roomToClose.id,
               ...(roomToClose.sessionId ? { sessionId: roomToClose.sessionId } : {}),
-              seats: vacatedSeats,
               activeViewers: nextViewers,
             });
             if (mySeated) {
@@ -7028,7 +7043,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const updated: PartyRoom = { ...activePartyRoom, level };
     setActivePartyRoom(updated);
     setPartyRooms((prev) => prev.map((r) => (r.id === updated.id ? updated : r)));
-    syncPartyRoomToFirestore(updated).catch(() => {});
+    // Update ONLY level field so concurrent guest seat changes are never overwritten
+    updatePartyRoomFields(updated.id, { level, lastSeenAtMs: Date.now() }).catch(() => {});
   };
 
   const toggleSeat = async (seatIndex: number): Promise<{ success: boolean; reason?: string }> => {
@@ -7043,12 +7059,70 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const isLeaving = userSeatIndex === seatIndex;
     const effectiveUser = auth.currentUser?.uid ? { ...currentUser, id: auth.currentUser.uid } : currentUser;
-    const targetServerSeat = Array.isArray(room.seats)
-      ? room.seats.find((s: any) => Number(s.seatIndex) === seatIndex)
-      : null;
+    const prevSeatsSnapshot = Array.isArray(room.seats) ? room.seats.map((s: any) => ({ ...s })) : [];
+    const targetServerSeat = prevSeatsSnapshot.find((s: any) => Number(s.seatIndex) === seatIndex) || null;
+
+    if (!isLeaving) {
+      if (targetServerSeat?.isLocked) {
+        return { success: false, reason: 'SEAT_LOCKED' };
+      }
+      if (targetServerSeat?.user && targetServerSeat.user.id !== effectiveUser.id) {
+        return { success: false, reason: 'SEAT_OCCUPIED' };
+      }
+    }
+
     const nextSeatMuted = isLeaving ? false : Boolean(targetServerSeat?.isHostMuted);
 
+    // INSTANT OPTIMISTIC VISUAL SEATING (<16ms UI response when clicking an open unlocked seat).
+    // Keep seatMutationInFlightRef active so remote snapshots cannot overwrite our optimistic seat mid-flight,
+    // and defer userSeatIndex (which triggers Agora publisher token fetch) until Firestore transaction commits.
+    const buildOptimisticSeats = () => {
+      const totalCap = room.level === 4 ? 16 : room.level === 3 ? 12 : room.level === 1 ? 4 : 8;
+      const base = [...prevSeatsSnapshot];
+      for (let i = 0; i < totalCap; i++) {
+        if (!base.some((s: any) => Number(s.seatIndex) === i)) {
+          base.push({
+            seatIndex: i,
+            user: null,
+            isMuted: false,
+            isHostMuted: false,
+            isLocked: false,
+            isSpeaking: false,
+            receivedCoins: 0,
+          });
+        }
+      }
+      return base.map((s: any) => {
+        if (isLeaving) {
+          if (Number(s.seatIndex) === seatIndex || s.user?.id === effectiveUser.id) {
+            return { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false };
+          }
+          return s;
+        }
+        if (Number(s.seatIndex) === seatIndex) {
+          return {
+            ...s,
+            user: effectiveUser,
+            isSpeaking: false,
+            isMuted: nextSeatMuted,
+          };
+        }
+        if (s.user?.id === effectiveUser.id) {
+          return { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false };
+        }
+        return s;
+      });
+    };
+
+    const optimisticSeats = buildOptimisticSeats();
+    const optimisticTs = Date.now();
     seatMutationInFlightRef.current.add(room.id);
+    setActivePartyRoom((prev) =>
+      prev && prev.id === room.id
+        ? { ...prev, seats: optimisticSeats, lastSeenAtMs: optimisticTs }
+        : prev
+    );
+
     try {
       // Commit atomically in Firestore BEFORE flipping userSeatIndex / Agora role so
       // /api/agora/party/rooms/:roomId/token always sees the committed seat & issues a publisher token.
@@ -7063,13 +7137,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (result.success && result.seats) {
         const committedSeats = result.seats;
         const nowMs = Date.now();
-        const verifiedRoom: PartyRoom = { ...room, seats: committedSeats, lastSeenAtMs: nowMs };
+        const committedVersion = Number(result.seatVersion || 0);
+        const verifiedRoom: PartyRoom = {
+          ...room,
+          seats: committedSeats,
+          lastSeenAtMs: nowMs,
+          ...(committedVersion > 0 ? { seatVersion: committedVersion } : {}),
+        } as PartyRoom;
         setActivePartyRoom((prev) =>
-          prev && prev.id === room.id ? { ...prev, seats: committedSeats, lastSeenAtMs: nowMs } : verifiedRoom
+          prev && prev.id === room.id
+            ? ({
+                ...prev,
+                seats: committedSeats,
+                lastSeenAtMs: nowMs,
+                ...(committedVersion > 0 ? { seatVersion: committedVersion } : {}),
+              } as PartyRoom)
+            : verifiedRoom
         );
         setPartyRooms((prev) =>
           prev.map((item) =>
-            item.id === room.id ? { ...item, seats: committedSeats, lastSeenAtMs: nowMs } : item
+            item.id === room.id
+              ? ({
+                  ...item,
+                  seats: committedSeats,
+                  lastSeenAtMs: nowMs,
+                  ...(committedVersion > 0 ? { seatVersion: committedVersion } : {}),
+                } as PartyRoom)
+              : item
           )
         );
         const mySeat = committedSeats.find((s: any) => s.user?.id === effectiveUser.id);
@@ -7079,16 +7173,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         } else {
           setIsMicMuted(false);
         }
-        realtimeSocket.announcePartyRoom({
-          id: room.id,
-          seats: result.seats,
-          lastSeenAtMs: nowMs,
-        });
         return { success: true };
       }
 
+      // Roll back optimistic seat on genuine Firestore rejection (locked / occupied / restricted)
+      setActivePartyRoom((prev) =>
+        prev && prev.id === room.id ? { ...prev, seats: prevSeatsSnapshot } : prev
+      );
       console.warn('Party seat update rejected:', result.reason);
       return { success: false, reason: result.reason || 'REJECTED' };
+    } catch (err) {
+      setActivePartyRoom((prev) =>
+        prev && prev.id === room.id ? { ...prev, seats: prevSeatsSnapshot } : prev
+      );
+      console.warn('Party seat update error:', err);
+      return { success: false, reason: 'FIRESTORE_ERROR' };
     } finally {
       seatMutationInFlightRef.current.delete(room.id);
     }
@@ -7400,16 +7499,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const addMyStory = (storyData: {
     mediaUrl: string;
+    mediaType?: 'image' | 'video';
     caption?: string;
     musicTitle?: string;
+    musicArtist?: string;
+    musicUrl?: string;
     backgroundColor?: string;
     stickers?: string[];
   }) => {
     const newStory: StoryItem = {
       id: `story_me_${Date.now()}`,
       mediaUrl: storyData.mediaUrl,
+      mediaType: storyData.mediaType,
       caption: storyData.caption,
       musicTitle: storyData.musicTitle,
+      musicArtist: storyData.musicArtist,
+      musicUrl: storyData.musicUrl,
       backgroundColor: storyData.backgroundColor,
       stickers: storyData.stickers,
       createdAt: 'Just now',

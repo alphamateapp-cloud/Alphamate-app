@@ -197,6 +197,7 @@ export interface Reel {
   sharesCount: number;
   musicTitle?: string;
   musicArtist?: string;
+  musicUrl?: string;
   visibility: 'public' | 'private' | 'friends';
   status: 'active' | 'archived' | 'deleted';
   postType?: 'video' | 'photo' | 'text' | 'post';
@@ -217,6 +218,9 @@ export interface UploadReelInput {
   caption: string;
   tags: string[];
   thumbnailUrl?: string;
+  musicTitle?: string;
+  musicArtist?: string;
+  musicUrl?: string;
   visibility?: 'public' | 'private' | 'friends';
   creator: ReelCreatorInfo;
   onProgress?: (percent: number, stage?: string) => void;
@@ -231,6 +235,7 @@ export interface PublishPhotoPostInput {
   fontStyle?: 'sans' | 'serif' | 'script' | 'neon';
   musicTitle?: string;
   musicArtist?: string;
+  musicUrl?: string;
   tags: string[];
   visibility?: 'public' | 'private' | 'friends';
   creator: ReelCreatorInfo;
@@ -245,6 +250,7 @@ export interface PublishTextPostInput {
   fontStyle?: 'sans' | 'serif' | 'script' | 'neon';
   musicTitle?: string;
   musicArtist?: string;
+  musicUrl?: string;
   tags: string[];
   visibility?: 'public' | 'private' | 'friends';
   creator: ReelCreatorInfo;
@@ -992,6 +998,9 @@ export async function saveReelMetadataToFirestore(
     caption: input.caption.trim().slice(0, 2000),
     tags: (input.tags || []).slice(0, 15),
     ...(safeThumbnailUrl ? { thumbnailUrl: safeThumbnailUrl } : {}),
+    ...(input.musicTitle ? { musicTitle: input.musicTitle.slice(0, 128) } : {}),
+    ...(input.musicArtist ? { musicArtist: input.musicArtist.slice(0, 128) } : {}),
+    ...(input.musicUrl ? { musicUrl: input.musicUrl.slice(0, 1400) } : {}),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
     likesCount: 0,
@@ -1096,6 +1105,7 @@ export async function publishPhotoPost(
     ...(input.fontStyle ? { fontStyle: input.fontStyle } : {}),
     ...(input.musicTitle ? { musicTitle: input.musicTitle.slice(0, 128) } : {}),
     ...(input.musicArtist ? { musicArtist: input.musicArtist.slice(0, 128) } : {}),
+    ...(input.musicUrl ? { musicUrl: input.musicUrl.slice(0, 1400) } : {}),
     tags: (input.tags || []).slice(0, 15),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1158,6 +1168,7 @@ export async function publishTextPost(
     isTextOnPhoto: false,
     ...(input.musicTitle ? { musicTitle: input.musicTitle.slice(0, 128) } : {}),
     ...(input.musicArtist ? { musicArtist: input.musicArtist.slice(0, 128) } : {}),
+    ...(input.musicUrl ? { musicUrl: input.musicUrl.slice(0, 1400) } : {}),
     tags: (input.tags || []).slice(0, 15),
     createdAt: serverTimestamp(),
     updatedAt: serverTimestamp(),
@@ -1269,6 +1280,7 @@ function normalizeFirestoreReelDoc(id: string, data: Record<string, any>, fallba
     sharesCount: Math.max(0, Number(data.sharesCount ?? 0) || 0),
     musicTitle: typeof data.musicTitle === 'string' ? data.musicTitle : undefined,
     musicArtist: typeof data.musicArtist === 'string' ? data.musicArtist : undefined,
+    musicUrl: typeof data.musicUrl === 'string' ? data.musicUrl : undefined,
     visibility:
       data.visibility === 'private' || data.visibility === 'friends' ? data.visibility : 'public',
     status: data.status === 'archived' || data.status === 'deleted' ? data.status : 'active',

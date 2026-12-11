@@ -12,6 +12,9 @@ import {
   updatePartyRoomHeartbeat,
   togglePartySeatLockInFirestore,
   setAllPartySeatsLockInFirestore,
+  mutatePartySeatsAtomic,
+  updatePartySeatMuteAtomic,
+  incrementPartySeatCoinsAtomic,
   saveHostPartySettingsToFirestore,
   getCanonicalPartyRoomId,
   HOST_LEFT_AUTO_CLOSE_MS,
@@ -69,7 +72,7 @@ import {
   VoiceFilterPresetId,
 } from '../services/audioFilter';
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
-import { FastGiftDrawer } from '../components/live/FastGiftDrawer';
+import { FastGiftDrawer, FastGiftSendOptions, GiftPlaybackMode } from '../components/live/FastGiftDrawer';
 import { downloadGiftToLocalCache, hydrateGiftMediaCacheIndex } from '../services/giftMediaCache';
 import { resolveGiftWithOfficialCatalog } from '../services/giftAnimationEngine';
 import {
@@ -286,6 +289,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     setUserSeatIndex,
     isMicMuted,
     setIsMicMuted,
+    isPartyMinimized,
     setIsPartyMinimized,
     broadAdminConfig,
     currentUser,
@@ -666,7 +670,21 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     audioFilter.getPreset()
   );
   const [partyGivers, setPartyGivers] = useState<PartyLeaderboardEntry[]>([]);
-  const MAX_CONCURRENT_PARTY_GIFTS = 1;
+  const [giftPlaybackMode, setGiftPlaybackMode] = useState<GiftPlaybackMode>(() => {
+    try {
+      return localStorage.getItem('alphamate_party_gift_playback_mode') === 'all'
+        ? 'all'
+        : 'sequential';
+    } catch {
+      return 'sequential';
+    }
+  });
+  const giftPlaybackModeRef = useRef<GiftPlaybackMode>(giftPlaybackMode);
+  giftPlaybackModeRef.current = giftPlaybackMode;
+  const getMaxConcurrentPartyGifts = useCallback(
+    () => (giftPlaybackModeRef.current === 'all' ? 3 : 1),
+    []
+  );
   const [activePartyGiftAnimations, setActivePartyGiftAnimations] = useState<ActiveGiftEvent[]>([]);
   const partyGiftQueueRef = useRef<ActiveGiftEvent[]>([]);
   const seenPartyGiftEventIdsRef = useRef<Set<string>>(new Set());
@@ -721,13 +739,40 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     });
   }, []);
 
+  const handleChangeGiftPlaybackMode = useCallback((nextMode: GiftPlaybackMode) => {
+    giftPlaybackModeRef.current = nextMode;
+    setGiftPlaybackMode(nextMode);
+    try {
+      localStorage.setItem('alphamate_party_gift_playback_mode', nextMode);
+    } catch {
+      // ignore storage errors
+    }
+    if (nextMode === 'all') {
+      // Immediately release queued gifts up to 3 simultaneous lanes
+      setActivePartyGiftAnimations((current) => {
+        const next = [...current];
+        while (next.length < 3 && partyGiftQueueRef.current.length > 0) {
+          const queued = partyGiftQueueRef.current.shift();
+          if (queued && !next.some((item) => item.id === queued.id)) {
+            const now = Date.now();
+            partyGiftStartedAtRef.current.set(queued.id, now);
+            partyGiftHeartbeatsRef.current.set(queued.id, now);
+            next.push(queued);
+          }
+        }
+        return next;
+      });
+    }
+  }, []);
+
   const enqueuePartyGiftAnimation = useCallback((incoming: ActiveGiftEvent) => {
     // Proactively pre-download into local Blob cache so queued gifts play with 0ms buffering on their turn
     void downloadGiftToLocalCache(incoming.gift);
 
     setActivePartyGiftAnimations((current) => {
       if (current.some((item) => item.id === incoming.id)) return current;
-      if (current.length < MAX_CONCURRENT_PARTY_GIFTS) {
+      const maxConcurrent = getMaxConcurrentPartyGifts();
+      if (current.length < maxConcurrent) {
         const now = Date.now();
         partyGiftStartedAtRef.current.set(incoming.id, now);
         partyGiftHeartbeatsRef.current.set(incoming.id, now);
@@ -738,7 +783,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       }
       return current;
     });
-  }, []);
+  }, [getMaxConcurrentPartyGifts]);
 
   const handlePartyGiftOverlayComplete = useCallback((completedEventId?: string) => {
     setActivePartyGiftAnimations((current) => {
@@ -748,7 +793,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       partyGiftHeartbeatsRef.current.delete(targetId);
       partyGiftDurationMapRef.current.delete(targetId);
       const remaining = current.filter((item) => item.id !== targetId);
-      while (remaining.length < MAX_CONCURRENT_PARTY_GIFTS && partyGiftQueueRef.current.length > 0) {
+      const maxConcurrent = getMaxConcurrentPartyGifts();
+      while (remaining.length < maxConcurrent && partyGiftQueueRef.current.length > 0) {
         const nextQueued = partyGiftQueueRef.current.shift();
         if (nextQueued && !remaining.some((item) => item.id === nextQueued.id)) {
           const now = Date.now();
@@ -764,7 +810,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       }
       return remaining;
     });
-  }, []);
+  }, [getMaxConcurrentPartyGifts]);
 
   const handlePartyGiftDurationDetected = useCallback((eventId: string, durationMs: number) => {
     if (Number.isFinite(durationMs) && durationMs > 0) {
@@ -2267,7 +2313,6 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       if (res.seats) {
         realtimeSocket.announcePartyRoom({
           id: activePartyRoom.id,
-          seats: res.seats,
           allSeatsLocked: shouldLock,
           lastSeenAtMs: Date.now(),
         });
@@ -2358,15 +2403,16 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     const nextKicked = Array.from(new Set([...kickedUserIds, targetUserId]));
     setKickedUserIds(nextKicked);
 
-    const updatedSeats = (activePartyRoom.seats || []).map((s) =>
-      s.user?.id === targetUserId || s.user?.displayName === targetDisplayName
-        ? { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false }
-        : s
-    );
-
-    await updatePartyRoomFields(activePartyRoom.id, {
-      kickedUserIds: nextKicked,
-      seats: updatedSeats,
+    await mutatePartySeatsAtomic(activePartyRoom.id, (seats, roomData) => {
+      const mergedKicked = Array.from(
+        new Set([...(Array.isArray(roomData.kickedUserIds) ? roomData.kickedUserIds : []), targetUserId])
+      );
+      const nextSeats = seats.map((s) =>
+        s.user?.id === targetUserId || s.user?.displayName === targetDisplayName
+          ? { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false }
+          : s
+      );
+      return { seats: nextSeats, extraFields: { kickedUserIds: mergedKicked } };
     }).catch(() => {});
     await deleteDoc(doc(db, 'partyRooms', activePartyRoom.id, 'voiceParticipants', targetUserId)).catch(() => {});
 
@@ -2393,16 +2439,22 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     setBlockedUserIds(nextBlocked);
     setKickedUserIds(nextKicked);
 
-    const updatedSeats = (activePartyRoom.seats || []).map((s) =>
-      s.user?.id === targetUserId || s.user?.displayName === targetDisplayName
-        ? { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false }
-        : s
-    );
-
-    await updatePartyRoomFields(activePartyRoom.id, {
-      blockedUserIds: nextBlocked,
-      kickedUserIds: nextKicked,
-      seats: updatedSeats,
+    await mutatePartySeatsAtomic(activePartyRoom.id, (seats, roomData) => {
+      const mergedBlocked = Array.from(
+        new Set([...(Array.isArray(roomData.blockedUserIds) ? roomData.blockedUserIds : []), targetUserId])
+      );
+      const mergedKicked = Array.from(
+        new Set([...(Array.isArray(roomData.kickedUserIds) ? roomData.kickedUserIds : []), targetUserId])
+      );
+      const nextSeats = seats.map((s) =>
+        s.user?.id === targetUserId || s.user?.displayName === targetDisplayName
+          ? { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false }
+          : s
+      );
+      return {
+        seats: nextSeats,
+        extraFields: { blockedUserIds: mergedBlocked, kickedUserIds: mergedKicked },
+      };
     }).catch(() => {});
     await deleteDoc(doc(db, 'partyRooms', activePartyRoom.id, 'voiceParticipants', targetUserId)).catch(() => {});
 
@@ -2429,17 +2481,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       return;
     }
     const nextMuted = !seat.isMuted;
-    const updatedSeats = activePartyRoom.seats.map((s) =>
-      Number(s.seatIndex) === seatIndex
-        ? {
-            ...s,
-            isMuted: nextMuted,
-            isHostMuted: nextMuted,
-            isSpeaking: nextMuted ? false : s.isSpeaking,
-          }
-        : s
-    );
-    await updatePartyRoomFields(activePartyRoom.id, { seats: updatedSeats }).catch(() => {});
+    await updatePartySeatMuteAtomic(
+      activePartyRoom.id,
+      seatIndex,
+      seat.user.id,
+      nextMuted,
+      nextMuted
+    ).catch(() => {});
     await updateDoc(doc(db, 'partyRooms', activePartyRoom.id, 'voiceParticipants', seat.user.id), {
       isMuted: nextMuted,
     }).catch(() => {});
@@ -2460,12 +2508,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       showToast('Cannot remove the room Host! 👑');
       return;
     }
-    const updatedSeats = (activePartyRoom.seats || []).map((s) =>
-      Number(s.seatIndex) === seatIndex || s.user?.id === targetUser.id
-        ? { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false }
-        : s
-    );
-    await updatePartyRoomFields(activePartyRoom.id, { seats: updatedSeats }).catch(() => {});
+    await mutatePartySeatsAtomic(activePartyRoom.id, (seats) => ({
+      seats: seats.map((s) =>
+        s.user?.id === targetUser.id || (Number(s.seatIndex) === seatIndex && s.user?.id === targetUser.id)
+          ? { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false }
+          : s
+      ),
+    })).catch(() => {});
     await deleteDoc(
       doc(db, 'partyRooms', activePartyRoom.id, 'voiceParticipants', targetUser.id)
     ).catch(() => {});
@@ -2488,13 +2537,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     const guestIdsToMute = activePartyRoom.seats
       .filter((s) => s.user && s.user.id !== activePartyRoom.host.id)
       .map((s) => s.user!.id);
-    const updatedSeats = activePartyRoom.seats.map((s) => {
-      if (s.user && s.user.id !== activePartyRoom.host.id) {
-        return { ...s, isMuted: true, isHostMuted: true, isSpeaking: false };
-      }
-      return s;
-    });
-    await updatePartyRoomFields(activePartyRoom.id, { seats: updatedSeats }).catch(() => {});
+    await mutatePartySeatsAtomic(activePartyRoom.id, (seats) => ({
+      seats: seats.map((s) =>
+        s.user && s.user.id !== activePartyRoom.host.id
+          ? { ...s, isMuted: true, isHostMuted: true, isSpeaking: false }
+          : s
+      ),
+    })).catch(() => {});
     await Promise.all(
       guestIdsToMute.map((uid) =>
         updateDoc(doc(db, 'partyRooms', activePartyRoom.id, 'voiceParticipants', uid), {
@@ -2520,13 +2569,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     const guestIdsToUnmute = activePartyRoom.seats
       .filter((s) => s.user && s.user.id !== activePartyRoom.host.id)
       .map((s) => s.user!.id);
-    const updatedSeats = activePartyRoom.seats.map((s) => {
-      if (s.user && s.user.id !== activePartyRoom.host.id) {
-        return { ...s, isMuted: false, isHostMuted: false };
-      }
-      return s;
-    });
-    await updatePartyRoomFields(activePartyRoom.id, { seats: updatedSeats }).catch(() => {});
+    await mutatePartySeatsAtomic(activePartyRoom.id, (seats) => ({
+      seats: seats.map((s) =>
+        s.user && s.user.id !== activePartyRoom.host.id
+          ? { ...s, isMuted: false, isHostMuted: false }
+          : s
+      ),
+    })).catch(() => {});
     await Promise.all(
       guestIdsToUnmute.map((uid) =>
         updateDoc(doc(db, 'partyRooms', activePartyRoom.id, 'voiceParticipants', uid), {
@@ -2566,42 +2615,29 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       showToast('Host already occupies the Host throne! 👑');
       return;
     }
-    const maxSeats = getNormalSeatCountForLevel(partyLevel);
-    const existingSeats = Array.isArray(activePartyRoom.seats) ? activePartyRoom.seats : [];
-    const normalizedSeats: PartySeat[] = Array.from({ length: maxSeats }, (_, idx) => {
-      const found = existingSeats.find((s) => Number(s.seatIndex) === idx);
-      const base: PartySeat = found
-        ? { ...found }
-        : {
-            seatIndex: idx,
-            user: null,
-            isMuted: false,
-            isHostMuted: false,
-            isLocked: false,
-            isSpeaking: false,
-            receivedCoins: 0,
-          };
-      // Vacate any normal seat currently held by this viewer
-      if (base.user?.id === viewer.id) {
-        return { ...base, user: null, isMuted: false, isHostMuted: false, isSpeaking: false };
-      }
-      return base;
-    });
-
-    const existingVip = existingSeats.find((s) => Number(s.seatIndex) === VIP_GUEST_SEAT_INDEX);
-    const assignedVipSeat: PartySeat = {
-      seatIndex: VIP_GUEST_SEAT_INDEX,
-      user: viewer,
-      isMuted: false,
-      isHostMuted: false,
-      isLocked: false,
-      isVipGuest: true,
-      isSpeaking: false,
-      receivedCoins: Number(existingVip?.receivedCoins) || 0,
-    };
-
-    const updatedSeats = [...normalizedSeats, assignedVipSeat];
-    await updatePartyRoomFields(activePartyRoom.id, { seats: updatedSeats }).catch(() => {});
+    let wasVipEmpty = true;
+    await mutatePartySeatsAtomic(activePartyRoom.id, (seats) => {
+      const existingVip = seats.find((s) => Number(s.seatIndex) === VIP_GUEST_SEAT_INDEX);
+      wasVipEmpty = !existingVip?.user;
+      const cleaned = seats
+        .filter((s) => Number(s.seatIndex) !== VIP_GUEST_SEAT_INDEX)
+        .map((s) =>
+          s.user?.id === viewer.id
+            ? { ...s, user: null, isMuted: false, isHostMuted: false, isSpeaking: false }
+            : s
+        );
+      const assignedVipSeat: PartySeat = {
+        seatIndex: VIP_GUEST_SEAT_INDEX,
+        user: viewer,
+        isMuted: false,
+        isHostMuted: false,
+        isLocked: false,
+        isVipGuest: true,
+        isSpeaking: false,
+        receivedCoins: Number(existingVip?.receivedCoins) || 0,
+      };
+      return { seats: [...cleaned, assignedVipSeat] };
+    }).catch(() => {});
     if (viewer.id && viewer.id !== currentUser.id) {
       sendNotificationToUser({
         recipientId: viewer.id,
@@ -2613,7 +2649,6 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         roomId: activePartyRoom.id,
       }).catch(() => {});
     }
-    const wasVipEmpty = !existingVip?.user;
     if (wasVipEmpty) {
       triggerSeatPopInEffect(VIP_GUEST_SEAT_INDEX, viewer.id, 0.78);
     }
@@ -2672,73 +2707,57 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
   const handleInviteViewerToSeat = async (viewer: User) => {
     if (!activePartyRoom || !canModerate) return;
-    const maxSeats = getNormalSeatCountForLevel(partyLevel);
-    const seatPool = Array.from({ length: maxSeats }, (_, idx) => {
-      const found = activePartyRoom.seats.find((s) => Number(s.seatIndex) === idx);
-      return (
-        found || {
-          seatIndex: idx,
-          user: null,
-          isMuted: false,
-          isHostMuted: false,
-          isLocked: false,
-          isSpeaking: false,
-          receivedCoins: 0,
-        }
+    let assignedSeatIndex = -1;
+    const res = await mutatePartySeatsAtomic(activePartyRoom.id, (seats, roomData) => {
+      const levelCap =
+        roomData.level === 4 ? 16 : roomData.level === 3 ? 12 : roomData.level === 1 ? 4 : 8;
+      // If viewer is already seated on a normal seat, keep them where they are unless empty seat needed
+      const emptySeat = seats.find(
+        (s) => Number(s.seatIndex) >= 0 && Number(s.seatIndex) < levelCap && !s.user && !s.isLocked
       );
+      if (!emptySeat) return null;
+      assignedSeatIndex = Number(emptySeat.seatIndex);
+      const nextSeats = seats.map((s) => {
+        if (Number(s.seatIndex) === assignedSeatIndex) {
+          return {
+            ...s,
+            seatIndex: assignedSeatIndex,
+            user: viewer,
+            isMuted: false,
+            isHostMuted: false,
+            isSpeaking: false,
+          };
+        }
+        if (s.user?.id === viewer.id) {
+          return { ...s, user: null, isMuted: false, isHostMuted: false, isSpeaking: false };
+        }
+        return s;
+      });
+      return { seats: nextSeats };
     });
-    const emptySeatIndex = seatPool.findIndex((s) => s.user === null && !s.isLocked);
-    if (emptySeatIndex === -1) {
+    if (!res.success || assignedSeatIndex < 0) {
       showToast('No open unlocked seats available!');
       return;
     }
-    const existingVipSeat = activePartyRoom.seats.find(
-      (s) => Number(s.seatIndex) === VIP_GUEST_SEAT_INDEX
-    );
-    const updatedNormalSeats = seatPool.map((s) => {
-      if (Number(s.seatIndex) === emptySeatIndex) {
-        return {
-          ...s,
-          seatIndex: emptySeatIndex,
-          user: viewer,
-          isMuted: false,
-          isHostMuted: false,
-          isSpeaking: false,
-        };
-      }
-      if (s.user?.id === viewer.id) {
-        return { ...s, user: null, isMuted: false, isHostMuted: false, isSpeaking: false };
-      }
-      return s;
-    });
-    const preservedVipSeat = existingVipSeat
-      ? existingVipSeat.user?.id === viewer.id
-        ? { ...existingVipSeat, user: null, isMuted: false, isHostMuted: false, isSpeaking: false }
-        : existingVipSeat
-      : null;
-    const updatedSeats = preservedVipSeat
-      ? [...updatedNormalSeats, preservedVipSeat]
-      : updatedNormalSeats;
-    await updatePartyRoomFields(activePartyRoom.id, { seats: updatedSeats }).catch(() => {});
     if (viewer.id && viewer.id !== currentUser.id) {
       sendNotificationToUser({
         recipientId: viewer.id,
         type: 'party_invite',
         category: 'partyInvites',
-        title: `🎙️ You were invited to Seat ${emptySeatIndex + 1}!`,
+        title: `🎙️ You were invited to Seat ${assignedSeatIndex + 1}!`,
         message: `${currentUser.displayName} invited you to speak in "${activePartyRoom.title || 'Party Room'}".`,
         screen: 'party_room',
         roomId: activePartyRoom.id,
       }).catch(() => {});
     }
     setShowViewersModal(false);
-    showToast(`Invited ${viewer.displayName} to Seat ${emptySeatIndex + 1}! 🎙️`);
+    showToast(`Invited ${viewer.displayName} to Seat ${assignedSeatIndex + 1}! 🎙️`);
     setChatItems((prev) => [
       ...prev,
       {
         id: `sys_invite_${Date.now()}`,
         sender: { displayName: 'System', avatar: '', isHost: false },
-        text: `🎙️ ${viewer.displayName} joined Seat ${emptySeatIndex + 1}!`,
+        text: `🎙️ ${viewer.displayName} joined Seat ${assignedSeatIndex + 1}!`,
         type: 'system',
       },
     ]);
@@ -3778,6 +3797,23 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     };
   }, [activePartyRoom?.id, activePartyRoom?.sessionId, effectiveUserId, partyVoiceRetryToken]);
 
+  // 1b. Auto-resume room audio whenever returning from Keep mode / Profile / Settings / Wallet
+  const prevMinimizedRef = useRef<boolean>(isPartyMinimized);
+  useEffect(() => {
+    const roomId = activePartyRoom?.id;
+    const wasMinimized = prevMinimizedRef.current;
+    prevMinimizedRef.current = isPartyMinimized;
+    if (!roomId) return;
+    if (wasMinimized && !isPartyMinimized) {
+      agoraPartyEngine.recoverConnectionIfNeeded(roomId, 'Returned from Keep mode');
+      agoraPartyEngine.resumeAudioPlayback();
+      unlockAllRemoteAudioPlayback().catch(() => {});
+      if (isSpeakerOnRef.current) {
+        agoraPartyEngine.setSpeaker(true).catch(() => {});
+      }
+    }
+  }, [isPartyMinimized, activePartyRoom?.id, unlockAllRemoteAudioPlayback]);
+
   // 2. Sync speaking / mic publish state inside the SAME Agora session when sitting, leaving seat, or muting.
   //    CRITICAL OPTIMIZATION: When only mute/unmute changes (canSpeak unchanged), toggle the mic track
   //    locally with zero HTTP token fetch or role-switch audio hiccup.
@@ -3832,10 +3868,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           if (isMicHardwareError) {
             if (!isUserHost && userSeatIndex !== null) {
               setIsMicMuted(true);
-              const mutedSeats = (activePartyRoom.seats || []).map((s) =>
-                Number(s.seatIndex) === userSeatIndex ? { ...s, isMuted: true, isSpeaking: false } : s
-              );
-              updatePartyRoomFields(roomId, { seats: mutedSeats }).catch(() => {});
+              updatePartySeatMuteAtomic(roomId, userSeatIndex, effectiveUserId, true).catch(() => {});
               showToast('Microphone permission required — seated with mic muted 🔇');
             } else {
               setIsHostMicMuted(true);
@@ -4428,8 +4461,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }
   };
 
-  // Send Virtual Gift (strictly validated and scoped to this activePartyRoom.id)
-  const handleSendSelectedGift = () => {
+  // Send Virtual Gift (strictly validated, atomic seat coin increment, supports continuous Combo)
+  const handleSendSelectedGift = (options?: FastGiftSendOptions) => {
     if (!activePartyRoom?.id) return;
     const giftCost = selectedGift.costInCoins ?? selectedGift.coins;
     if (coins < giftCost) {
@@ -4438,6 +4471,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       );
       return;
     }
+
+    const comboNum = Math.max(1, Number(options?.comboCount || 1));
+    const keepDrawerOpen = Boolean(options?.keepDrawerOpen);
 
     const recipient = giftRecipientUser
       ? giftRecipientUser.displayName
@@ -4471,7 +4507,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       senderAvatar: currentUser.avatar,
       senderVipTier: currentUser.vipTier ?? 0,
       recipientName: recipient,
-      comboCount: 1,
+      comboCount: comboNum,
       quantity: 1,
       timestamp: now,
     });
@@ -4484,13 +4520,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       senderAvatar: currentUser.avatar,
       senderVipTier: currentUser.vipTier ?? 0,
       recipientName: recipient,
-      comboCount: 1,
+      comboCount: comboNum,
       quantity: 1,
       timestamp: now,
       roomId: activePartyRoom.id,
     });
 
     const giftMsgId = giftEventId;
+    const comboSuffix = comboNum > 1 ? ` (Combo x${comboNum})` : '';
     const giftMsg: ChatItem = {
       id: giftMsgId,
       sender: {
@@ -4500,7 +4537,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         vipTier: currentUser.vipTier ?? 0,
         level: currentUser.level ?? 0,
       },
-      text: `sent ${selectedGift.name} to ${recipient}`,
+      text: `sent ${selectedGift.name} to ${recipient}${comboSuffix}`,
       type: 'gift',
       giftName: selectedGift.name,
       giftIcon: selectedGift.icon,
@@ -4534,17 +4571,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       activePartyRoom.sessionId
     ).catch(() => {});
 
-    // Increment receivedCoins on targeted seated guest if recipient occupies a seat
-    const targetSeatIdx = (activePartyRoom.seats || []).findIndex(
+    // Atomically increment receivedCoins on targeted seated guest without touching any other seat
+    const isRecipientSeated = (activePartyRoom.seats || []).some(
       (s) => s.user && s.user.id === recipientId
     );
-    if (targetSeatIdx !== -1) {
-      const updatedSeats = activePartyRoom.seats.map((s, idx) =>
-        idx === targetSeatIdx
-          ? { ...s, receivedCoins: (Number(s.receivedCoins) || 0) + giftCost }
-          : s
-      );
-      updatePartyRoomFields(activePartyRoom.id, { seats: updatedSeats }).catch(() => {});
+    if (isRecipientSeated) {
+      incrementPartySeatCoinsAtomic(activePartyRoom.id, recipientId, giftCost).catch(() => {});
     }
 
     // Dynamically update Party Room Leaderboard
@@ -4583,9 +4615,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       setLeftRoomPKScore((prev) => prev + giftCost);
     }
 
-    setShowGiftDrawer(false);
-    setGiftRecipientUser(null);
-    showToast(`Sent ${selectedGift.name} to ${recipient}! 🎁`);
+    if (!keepDrawerOpen) {
+      setShowGiftDrawer(false);
+      setGiftRecipientUser(null);
+      showToast(`Sent ${selectedGift.name} to ${recipient}! 🎁`);
+    } else if (comboNum === 1 || comboNum % 5 === 0) {
+      showToast(`🔥 Combo x${comboNum} ${selectedGift.name} → ${recipient}!`);
+    }
   };
 
   // Seat Click handler (take empty seat / step down / lock / interact with occupied seat / VIP 1 Host-only controls)
@@ -5584,29 +5620,29 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                                 className="mb-1 flex flex-col items-start w-full max-w-[230px] pl-2 pr-2 py-1 rounded-lg bg-white/10 hover:bg-white/15 border-l-2 border-emerald-400 text-left transition-colors"
                                 title="Tap to jump to original message"
                               >
-                                <span className="text-[9.5px] font-extrabold text-emerald-300 truncate max-w-full">
+                                <span className="text-[10.5px] font-extrabold text-emerald-300 truncate max-w-full">
                                   ↩ {item.replyTo.senderName}
                                 </span>
-                                <span className="text-[10px] text-white/75 truncate max-w-full">
+                                <span className="text-[11px] text-white/80 truncate max-w-full">
                                   {item.replyTo.text}
                                 </span>
                               </button>
                             )}
 
-                            <div className="inline-flex items-center gap-1 flex-wrap">
+                            <div className="inline-flex items-center gap-1 flex-wrap leading-[1.35]">
                               {item.sender.isHost && (
-                                <span className="px-1 rounded bg-amber-500/25 text-amber-300 text-[8px] font-black border border-amber-400/35">
+                                <span className="px-1 rounded bg-amber-500/25 text-amber-300 text-[8.5px] font-black border border-amber-400/35">
                                   HOST
                                 </span>
                               )}
                               {item.sender.vipTier && item.sender.vipTier > 0 && (
-                                <span className="px-1 rounded bg-[#7928CA]/35 text-[#E9D5FF] text-[8px] font-black border border-[#A855F7]/35">
+                                <span className="px-1 rounded bg-[#7928CA]/35 text-[#E9D5FF] text-[8.5px] font-black border border-[#A855F7]/35">
                                   VIP{item.sender.vipTier}
                                 </span>
                               )}
                               {!item.isAiBot && <LevelBadgeIcon level={item.sender.level ?? 0} size="xs" />}
                               <span
-                                className={`font-bold text-[11px] shrink-0 ${
+                                className={`font-bold text-[13px] shrink-0 ${
                                   item.isAiBot ? 'text-indigo-200' : 'text-amber-200'
                                 }`}
                               >
@@ -5614,21 +5650,21 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                               </span>
 
                               {item.isAiBot ? (
-                                <span className="text-white text-[11px] break-words">{item.text}</span>
+                                <span className="text-white text-[13px] break-words">{item.text}</span>
                               ) : item.type === 'gift' ? (
-                                <span className="inline-flex items-center gap-1 text-amber-300 font-bold text-[10.5px]">
+                                <span className="inline-flex items-center gap-1 text-amber-300 font-bold text-[12.5px]">
                                   <span>{item.giftIcon}</span>
                                   <span>{item.text}</span>
-                                  <span className="text-white/90 text-[9px] tabular-nums">
+                                  <span className="text-white/90 text-[10.5px] tabular-nums">
                                     ({formatGiftNumber(item.giftCoins || 0)} 🪙)
                                   </span>
                                 </span>
                               ) : item.type === 'system' ? (
-                                <span className="text-emerald-200 font-medium text-[10.5px]">
+                                <span className="text-emerald-200 font-medium text-[12.5px]">
                                   {item.text}
                                 </span>
                               ) : item.type === 'host' ? (
-                                <span className="text-amber-100 font-semibold text-[11px] break-words">
+                                <span className="text-amber-100 font-semibold text-[13px] break-words">
                                   {splitTextWithMentions(item.text).map((seg, i) =>
                                     seg.isMention ? (
                                       <span key={i} className="text-cyan-300 font-black">
@@ -5640,7 +5676,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                                   )}
                                 </span>
                               ) : (
-                                <span className="text-white text-[11px] break-words">
+                                <span className="text-white text-[13px] break-words">
                                   {splitTextWithMentions(item.text).map((seg, i) =>
                                     seg.isMention ? (
                                       <span key={i} className="text-pink-300 font-black">
@@ -5806,12 +5842,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                         const nextMuted = !isMicMuted;
                         setIsMicMuted(nextMuted);
                         agoraPartyEngine.toggleMicrophone(!nextMuted);
-                        const updatedSeats = (activePartyRoom.seats || []).map((s) =>
-                          Number(s.seatIndex) === userSeatIndex ? { ...s, isMuted: nextMuted } : s
-                        );
-                        updatePartyRoomFields(activePartyRoom.id, { seats: updatedSeats }).catch(
-                          () => {}
-                        );
+                        updatePartySeatMuteAtomic(
+                          activePartyRoom.id,
+                          userSeatIndex,
+                          effectiveUserId,
+                          nextMuted
+                        ).catch(() => {});
                         showToast(nextMuted ? 'Mic Muted 🔇' : 'Mic Live 🎙️');
                       } else if (isHost) {
                         const nextMuted = !isHostMicMuted;
@@ -5841,11 +5877,6 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                       isMicLive ? <Mic className="w-4.5 h-4.5" /> : <MicOff className="w-4.5 h-4.5" />
                     ) : (
                       <Mic className="w-4.5 h-4.5" />
-                    )}
-                    {occupiedStageSpeakers > 0 && (
-                      <span className="absolute -top-1 -right-1 min-w-[16px] h-[16px] px-1 rounded-full bg-rose-500 text-white text-[9px] font-black flex items-center justify-center tabular-nums">
-                        {occupiedStageSpeakers}
-                      </span>
                     )}
                   </button>
 
@@ -5951,17 +5982,26 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           roomTitle={activePartyRoom.title}
         />
 
-        {/* Ultra-Fast Isolated Virtual Gifts Drawer Modal (60fps GPU scroll, zero PullToRefresh interference) */}
+        {/* Ultra-Fast Isolated Virtual Gifts Drawer Modal (Play All / Play One by One + Continuous Combo) */}
         <FastGiftDrawer
           isOpen={showGiftDrawer}
           mode="party"
           gifts={publishedCatalogGifts}
           selectedGift={selectedGift}
           coins={coins}
+          recipientLabel={
+            giftRecipientUser ? `To ${giftRecipientUser.displayName}` : undefined
+          }
+          playbackMode={giftPlaybackMode}
+          onChangePlaybackMode={handleChangeGiftPlaybackMode}
           onSelectGift={setSelectedGift}
           onSend={handleSendSelectedGift}
           onClose={() => setShowGiftDrawer(false)}
-          onRecharge={() => setCurrentScreen('wallet')}
+          onRecharge={() => {
+            setShowGiftDrawer(false);
+            setIsPartyMinimized(true);
+            setCurrentScreen('wallet');
+          }}
         />
 
         {/* User Action Sheet Modal for Guest Seats, Host, Viewers & Comments */}
@@ -6072,10 +6112,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                           const nextMuted = !isMicMuted;
                           setIsMicMuted(nextMuted);
                           agoraPartyEngine.toggleMicrophone(!nextMuted);
-                          const updatedSeats = (activePartyRoom.seats || []).map((s) =>
-                            Number(s.seatIndex) === targetSeat.seatIndex ? { ...s, isMuted: nextMuted } : s
-                          );
-                          updatePartyRoomFields(activePartyRoom.id, { seats: updatedSeats }).catch(() => {});
+                          updatePartySeatMuteAtomic(
+                            activePartyRoom.id,
+                            targetSeat.seatIndex,
+                            effectiveUserId,
+                            nextMuted
+                          ).catch(() => {});
                           setShowSeatActionModal(null);
                           showToast(nextMuted ? 'Mic Muted 🔇' : 'Mic Live 🎙️');
                         }}
@@ -7479,14 +7521,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       <div
         key={seat.seatIndex}
         onClick={() => handleSeatClick(seat)}
-        className="flex flex-col items-center gap-1 cursor-pointer group transition-transform active:scale-92"
+        className="flex flex-col items-center gap-1 cursor-pointer group"
       >
         <div className="relative">
-          {/* Speaking Soundwave Pulsing Waves */}
+          {/* Stationary Speaking Indicator Ring ONLY (never scales or shakes the seat frame) */}
           {isOccupied && isSpeaking && !seat.isMuted && (
             <>
-              <div className="absolute -inset-1.5 rounded-full border border-emerald-400 animate-ping opacity-75 pointer-events-none" />
-              <div className="absolute -inset-2.5 rounded-full border border-emerald-400/40 animate-pulse pointer-events-none" />
+              <div className="absolute -inset-1 rounded-full ring-2 ring-emerald-400/95 shadow-[0_0_12px_rgba(52,211,153,0.75)] pointer-events-none" />
+              <div className="absolute -inset-2 rounded-full border border-emerald-400/55 animate-pulse pointer-events-none" />
             </>
           )}
 
@@ -7498,7 +7540,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             compact={isCompact}
           >
             {isOccupied ? (
-              <div className="w-full h-full rounded-full overflow-hidden bg-[#120826] transition-transform group-hover:scale-105">
+              <div className="w-full h-full rounded-full overflow-hidden bg-[#120826]">
                 <img
                   src={safeImageSrc(seat.user!.avatar, DEFAULT_AVATAR_URL)}
                   alt={seat.user!.displayName}

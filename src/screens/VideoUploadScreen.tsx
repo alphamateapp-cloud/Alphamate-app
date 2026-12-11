@@ -40,10 +40,40 @@ import {
   VolumeX,
   Smile,
   Layers,
+  Search,
+  Loader2,
 } from 'lucide-react';
+import { PartyMusicTrack } from '../types';
+import {
+  searchPartyMusic,
+  fetchTrendingPartyMusic,
+  resolvePlayableStreamUrls,
+  formatMusicDuration,
+  PartyMusicCategory,
+} from '../services/partyMusicService';
 
-// Trending Background Music Tracks for Posts
-const SAMPLE_MUSIC_TRACKS = [
+interface UploadSelectedMusic {
+  id: string;
+  title: string;
+  artist: string;
+  genre?: string;
+  streamUrl?: string;
+  directStreamUrl?: string;
+  artworkUrl?: string;
+  durationSec?: number;
+}
+
+const UPLOAD_MUSIC_CATEGORIES: Array<{ id: PartyMusicCategory; label: string }> = [
+  { id: 'all', label: 'Trending' },
+  { id: 'urdu', label: 'Urdu' },
+  { id: 'bollywood', label: 'Bollywood' },
+  { id: 'punjabi', label: 'Punjabi' },
+  { id: 'lofi', label: 'Lo-Fi' },
+  { id: 'pop', label: 'Pop' },
+];
+
+// Fallback Background Music Tracks when offline
+const SAMPLE_MUSIC_TRACKS: UploadSelectedMusic[] = [
   { id: 'track_1', title: 'Alpha Vibe (Bass Drop Anthem)', artist: 'DJ Kairo 🔥', genre: 'Trending' },
   { id: 'track_2', title: 'Midnight Acoustic & Strings', artist: 'Hamza Live 🎸', genre: 'Love / Acoustic' },
   { id: 'track_3', title: 'Lahore Sufi Qawwali Beat', artist: 'Ustad Ali 🎙️', genre: 'Sufi / Ghazal' },
@@ -106,9 +136,15 @@ export const VideoUploadScreen: React.FC = () => {
   const [fontStyle, setFontStyle] = useState<'sans' | 'serif' | 'script' | 'neon'>('sans');
   const [postAttachedPhoto, setPostAttachedPhoto] = useState<string | null>(null);
   const [isTextOnPhoto, setIsTextOnPhoto] = useState(true);
-  const [selectedMusic, setSelectedMusic] = useState<typeof SAMPLE_MUSIC_TRACKS[0] | null>(null);
+  const [selectedMusic, setSelectedMusic] = useState<UploadSelectedMusic | null>(null);
   const [isPlayingMusic, setIsPlayingMusic] = useState(false);
   const [showMusicModal, setShowMusicModal] = useState(false);
+  const [musicSearchQuery, setMusicSearchQuery] = useState('');
+  const [musicCategory, setMusicCategory] = useState<PartyMusicCategory>('all');
+  const [musicSearchResults, setMusicSearchResults] = useState<PartyMusicTrack[]>([]);
+  const [isSearchingMusic, setIsSearchingMusic] = useState(false);
+  const [previewingTrackId, setPreviewingTrackId] = useState<string | null>(null);
+  const musicPreviewAudioRef = useRef<HTMLAudioElement | null>(null);
 
   // Post form details
   const [title, setTitle] = useState('');
@@ -173,8 +209,49 @@ export const VideoUploadScreen: React.FC = () => {
       isMounted = false;
       if (recordTimerRef.current) clearInterval(recordTimerRef.current);
       stopMusicSnippet();
+      if (musicPreviewAudioRef.current) {
+        musicPreviewAudioRef.current.pause();
+      }
     };
   }, [activeMode, facingMode, capturedVideoUrl, capturedPhotoUrl]);
+
+  // Fetch trending or search online music whenever Music Selector Modal is open
+  useEffect(() => {
+    if (!showMusicModal) return;
+    let cancelled = false;
+    const trimmed = musicSearchQuery.trim();
+    const timer = setTimeout(async () => {
+      setIsSearchingMusic(true);
+      try {
+        const tracks = trimmed
+          ? await searchPartyMusic(trimmed, 'all', 20)
+          : await fetchTrendingPartyMusic(musicCategory, 18);
+        if (!cancelled) {
+          setMusicSearchResults(tracks);
+        }
+      } catch {
+        if (!cancelled) setMusicSearchResults([]);
+      } finally {
+        if (!cancelled) setIsSearchingMusic(false);
+      }
+    }, trimmed ? 320 : 60);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timer);
+    };
+  }, [showMusicModal, musicSearchQuery, musicCategory]);
+
+  // Stop any audio preview when leaving screen
+  useEffect(() => {
+    return () => {
+      stopMusicSnippet();
+      if (musicPreviewAudioRef.current) {
+        musicPreviewAudioRef.current.pause();
+        musicPreviewAudioRef.current.removeAttribute('src');
+      }
+    };
+  }, []);
 
   // Flip Camera between front & rear
   const handleFlipCamera = async () => {
@@ -397,23 +474,101 @@ export const VideoUploadScreen: React.FC = () => {
     e.target.value = '';
   };
 
+  const stopAllMusicPreviews = () => {
+    stopMusicSnippet();
+    if (musicPreviewAudioRef.current) {
+      musicPreviewAudioRef.current.pause();
+      musicPreviewAudioRef.current.removeAttribute('src');
+      musicPreviewAudioRef.current.load();
+    }
+    setIsPlayingMusic(false);
+    setPreviewingTrackId(null);
+  };
+
+  const playRealOrFallbackPreview = (track: UploadSelectedMusic) => {
+    const primary = track.streamUrl || track.directStreamUrl || '';
+    const fallback = track.directStreamUrl && track.directStreamUrl !== primary ? track.directStreamUrl : null;
+
+    stopMusicSnippet();
+    if (!primary) {
+      playMusicSnippet(track.genre === 'Love / Acoustic' ? 'acoustic' : 'vibe');
+      setIsPlayingMusic(true);
+      setPreviewingTrackId(track.id);
+      return;
+    }
+
+    if (!musicPreviewAudioRef.current) {
+      musicPreviewAudioRef.current = new Audio();
+      musicPreviewAudioRef.current.crossOrigin = 'anonymous';
+    }
+    const audio = musicPreviewAudioRef.current;
+    audio.pause();
+    audio.src = primary;
+    audio.currentTime = 0;
+    audio.volume = 0.9;
+    audio.onended = () => {
+      setIsPlayingMusic(false);
+      setPreviewingTrackId(null);
+    };
+    audio.onerror = () => {
+      if (fallback && audio.src !== fallback) {
+        audio.src = fallback;
+        audio.play().catch(() => {
+          setIsPlayingMusic(false);
+          setPreviewingTrackId(null);
+        });
+      } else {
+        setIsPlayingMusic(false);
+        setPreviewingTrackId(null);
+      }
+    };
+    setIsPlayingMusic(true);
+    setPreviewingTrackId(track.id);
+    audio.play().catch(() => {
+      if (fallback && audio.src !== fallback) {
+        audio.src = fallback;
+        audio.play().catch(() => {
+          setIsPlayingMusic(false);
+          setPreviewingTrackId(null);
+        });
+      } else {
+        setIsPlayingMusic(false);
+        setPreviewingTrackId(null);
+      }
+    });
+  };
+
   // Toggle Background Music Audio Preview
   const handleToggleMusicPlayback = () => {
     if (isPlayingMusic) {
-      stopMusicSnippet();
-      setIsPlayingMusic(false);
-    } else {
-      playMusicSnippet(selectedMusic?.genre === 'Love / Acoustic' ? 'acoustic' : 'vibe');
-      setIsPlayingMusic(true);
+      stopAllMusicPreviews();
+    } else if (selectedMusic) {
+      playRealOrFallbackPreview(selectedMusic);
     }
   };
 
-  // Select Music Track
-  const handleSelectTrack = (track: typeof SAMPLE_MUSIC_TRACKS[0]) => {
+  // Select Online or Fallback Music Track
+  const handleSelectOnlineTrack = (track: PartyMusicTrack) => {
+    const { primaryUrl, fallbackUrl } = resolvePlayableStreamUrls(track);
+    const normalized: UploadSelectedMusic = {
+      id: track.id,
+      title: track.title,
+      artist: track.artist,
+      streamUrl: primaryUrl || fallbackUrl || undefined,
+      directStreamUrl: fallbackUrl || track.directStreamUrl,
+      artworkUrl: track.artworkUrl,
+      durationSec: track.durationSec,
+    };
+    setSelectedMusic(normalized);
+    setShowMusicModal(false);
+    playRealOrFallbackPreview(normalized);
+    showToast(`Attached song: ${track.title} 🎵`);
+  };
+
+  const handleSelectTrack = (track: UploadSelectedMusic) => {
     setSelectedMusic(track);
     setShowMusicModal(false);
-    playMusicSnippet(track.genre === 'Love / Acoustic' ? 'acoustic' : 'vibe');
-    setIsPlayingMusic(true);
+    playRealOrFallbackPreview(track);
     showToast(`Attached song: ${track.title} 🎵`);
   };
 
@@ -474,6 +629,7 @@ export const VideoUploadScreen: React.FC = () => {
 
       try {
         const finalTitle = title.trim() || 'Alpha Moment';
+        const resolvedMusicUrl = selectedMusic?.streamUrl || selectedMusic?.directStreamUrl;
         const result = await publishReel({
           videoFile: capturedVideoFile,
           mimeType: capturedVideoMime || 'video/mp4',
@@ -481,6 +637,9 @@ export const VideoUploadScreen: React.FC = () => {
           caption: description.trim() || finalTitle,
           tags: parsedTags,
           thumbnailUrl: customThumbnail || currentUser.avatar,
+          musicTitle: selectedMusic?.title,
+          musicArtist: selectedMusic?.artist,
+          musicUrl: resolvedMusicUrl,
           visibility: normalizedVisibility,
           creator: creatorPayload,
           onProgress: (pct, stage) => {
@@ -489,7 +648,7 @@ export const VideoUploadScreen: React.FC = () => {
           },
         });
 
-        stopMusicSnippet();
+        stopAllMusicPreviews();
         setUploadError(null);
         setUploadSucceeded(true);
         setUploadProgress(100);
@@ -504,6 +663,9 @@ export const VideoUploadScreen: React.FC = () => {
           title: finalTitle,
           description: description.trim() || finalTitle,
           tags: parsedTags,
+          musicTitle: selectedMusic?.title,
+          musicArtist: selectedMusic?.artist,
+          musicUrl: resolvedMusicUrl,
           feedCategory: 'For You',
           postType: 'video',
           visibility: normalizedVisibility,
@@ -560,6 +722,7 @@ export const VideoUploadScreen: React.FC = () => {
           (postText.trim().length > 36 ? `${postText.trim().slice(0, 36)}...` : postText.trim()) ||
           'Photo Moment';
 
+        const resolvedMusicUrl = selectedMusic?.streamUrl || selectedMusic?.directStreamUrl;
         const result = await publishPhotoPost({
           photoDataUrls: activePhotos,
           title: finalTitle,
@@ -569,6 +732,7 @@ export const VideoUploadScreen: React.FC = () => {
           fontStyle: activeMode === 'post' ? fontStyle : undefined,
           musicTitle: selectedMusic?.title,
           musicArtist: selectedMusic?.artist,
+          musicUrl: resolvedMusicUrl,
           tags: parsedTags,
           visibility: normalizedVisibility,
           creator: creatorPayload,
@@ -578,7 +742,7 @@ export const VideoUploadScreen: React.FC = () => {
           },
         });
 
-        stopMusicSnippet();
+        stopAllMusicPreviews();
         setUploadError(null);
         setUploadSucceeded(true);
         setUploadProgress(100);
@@ -601,6 +765,7 @@ export const VideoUploadScreen: React.FC = () => {
           isTextOnPhoto: activeMode === 'post' ? isTextOnPhoto : false,
           musicTitle: selectedMusic?.title,
           musicArtist: selectedMusic?.artist,
+          musicUrl: resolvedMusicUrl,
           fontStyle: activeMode === 'post' ? fontStyle : undefined,
           visibility: normalizedVisibility,
         });
@@ -645,6 +810,7 @@ export const VideoUploadScreen: React.FC = () => {
         const finalTitle =
           title.trim() || (postText.trim().length > 36 ? `${postText.trim().slice(0, 36)}...` : postText.trim());
 
+        const resolvedMusicUrl = selectedMusic?.streamUrl || selectedMusic?.directStreamUrl;
         const result = await publishTextPost({
           title: finalTitle,
           caption: description.trim() || postText.trim(),
@@ -653,6 +819,7 @@ export const VideoUploadScreen: React.FC = () => {
           fontStyle,
           musicTitle: selectedMusic?.title,
           musicArtist: selectedMusic?.artist,
+          musicUrl: resolvedMusicUrl,
           tags: parsedTags,
           visibility: normalizedVisibility,
           creator: creatorPayload,
@@ -662,7 +829,7 @@ export const VideoUploadScreen: React.FC = () => {
           },
         });
 
-        stopMusicSnippet();
+        stopAllMusicPreviews();
         setUploadError(null);
         setUploadSucceeded(true);
         setUploadProgress(100);
@@ -684,6 +851,7 @@ export const VideoUploadScreen: React.FC = () => {
           backgroundColor: chosenBg.gradient,
           musicTitle: selectedMusic?.title,
           musicArtist: selectedMusic?.artist,
+          musicUrl: resolvedMusicUrl,
           fontStyle,
           visibility: normalizedVisibility,
         });
@@ -717,7 +885,7 @@ export const VideoUploadScreen: React.FC = () => {
       setIsUploading(true);
       setUploadProgress(100);
       setUploadSucceeded(true);
-      stopMusicSnippet();
+      stopAllMusicPreviews();
       addVideoPost({
         user: currentUser,
         videoUrl: capturedVideoUrl,
@@ -725,6 +893,9 @@ export const VideoUploadScreen: React.FC = () => {
         title: title.trim() || 'Sample Moment',
         description: description.trim() || title.trim() || 'Sample Moment',
         tags: parsedTags,
+        musicTitle: selectedMusic?.title,
+        musicArtist: selectedMusic?.artist,
+        musicUrl: selectedMusic?.streamUrl || selectedMusic?.directStreamUrl,
         feedCategory: 'For You',
         postType: 'video',
       });
@@ -1352,6 +1523,48 @@ export const VideoUploadScreen: React.FC = () => {
           </div>
         )}
 
+        {/* Universal Music Attachment Bar (Available for Record, Photo & Gallery uploads too) */}
+        {activeMode !== 'post' && (
+          <div className="mb-4 p-3 rounded-2xl bg-[#140E28] border border-[#A855F7]/25 flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center shrink-0">
+                <Music className="w-4 h-4 text-white" />
+              </div>
+              <div className="min-w-0">
+                <span className="text-xs font-bold text-white block truncate">
+                  {selectedMusic ? selectedMusic.title : 'Add Background Music'}
+                </span>
+                <span className="text-[10px] text-zinc-400 block truncate">
+                  {selectedMusic ? selectedMusic.artist : 'Search any song by name or artist'}
+                </span>
+              </div>
+            </div>
+            <div className="flex items-center gap-1.5 shrink-0">
+              {selectedMusic && (
+                <button
+                  type="button"
+                  onClick={handleToggleMusicPlayback}
+                  className="w-8 h-8 rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center cursor-pointer"
+                  title={isPlayingMusic ? 'Pause song' : 'Preview song'}
+                >
+                  {isPlayingMusic ? (
+                    <Pause className="w-3.5 h-3.5 fill-current" />
+                  ) : (
+                    <Play className="w-3.5 h-3.5 fill-current ml-0.5" />
+                  )}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setShowMusicModal(true)}
+                className="px-3 py-1.5 rounded-xl bg-[#7928CA] hover:bg-[#8B35E0] text-white text-[11px] font-bold cursor-pointer"
+              >
+                {selectedMusic ? 'Change' : 'Search'}
+              </button>
+            </div>
+          </div>
+        )}
+
         {/* =========================================================================
             SECTION 5: DETAILS FORM (TITLE, CAPTION, HASHTAGS, PRIVACY)
             ========================================================================= */}
@@ -1523,46 +1736,166 @@ export const VideoUploadScreen: React.FC = () => {
       </div>
 
       {/* =========================================================================
-          BACKGROUND MUSIC SELECTOR MODAL
+          BACKGROUND MUSIC SEARCH & SELECTOR MODAL (ONLINE SEARCH + TRENDING)
           ========================================================================= */}
       {showMusicModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/80 backdrop-blur-md animate-fade-in">
-          <div className="relative w-full max-w-sm rounded-3xl bg-[#1A0E30] border border-[#A855F7]/30 shadow-2xl p-5 text-white">
-            <div className="flex items-center justify-between pb-3 border-b border-white/10 mb-3">
+          <div className="relative w-full max-w-sm rounded-3xl bg-[#1A0E30] border border-[#A855F7]/30 shadow-2xl p-5 text-white flex flex-col max-h-[85vh]">
+            <div className="flex items-center justify-between pb-3 border-b border-white/10 mb-3 shrink-0">
               <div className="flex items-center gap-2">
                 <Music className="w-5 h-5 text-[#EC4899]" />
-                <h3 className="text-sm font-black text-white">Select Background Music</h3>
+                <h3 className="text-sm font-black text-white">Search & Add Music</h3>
               </div>
               <button
-                onClick={() => setShowMusicModal(false)}
+                type="button"
+                onClick={() => {
+                  setShowMusicModal(false);
+                }}
                 className="w-7 h-7 rounded-full bg-white/10 text-zinc-400 hover:text-white flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-2 max-h-72 overflow-y-auto scrollbar-none py-1">
-              {SAMPLE_MUSIC_TRACKS.map((track) => (
-                <div
-                  key={track.id}
-                  onClick={() => handleSelectTrack(track)}
-                  className="p-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 hover:border-[#A855F7]/40 flex items-center justify-between cursor-pointer transition-all group"
+            {/* Search Input */}
+            <div className="relative mb-2.5 shrink-0">
+              <Search className="w-4 h-4 text-zinc-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={musicSearchQuery}
+                onChange={(e) => setMusicSearchQuery(e.target.value)}
+                placeholder="Search song name, singer, movie..."
+                autoFocus
+                className="w-full h-10 pl-9 pr-8 rounded-xl bg-[#110822] border border-[#A855F7]/30 text-white placeholder-zinc-500 text-xs focus:border-[#EC4899] focus:outline-none"
+              />
+              {musicSearchQuery && (
+                <button
+                  type="button"
+                  onClick={() => setMusicSearchQuery('')}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 text-zinc-400 hover:text-white cursor-pointer"
                 >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white shrink-0 group-hover:scale-105 transition-transform">
-                      <Music className="w-4 h-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <h4 className="text-xs font-bold text-white truncate">{track.title}</h4>
-                      <p className="text-[10px] text-zinc-400 truncate">{track.artist} • {track.genre}</p>
-                    </div>
-                  </div>
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              )}
+            </div>
 
-                  <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#7928CA]/30 text-[#C084FC] border border-[#A855F7]/30 shrink-0">
-                    Select
-                  </span>
+            {/* Category Quick Chips */}
+            {!musicSearchQuery.trim() && (
+              <div className="flex items-center gap-1.5 overflow-x-auto scrollbar-none pb-2 shrink-0">
+                {UPLOAD_MUSIC_CATEGORIES.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setMusicCategory(cat.id)}
+                    className={`px-2.5 py-1 rounded-full text-[10px] font-bold shrink-0 transition-all cursor-pointer ${
+                      musicCategory === cat.id
+                        ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white'
+                        : 'bg-white/5 text-zinc-400 hover:text-white border border-white/10'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            {/* Track List */}
+            <div className="space-y-2 overflow-y-auto scrollbar-none py-1 flex-1 min-h-[200px]">
+              {isSearchingMusic ? (
+                <div className="py-10 flex items-center justify-center gap-2 text-xs text-zinc-400">
+                  <Loader2 className="w-4 h-4 animate-spin text-[#EC4899]" />
+                  <span>Searching music library...</span>
                 </div>
-              ))}
+              ) : musicSearchResults.length > 0 ? (
+                musicSearchResults.map((track) => {
+                  const isPreviewing = previewingTrackId === track.id && isPlayingMusic;
+                  const isChosen = selectedMusic?.id === track.id;
+                  const { primaryUrl, fallbackUrl } = resolvePlayableStreamUrls(track);
+                  return (
+                    <div
+                      key={track.id}
+                      onClick={() => handleSelectOnlineTrack(track)}
+                      className={`p-2.5 rounded-2xl border flex items-center justify-between gap-2 cursor-pointer transition-all group ${
+                        isChosen
+                          ? 'bg-[#7928CA]/25 border-[#EC4899]/60'
+                          : 'bg-white/5 hover:bg-white/10 border-white/5 hover:border-[#A855F7]/40'
+                      }`}
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            if (isPreviewing) {
+                              stopAllMusicPreviews();
+                            } else {
+                              playRealOrFallbackPreview({
+                                id: track.id,
+                                title: track.title,
+                                artist: track.artist,
+                                streamUrl: primaryUrl || fallbackUrl || undefined,
+                                directStreamUrl: fallbackUrl || track.directStreamUrl,
+                              });
+                            }
+                          }}
+                          className="relative w-9 h-9 rounded-xl overflow-hidden bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white shrink-0 cursor-pointer"
+                          title={isPreviewing ? 'Pause preview' : 'Play preview'}
+                        >
+                          {track.artworkUrl && (
+                            <img src={track.artworkUrl} alt="" className="w-full h-full object-cover opacity-80" />
+                          )}
+                          <div className="absolute inset-0 bg-black/40 flex items-center justify-center">
+                            {isPreviewing ? (
+                              <Pause className="w-4 h-4 fill-white text-white" />
+                            ) : (
+                              <Play className="w-4 h-4 fill-white text-white ml-0.5" />
+                            )}
+                          </div>
+                        </button>
+                        <div className="min-w-0">
+                          <h4 className="text-xs font-bold text-white truncate">{track.title}</h4>
+                          <p className="text-[10px] text-zinc-400 truncate">
+                            {track.artist} • {formatMusicDuration(track.durationSec)}
+                          </p>
+                        </div>
+                      </div>
+
+                      <span className="text-[10px] font-bold px-2.5 py-1 rounded-full bg-[#7928CA]/35 text-[#E9D5FF] border border-[#A855F7]/35 shrink-0">
+                        {isChosen ? 'Selected' : 'Use'}
+                      </span>
+                    </div>
+                  );
+                })
+              ) : (
+                <>
+                  {musicSearchQuery.trim() && (
+                    <p className="text-[11px] text-zinc-400 text-center py-2">
+                      No online tracks matched "{musicSearchQuery}". Quick offline beats below:
+                    </p>
+                  )}
+                  {SAMPLE_MUSIC_TRACKS.map((track) => (
+                    <div
+                      key={track.id}
+                      onClick={() => handleSelectTrack(track)}
+                      className="p-3 rounded-2xl bg-white/5 hover:bg-white/10 border border-white/5 hover:border-[#A855F7]/40 flex items-center justify-between cursor-pointer transition-all group"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-8 h-8 rounded-full bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white shrink-0">
+                          <Music className="w-4 h-4" />
+                        </div>
+                        <div className="min-w-0">
+                          <h4 className="text-xs font-bold text-white truncate">{track.title}</h4>
+                          <p className="text-[10px] text-zinc-400 truncate">{track.artist} • {track.genre}</p>
+                        </div>
+                      </div>
+
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded-full bg-[#7928CA]/30 text-[#C084FC] border border-[#A855F7]/30 shrink-0">
+                        Select
+                      </span>
+                    </div>
+                  ))}
+                </>
+              )}
             </div>
 
             {selectedMusic && (
@@ -1570,12 +1903,11 @@ export const VideoUploadScreen: React.FC = () => {
                 type="button"
                 onClick={() => {
                   setSelectedMusic(null);
-                  stopMusicSnippet();
-                  setIsPlayingMusic(false);
+                  stopAllMusicPreviews();
                   setShowMusicModal(false);
                   showToast('Removed background music');
                 }}
-                className="w-full mt-3 py-2 rounded-xl bg-rose-950/60 border border-rose-500/30 text-rose-300 text-xs font-bold hover:bg-rose-900/60 transition-colors"
+                className="w-full mt-3 py-2 rounded-xl bg-rose-950/60 border border-rose-500/30 text-rose-300 text-xs font-bold hover:bg-rose-900/60 transition-colors shrink-0 cursor-pointer"
               >
                 Remove Current Music
               </button>
