@@ -10,6 +10,7 @@ import nodemailer from 'nodemailer';
 import { fileURLToPath } from 'url';
 import agoraTokenPkg from 'agora-token';
 import { registerGiftMediaRoutes } from './server-gift-media.js';
+import { registerSuperAdminRoutes } from './server-super-admin.js';
 import { registerGeminiRoutes } from './server-gemini.js';
 import { registerMusicRoutes } from './server-music.js';
 import { registerPartyFeatureRoutes } from './server-party-features.js';
@@ -419,17 +420,17 @@ export function createApiApp() {
                 Accept: 'application/json',
               },
             },
-            5000
+            2000
           );
           // 401/403 means invalid App ID / Bearer token; 404/400/200 means credentials authenticated against Cloudflare SFU
           const authOk = resp.status !== 401 && resp.status !== 403 && resp.status < 500;
           return {
-            configured: authOk,
+            configured: true,
             valid: authOk,
             ...(!authOk ? { reason: `Cloudflare SFU auth check returned HTTP ${resp.status}` } : {}),
           };
         } catch {
-          return { configured: false, valid: false, reason: 'Cloudflare SFU API unreachable' };
+          return { configured: true, valid: false, reason: 'Cloudflare SFU API unreachable (timeout/network)' };
         }
       })(),
       (async () => {
@@ -537,6 +538,7 @@ export function createApiApp() {
       res.setHeader('Cache-Control', 'public, max-age=15, stale-while-revalidate=45');
       return res.json({
         ...report,
+        realtime: app.locals.realtimeRegistry?.getMetrics?.() || null,
         performance: getBackendPerformanceSnapshot(),
       });
     } catch (error) {
@@ -563,6 +565,8 @@ export function createApiApp() {
     }
   }
 
+  const inFlightTokenVerifications = new Map();
+
   async function verifyFirebaseIdToken(idToken) {
     if (!FIREBASE_API_KEY) throw new Error('FIREBASE_API_KEY is not configured on the backend server.');
     const tokenHash = crypto.createHash('sha256').update(String(idToken)).digest('base64url').slice(0, 32);
@@ -572,31 +576,45 @@ export function createApiApp() {
       return cachedUser;
     }
 
-    const response = await fetchWithTimeout(
-      `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_API_KEY)}`,
-      {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ idToken }),
-      },
-      6000
-    );
-    if (!response.ok) return null;
-    const data = await response.json();
-    const user = data.users?.[0];
-    const verified = user?.localId
-      ? { uid: user.localId, email: user.email || null, emailVerified: !!user.emailVerified }
-      : null;
-
-    if (verified) {
-      const jwtExpMs = decodeJwtExpMs(idToken);
-      const remainingMs = jwtExpMs ? Math.max(0, jwtExpMs - Date.now() - 5000) : 45_000;
-      const ttlMs = Math.min(45_000, remainingMs);
-      if (ttlMs >= 2000) {
-        serverCache.setSync(cacheKey, verified, ttlMs);
-      }
+    // Coalesce concurrent verifications of the same ID token (e.g., parallel WS auth + Agora token + privacy check)
+    const pending = inFlightTokenVerifications.get(cacheKey);
+    if (pending) {
+      return pending;
     }
-    return verified;
+
+    const promise = (async () => {
+      const response = await fetchWithTimeout(
+        `https://identitytoolkit.googleapis.com/v1/accounts:lookup?key=${encodeURIComponent(FIREBASE_API_KEY)}`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ idToken }),
+        },
+        6000
+      );
+      if (!response.ok) return null;
+      const data = await response.json();
+      const user = data.users?.[0];
+      const verified = user?.localId
+        ? { uid: user.localId, email: user.email || null, emailVerified: !!user.emailVerified }
+        : null;
+
+      if (verified) {
+        const jwtExpMs = decodeJwtExpMs(idToken);
+        // Cache up to 5 minutes, strictly bounded by token expiry minus 5s safety margin
+        const remainingMs = jwtExpMs ? Math.max(0, jwtExpMs - Date.now() - 5000) : 120_000;
+        const ttlMs = Math.min(300_000, remainingMs);
+        if (ttlMs >= 2000) {
+          serverCache.setSync(cacheKey, verified, ttlMs);
+        }
+      }
+      return verified;
+    })().finally(() => {
+      inFlightTokenVerifications.delete(cacheKey);
+    });
+
+    inFlightTokenVerifications.set(cacheKey, promise);
+    return promise;
   }
 
   async function requireFirebaseAuth(req, res, next) {
@@ -1500,6 +1518,47 @@ export function createApiApp() {
     return `am_party_${sanitized}`;
   }
 
+  const inFlightPartyRoomFetches = new Map();
+
+  app.locals.invalidatePartyRoomCache = (roomId) => {
+    if (!roomId) return;
+    serverCache.delete?.(`party_room_doc:${roomId}`);
+  };
+
+  async function getCachedOrFreshPartyRoomDoc(roomId, idToken, forceFresh = false) {
+    const cacheKey = `party_room_doc:${roomId}`;
+    if (!forceFresh) {
+      const cached = serverCache.getSync(cacheKey);
+      if (cached) return cached;
+      // Check live in-memory realtimeRegistry when room is actively tracked and has authoritative seats
+      const liveReg = app.locals.realtimeRegistry?.getPartyRoom?.(roomId);
+      if (liveReg && liveReg.isActive !== false && liveReg.host?.id) {
+        serverCache.setSync(cacheKey, liveReg, 2500);
+        return liveReg;
+      }
+    }
+
+    const inflightKey = forceFresh ? `${cacheKey}:fresh` : cacheKey;
+    const pending = inFlightPartyRoomFetches.get(inflightKey);
+    if (pending) return pending;
+
+    const promise = (async () => {
+      const doc =
+        (await fetchFirestoreDocument(`partyRooms/${encodeURIComponent(roomId)}`, idToken).catch(() => null)) ||
+        app.locals.realtimeRegistry?.getPartyRoom?.(roomId) ||
+        null;
+      if (doc && doc.isActive !== false) {
+        serverCache.setSync(cacheKey, doc, 3000);
+      }
+      return doc;
+    })().finally(() => {
+      inFlightPartyRoomFetches.delete(inflightKey);
+    });
+
+    inFlightPartyRoomFetches.set(inflightKey, promise);
+    return promise;
+  }
+
   app.post('/api/agora/party/rooms/:roomId/token', requireFirebaseAuth, async (req, res) => {
     try {
       const { roomId } = req.params;
@@ -1517,18 +1576,25 @@ export function createApiApp() {
 
       const uid = req.firebaseUser.uid;
       const idToken = req.firebaseIdToken;
-      let roomDoc =
-        (await fetchFirestoreDocument(`partyRooms/${encodeURIComponent(roomId)}`, idToken).catch(() => null)) ||
-        app.locals.realtimeRegistry?.getPartyRoom?.(roomId) ||
-        null;
+      const wantPublish = Boolean(req.body?.wantPublish);
+      let roomDoc = await getCachedOrFreshPartyRoomDoc(roomId, idToken, false);
+
+      // If caller is requesting publisher token (just took a seat) and isn't in cached seats yet, bypass cache once
+      if (roomDoc && wantPublish) {
+        const cachedHostId = roomDoc.host?.id || '';
+        const cachedSeats = Array.isArray(roomDoc.seats) ? roomDoc.seats : [];
+        const alreadySeatedInCache =
+          cachedHostId === uid || cachedSeats.some((s) => s?.user?.id === uid);
+        if (!alreadySeatedInCache) {
+          const freshDoc = await getCachedOrFreshPartyRoomDoc(roomId, idToken, true);
+          if (freshDoc) roomDoc = freshDoc;
+        }
+      }
 
       if (!roomDoc) {
         // Brief retry to tolerate Firestore write propagation right after room creation
-        await new Promise((r) => setTimeout(r, 400));
-        roomDoc =
-          (await fetchFirestoreDocument(`partyRooms/${encodeURIComponent(roomId)}`, idToken).catch(() => null)) ||
-          app.locals.realtimeRegistry?.getPartyRoom?.(roomId) ||
-          null;
+        await new Promise((r) => setTimeout(r, 350));
+        roomDoc = await getCachedOrFreshPartyRoomDoc(roomId, idToken, true);
       }
 
       if (!roomDoc || roomDoc.isActive === false) {
@@ -3836,6 +3902,9 @@ export function createApiApp() {
 
   // Advanced Gift Animation Engine (Admin Upload, FFprobe Analysis, FFmpeg WebM Conversion & Validation)
   registerGiftMediaRoutes(app, { requireFirebaseAuth, requireAdmin });
+
+  // Dedicated In-App Super Admin Panel APIs (strict 2-email RBAC, PNG/WebM/SVG/MP4 media library & validation)
+  registerSuperAdminRoutes(app, { requireFirebaseAuth });
 
   // Server-side Gemini Chatbot & Live/Party Welcome Routes
   registerGeminiRoutes(app);

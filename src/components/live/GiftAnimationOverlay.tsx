@@ -136,13 +136,17 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
     setIsExiting(false);
     onProgressRef.current?.(eventId, 0, durationMs);
 
-    // Play mapped gift SFX safely via Web Audio API (mixes cleanly alongside Agora Party Voice without AudioFocus theft)
-    if (!roomSpeakerMuted) {
+    // Play mapped gift SFX safely via Web Audio API scaled by configured gift volume (0..100%)
+    const rawGiftVol = Number(currentEvent.gift?.volume ?? currentEvent.gift?.advancedConfig?.volume);
+    const giftVolFraction = Number.isFinite(rawGiftVol)
+      ? Math.min(1, Math.max(0, rawGiftVol / 100))
+      : 1;
+    if (!roomSpeakerMuted && giftVolFraction > 0.001) {
       try {
         Promise.resolve(
           virtualGiftDatabase.playGiftAudio(meta, {
             comboCount: currentEvent.comboCount,
-            volume: preserveVoiceAudio ? 0.92 : 1.0,
+            volume: Math.min(1, Math.max(0, giftVolFraction * (preserveVoiceAudio ? 0.92 : 1.0))),
           })
         ).catch(() => {});
       } catch {
@@ -550,7 +554,14 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
       )}
 
       {/* 3. FINITE NON-BLINKING FULL-SCREEN 3D VISUAL ANIMATION EFFECTS (5s - 7.5s) */}
-      <div className="relative flex-1 flex items-center justify-center pointer-events-none">
+      <div
+        className="relative flex-1 flex items-center justify-center pointer-events-none"
+        style={{
+          opacity: Number.isFinite(Number(currentEvent.gift?.opacity))
+            ? Math.min(1, Math.max(0, Number(currentEvent.gift?.opacity) / 100))
+            : 1,
+        }}
+      >
         {gift.animationType === 'heart' && (
           <div className="relative w-full h-full flex items-center justify-center overflow-hidden">
             {rosePetals.map((petal) => (

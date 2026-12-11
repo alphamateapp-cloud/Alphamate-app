@@ -498,10 +498,12 @@ class PartyRoomDataService {
             roomType: 'party',
             roomId: ev.roomId,
             ...(ev.roomSessionId ? { roomSessionId: ev.roomSessionId } : {}),
+            isReconnect: true,
             seq: ev.currentSeq,
             heartCount: Number(ev.heartCount) || 0,
             viewers: Array.isArray(ev.viewers) ? ev.viewers : [],
             count: Number(ev.count) || (Array.isArray(ev.viewers) ? ev.viewers.length : 0),
+            ...(Array.isArray(ev.seats) ? { seats: ev.seats, seatVersion: ev.seatVersion } : {}),
           });
         }
 

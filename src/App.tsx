@@ -60,6 +60,9 @@ const StoreScreen = lazy(() =>
 const AdminDashboard = lazy(() =>
   import('./screens/AdminDashboard').then((m) => ({ default: m.AdminDashboard }))
 );
+const SuperAdminScreen = lazy(() =>
+  import('./screens/SuperAdminScreen').then((m) => ({ default: m.SuperAdminScreen }))
+);
 const AgencyManagementScreen = lazy(() =>
   import('./screens/AgencyManagementScreen').then((m) => ({ default: m.AgencyManagementScreen }))
 );
@@ -525,6 +528,8 @@ const AppContent: React.FC = () => {
         return <SettingsScreen />;
       case 'agency_management':
         return <AgencyManagementScreen />;
+      case 'super_admin':
+        return <SuperAdminScreen />;
       default:
         return null;
     }

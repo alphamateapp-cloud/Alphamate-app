@@ -41,6 +41,8 @@ import { PWAInstallButton } from '../components/common/PWAInstallButton';
 import { ThemeToggle } from '../components/common/ThemeToggle';
 import { useTheme } from '../context/ThemeContext';
 import { clearProfileSnippetCache } from '../services/profileSnippetCache';
+import { auth } from '../services/firebase';
+import { isAuthorizedSuperAdminEmail } from '../services/superAdminService';
 
 export const SettingsScreen: React.FC = () => {
   const { t, i18n } = useTranslation();
@@ -327,6 +329,35 @@ export const SettingsScreen: React.FC = () => {
             )}
           </div>
         </div>
+
+        {/* Strictly Allowlisted In-App Super Admin Entry (Hidden for all other users) */}
+        {isAuthorizedSuperAdminEmail(auth.currentUser?.email || currentUser?.email) && (
+          <div>
+            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 block px-1 mb-2">
+              Super Admin
+            </span>
+            <button
+              type="button"
+              onClick={() => setCurrentScreen('super_admin')}
+              className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-[#140D26] to-[#140D26] border border-amber-500/35 flex items-center justify-between active:scale-[0.99] transition cursor-pointer"
+            >
+              <div className="flex items-center gap-3 text-left">
+                <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
+                  <ShieldCheck className="w-5 h-5" />
+                </div>
+                <div>
+                  <span className="text-xs font-bold text-white block">
+                    In-App Super Admin Panel
+                  </span>
+                  <span className="text-[10px] text-amber-200/80 block">
+                    Gifts, Animations, Media Library, Store & App Controls
+                  </span>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-amber-400 shrink-0 rtl:rotate-180" />
+            </button>
+          </div>
+        )}
 
         {/* Section 1: Account & Security */}
         <div>

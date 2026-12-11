@@ -63,6 +63,8 @@ const VALID_ANIMATION_TYPES: GiftAnimationType[] = [
 ];
 
 const FORMAT_ALIASES: Record<string, AdvancedGiftFormat> = {
+  png: 'png',
+  'image/png': 'png',
   svga: 'svga',
   'video/svga': 'svga',
   'application/svga': 'svga',
@@ -73,6 +75,7 @@ const FORMAT_ALIASES: Record<string, AdvancedGiftFormat> = {
   mov: 'mov',
   'video/quicktime': 'mov',
   svg: 'svg',
+  svg_animated: 'svg',
   'image/svg+xml': 'svg',
   gif: 'gif',
   'image/gif': 'gif',
@@ -664,7 +667,7 @@ export function normalizeUnifiedGiftDoc(
       ),
       animationFirestoreUrl,
     ],
-    true
+    rawFormat !== 'png' && raw.animationFormat !== 'png'
   );
 
   // 3. Determine explicit giftKind ('animated' vs 'static') & playable format
@@ -721,10 +724,21 @@ export function normalizeUnifiedGiftDoc(
       ? 'opaque_no_alpha'
       : 'unknown';
 
-  const opacity = Math.min(100, Math.max(10, Math.round(Number(raw.opacity ?? 92) || 92)));
+  const rawOpacityNum = Number(raw.opacity);
+  const opacity = Number.isFinite(rawOpacityNum)
+    ? Math.min(100, Math.max(0, Math.round(rawOpacityNum)))
+    : 92;
+  const rawVolumeNum = Number(raw.volume);
+  const volume = Number.isFinite(rawVolumeNum)
+    ? Math.min(100, Math.max(0, Math.round(rawVolumeNum)))
+    : 100;
   const playbackSpeed = Math.min(2, Math.max(0.5, Number(raw.playbackSpeed ?? 1) || 1));
   const scale = Math.min(1.5, Math.max(0.4, Number(raw.scale ?? 1) || 1));
-  const priority = Math.min(100, Math.max(1, Math.round(Number(raw.priority ?? raw.order ?? 50) || 50)));
+  const rawOrderNum = Number(raw.displayOrder ?? raw.order ?? raw.priority);
+  const displayOrder = Number.isFinite(rawOrderNum)
+    ? Math.min(10_000, Math.max(0, Math.round(rawOrderNum)))
+    : 50;
+  const priority = Math.min(100, Math.max(1, Math.round(Number(raw.priority ?? raw.order ?? displayOrder) || 50)));
   const status = normalizeStatusValue(raw);
   const isActive = status === 'published';
 
@@ -786,6 +800,7 @@ export function normalizeUnifiedGiftDoc(
     displayMode,
     transparencyStatus,
     opacity,
+    volume,
     durationMs,
     loop: Boolean(raw.loop),
     playbackSpeed,
@@ -795,6 +810,7 @@ export function normalizeUnifiedGiftDoc(
         : 'fullscreen',
     scale,
     priority,
+    displayOrder,
     enableParticles: raw.enableParticles !== false,
     enableSound: raw.enableSound !== false,
     edgeFeather,
@@ -843,9 +859,12 @@ export function unifiedGiftToGift(config: UnifiedGiftConfig): Gift {
     thumbnailUrl: config.thumbnailUrl || config.previewImageUrl || undefined,
     tier,
     durationMs: config.durationMs,
+    opacity: config.opacity ?? 100,
+    volume: config.volume ?? 100,
+    displayOrder: config.displayOrder ?? config.priority ?? 50,
     triggersScreenShake: coins >= 5_000,
     description: config.description || '',
-    priority: config.priority,
+    priority: config.displayOrder ?? config.priority,
     isTestGift: Boolean(config.isTestGift),
     advancedConfig: isAnimated ? config : undefined,
     adminCatalog: true,
@@ -875,6 +894,9 @@ export function catalogGiftToAdvancedDraft(gift: Gift): UnifiedGiftConfig {
       coins: gift.costInCoins ?? gift.coins ?? gift.advancedConfig.coins,
       thumbnailUrl: gift.thumbnailUrl || gift.advancedConfig.thumbnailUrl,
       previewImageUrl: gift.thumbnailUrl || gift.advancedConfig.previewImageUrl,
+      opacity: gift.opacity ?? gift.advancedConfig.opacity ?? 92,
+      volume: gift.volume ?? gift.advancedConfig.volume ?? 100,
+      displayOrder: gift.displayOrder ?? gift.advancedConfig.displayOrder ?? gift.priority ?? 50,
       status: gift.catalogVisible === false ? 'disabled' : gift.advancedConfig.status || 'published',
     };
   }
@@ -900,15 +922,17 @@ export function catalogGiftToAdvancedDraft(gift: Gift): UnifiedGiftConfig {
     animationType: gift.animationType || 'sparkle',
     displayMode: 'semi_transparent',
     transparencyStatus: 'unknown',
-    opacity: 92,
-    durationMs: Math.max(3000, Number(gift.durationMs) || 4000),
+    opacity: gift.opacity ?? 92,
+    volume: gift.volume ?? 100,
+    durationMs: Math.max(1500, Number(gift.durationMs) || 4000),
     loop: false,
     playbackSpeed: 1,
     position: 'fullscreen',
     scale: 1,
     priority: Math.max(1, Math.min(100, Number(gift.priority) || 50)),
+    displayOrder: gift.displayOrder ?? gift.priority ?? 50,
     enableParticles: true,
-    enableSound: true,
+    enableSound: (gift.volume ?? 100) > 0,
     edgeFeather: false,
     blendMode: 'normal',
     status: gift.catalogVisible === false ? 'disabled' : 'published',
@@ -958,8 +982,8 @@ function sortUnifiedGifts(list: UnifiedGiftConfig[]): UnifiedGiftConfig[] {
   return [...list].sort((a, b) => {
     if (a.isTestGift && !b.isTestGift) return -1;
     if (!a.isTestGift && b.isTestGift) return 1;
-    const pDiff = (a.priority || 50) - (b.priority || 50);
-    if (pDiff !== 0) return pDiff;
+    const oDiff = (a.displayOrder ?? a.priority ?? 50) - (b.displayOrder ?? b.priority ?? 50);
+    if (oDiff !== 0) return oDiff;
     return (b.createdAtMs || 0) - (a.createdAtMs || 0);
   });
 }
@@ -1675,12 +1699,23 @@ export function buildUnifiedGiftFirestorePayload(
   const giftKind: UnifiedGiftKind = hasPlayableAnim ? 'animated' : 'static';
 
   const safeCoins = Math.max(1, Math.min(10_000_000, Math.floor(Number(config.coins) || 100)));
-  const safePriority = Math.max(1, Math.min(100, Math.round(Number(config.priority) || 50)));
+  const rawDisplayOrder = Number(config.displayOrder ?? config.priority);
+  const safeDisplayOrder = Number.isFinite(rawDisplayOrder)
+    ? Math.max(0, Math.min(10_000, Math.round(rawDisplayOrder)))
+    : 50;
+  const safePriority = Math.max(1, Math.min(100, Math.round(Number(config.priority ?? safeDisplayOrder) || 50)));
   const safeDurationMs = Math.min(
     60_000,
-    Math.max(1_500, Math.round(Number(config.durationMs) || (giftKind === 'animated' ? 10_000 : 4_000)))
+    Math.max(500, Math.round(Number(config.durationMs) || (giftKind === 'animated' ? 10_000 : 4_000)))
   );
-  const safeOpacity = Math.min(100, Math.max(10, Math.round(Number(config.opacity ?? 92) || 92)));
+  const rawOpacity = Number(config.opacity);
+  const safeOpacity = Number.isFinite(rawOpacity)
+    ? Math.min(100, Math.max(0, Math.round(rawOpacity)))
+    : 92;
+  const rawVolume = Number(config.volume);
+  const safeVolume = Number.isFinite(rawVolume)
+    ? Math.min(100, Math.max(0, Math.round(rawVolume)))
+    : 100;
   const safePlaybackSpeed = Math.min(2, Math.max(0.5, Number(config.playbackSpeed ?? 1) || 1));
   const safeScale = Math.min(1.5, Math.max(0.4, Number(config.scale ?? 1) || 1));
   const safeStatus: AdvancedGiftStatus = ['draft', 'processing', 'published', 'disabled'].includes(config.status)
@@ -1700,7 +1735,7 @@ export function buildUnifiedGiftFirestorePayload(
   );
   const safeAnimFormat: AdvancedGiftFormat =
     inferAnimationFormatFromUrl(rawAnimUrl) ||
-    (['webm', 'svga', 'mov', 'mp4', 'svg', 'gif'].includes(config.format) ? config.format : 'webm');
+    (['png', 'webm', 'svga', 'mov', 'mp4', 'svg', 'gif'].includes(config.format) ? config.format : 'webm');
 
   const safeAnimType: GiftAnimationType = VALID_ANIMATION_TYPES.includes(config.animationType as GiftAnimationType)
     ? (config.animationType as GiftAnimationType)
@@ -1768,15 +1803,17 @@ export function buildUnifiedGiftFirestorePayload(
       ? config.transparencyStatus
       : 'unknown',
     opacity: safeOpacity,
+    volume: safeVolume,
     durationMs: safeDurationMs,
     loop: Boolean(config.loop),
     playbackSpeed: safePlaybackSpeed,
     position: ['center', 'top', 'bottom', 'fullscreen'].includes(config.position) ? config.position : 'fullscreen',
     scale: safeScale,
     priority: safePriority,
-    order: safePriority,
+    displayOrder: safeDisplayOrder,
+    order: safeDisplayOrder,
     enableParticles: config.enableParticles !== false,
-    enableSound: config.enableSound !== false,
+    enableSound: config.enableSound !== false && safeVolume > 0,
     edgeFeather: Boolean(config.edgeFeather),
     blendMode: config.blendMode === 'screen' || config.blendMode === 'lighten' ? config.blendMode : 'normal',
     status: persistedStatus,

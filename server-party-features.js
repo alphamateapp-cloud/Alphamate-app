@@ -190,6 +190,11 @@ export function createPartyPrivacyStore() {
   function checkRateLimit(roomId, uid) {
     const key = `${roomId}:${uid}`;
     const now = Date.now();
+    if (attempts.size > 500) {
+      for (const [k, v] of Array.from(attempts.entries())) {
+        if (v.resetAtMs <= now) attempts.delete(k);
+      }
+    }
     const entry = attempts.get(key);
     if (!entry || entry.resetAtMs <= now) {
       attempts.set(key, { count: 1, resetAtMs: now + RATE_LIMIT_WINDOW_MS });

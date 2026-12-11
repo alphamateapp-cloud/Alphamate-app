@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { auth } from '../services/firebase';
+import { isAuthorizedSuperAdminEmail } from '../services/superAdminService';
 import { subscribeToCreatorReels, Reel } from '../services/reelsService';
 import { EditProfileModal } from '../components/modals/EditProfileModal';
 import { ShareProfileModal } from '../components/modals/ShareProfileModal';
@@ -878,6 +879,30 @@ export const UserProfileScreen: React.FC = () => {
                 </span>
               </div>
             ) : null}
+
+            {/* Strictly Allowlisted In-App Super Admin Control Entry (Invisible to regular users) */}
+            {isAuthorizedSuperAdminEmail(auth.currentUser?.email || currentUser?.email) && (
+              <button
+                type="button"
+                onClick={() => setCurrentScreen('super_admin')}
+                className="mt-3 w-full p-3 rounded-2xl bg-gradient-to-r from-[#23190B] via-[#1B1328] to-[#130D21] border border-amber-400/45 shadow-md flex items-center justify-between gap-2.5 active:scale-[0.99] transition cursor-pointer"
+              >
+                <div className="flex items-center gap-2.5 min-w-0 text-left">
+                  <div className="w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-400/40 flex items-center justify-center text-amber-400 shrink-0">
+                    <Shield className="w-4 h-4" />
+                  </div>
+                  <div className="min-w-0">
+                    <span className="text-xs font-bold text-white block truncate">
+                      Super Admin Panel
+                    </span>
+                    <span className="text-[10px] text-amber-200/80 block truncate">
+                      Full In-App Control · Gifts, Media & Settings
+                    </span>
+                  </div>
+                </div>
+                <ChevronRight className="w-4 h-4 text-amber-400 shrink-0" />
+              </button>
+            )}
 
             {/* Interactive Level & VIP Status Bar (Direct link to 1-100 Levels & 12 VIPs) */}
             {(() => {

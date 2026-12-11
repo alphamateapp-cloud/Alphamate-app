@@ -1,4 +1,4 @@
-import { auth } from './firebase';
+import { auth, registerPartySeatSyncPublisher } from './firebase';
 
 const PRODUCTION_API_URL = 'https://api.alphamate.app';
 const RECONNECT_BASE_MS = 800;
@@ -20,6 +20,7 @@ export interface RealtimeViewerProfile {
   isVerified?: boolean;
   isHost?: boolean;
   joinedAtMs?: number;
+  joinSessionId?: string;
 }
 
 export type DiscoveryEvent =
@@ -35,10 +36,14 @@ export type RoomSocketEvent =
       roomType: 'live' | 'party';
       roomId: string;
       roomSessionId?: string;
+      joinSessionId?: string;
+      isReconnect?: boolean;
       seq?: number;
       heartCount: number;
       viewers: RealtimeViewerProfile[];
       count: number;
+      seats?: any[];
+      seatVersion?: number;
       replayEvents?: RoomSocketEvent[];
     }
   | {
@@ -49,6 +54,40 @@ export type RoomSocketEvent =
       seq?: number;
       viewers: RealtimeViewerProfile[];
       count: number;
+    }
+  | {
+      type: 'room:user_joined';
+      roomType: 'live' | 'party';
+      roomId: string;
+      roomSessionId?: string;
+      seq?: number;
+      joinSessionId: string;
+      user: RealtimeViewerProfile;
+      count: number;
+      ts: number;
+    }
+  | {
+      type: 'room:user_left';
+      roomType: 'live' | 'party';
+      roomId: string;
+      roomSessionId?: string;
+      seq?: number;
+      userId: string;
+      joinSessionId?: string;
+      explicit?: boolean;
+      count: number;
+      ts: number;
+    }
+  | {
+      type: 'room:seat_update';
+      roomType: 'party';
+      roomId: string;
+      roomSessionId?: string;
+      seq?: number;
+      seats: any[];
+      seatVersion: number;
+      updatedBy: string;
+      ts: number;
     }
   | {
       type: 'room:heart';
@@ -91,6 +130,8 @@ export type RoomSocketEvent =
       heartCount?: number;
       viewers?: RealtimeViewerProfile[];
       count?: number;
+      seats?: any[];
+      seatVersion?: number;
       events: RoomSocketEvent[];
     }
   | {
@@ -582,6 +623,7 @@ class RealtimeSocketService {
               heartCount: ev.heartCount,
               viewers: Array.isArray(ev.viewers) ? ev.viewers : [],
               count: Number(ev.count) || (Array.isArray(ev.viewers) ? ev.viewers.length : 0),
+              ...(Array.isArray(ev.seats) ? { seats: ev.seats, seatVersion: ev.seatVersion } : {}),
             };
             singleListeners.forEach((cb) => {
               try {
@@ -621,6 +663,9 @@ class RealtimeSocketService {
       item &&
         (item.type === 'room:state_init' ||
           item.type === 'room:viewers' ||
+          item.type === 'room:user_joined' ||
+          item.type === 'room:user_left' ||
+          item.type === 'room:seat_update' ||
           item.type === 'room:heart' ||
           item.type === 'room:signal' ||
           item.type === 'room:ack' ||
@@ -795,6 +840,21 @@ class RealtimeSocketService {
     this.sendAuthed({ type: 'room:signal', roomType, roomId, signal });
   }
 
+  /**
+   * Immediately broadcasts committed authoritative party seat state to all room viewers
+   * with strict monotonic seatVersion so seat joins/leaves/switches/mutes sync in <100ms.
+   */
+  public syncPartySeats(roomId: string, seats: any[], seatVersion: number): void {
+    if (!roomId || !Array.isArray(seats)) return;
+    this.sendAuthed({
+      type: 'room:seat_update',
+      roomType: 'party',
+      roomId,
+      seats,
+      seatVersion: Math.max(1, Math.floor(Number(seatVersion) || 1)),
+    });
+  }
+
   public onRoomEvent(
     roomType: 'live' | 'party',
     roomId: string,
@@ -843,3 +903,8 @@ class RealtimeSocketService {
 }
 
 export const realtimeSocket = new RealtimeSocketService();
+
+// Automatically broadcast every committed atomic Firestore party seat mutation over WebSocket
+registerPartySeatSyncPublisher((roomId, seats, seatVersion) => {
+  realtimeSocket.syncPartySeats(roomId, seats, seatVersion);
+});

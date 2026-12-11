@@ -285,6 +285,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     createPartyRoom,
     updateActivePartyRoomLevel,
     toggleSeat,
+    applyAuthoritativePartySeats,
     userSeatIndex,
     setUserSeatIndex,
     isMicMuted,
@@ -335,6 +336,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const [remotePartyStreams, setRemotePartyStreams] = useState<Array<{ peerId: string; stream: MediaStream }>>([]);
   const [activeVoiceParticipants, setActiveVoiceParticipants] = useState<PartyParticipantPresence[]>([]);
   const [wsPartyViewers, setWsPartyViewers] = useState<RealtimeViewerProfile[]>([]);
+  const [wsPartyViewerCount, setWsPartyViewerCount] = useState<number>(0);
   const [remoteSpeakingPeerIds, setRemoteSpeakingPeerIds] = useState<Set<string>>(new Set());
   const [joinNotification, setJoinNotification] = useState<{ id: string; name: string } | null>(null);
   const partyAudioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
@@ -695,21 +697,30 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const lastPartyResetKeyRef = useRef<{ roomId: string; sessionId: string }>({ roomId: '', sessionId: '' });
   const [activeVipEntry, setActiveVipEntry] = useState<VipEntryEvent | null>(null);
   const vipEntryQueueRef = useRef<VipEntryEvent[]>([]);
-  const vipEntryNotifiedRef = useRef<Map<string, number>>(new Map());
+  // Permanent session-level entry deduplication (NEVER time-based TTL!)
+  const seenJoinSessionIdsRef = useRef<Set<string>>(new Set());
+  const activePresentUserIdsRef = useRef<Set<string>>(new Set());
+  const selfEntryPlayedRoomRef = useRef<string>('');
   const wsViewersSeededRef = useRef<boolean>(false);
+  const lastHostViewerPersistAtRef = useRef<number>(0);
   const partyJoinedAtRef = useRef<number>(Date.now());
   const seenPartyBannerIdsRef = useRef<Set<string>>(new Set());
 
   const enqueueVipEntry = useCallback(
-    (incoming: VipEntryEvent, options?: { bypassCooldown?: boolean }) => {
+    (incoming: VipEntryEvent, options?: { bypassCooldown?: boolean; joinSessionId?: string }) => {
       if (Number(incoming.vipTier || 0) < VIP_ENTRY_MIN_TIER) return;
-      const now = Date.now();
       if (!options?.bypassCooldown) {
-        const lastSeen = vipEntryNotifiedRef.current.get(incoming.userId);
-        if (lastSeen && now - lastSeen < 25_000) {
+        const dedupeKey = options?.joinSessionId
+          ? `js:${options.joinSessionId}`
+          : `uid:${incoming.roomId}:${incoming.userId}`;
+        if (seenJoinSessionIdsRef.current.has(dedupeKey)) {
           return;
         }
-        vipEntryNotifiedRef.current.set(incoming.userId, now);
+        seenJoinSessionIdsRef.current.add(dedupeKey);
+        if (seenJoinSessionIdsRef.current.size > 1000) {
+          const oldest = seenJoinSessionIdsRef.current.values().next().value;
+          if (oldest) seenJoinSessionIdsRef.current.delete(oldest);
+        }
       }
 
       setActiveVipEntry((current) => {
@@ -914,8 +925,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     setActivePartyGiftAnimations([]);
     setActiveVipEntry(null);
     vipEntryQueueRef.current = [];
-    vipEntryNotifiedRef.current.clear();
+    seenJoinSessionIdsRef.current.clear();
+    activePresentUserIdsRef.current.clear();
+    if (!nextRoomId) {
+      selfEntryPlayedRoomRef.current = '';
+      setWsPartyViewerCount(0);
+    }
     wsViewersSeededRef.current = false;
+    lastHostViewerPersistAtRef.current = 0;
     clearActiveGiftBanner();
     setChatItems([]);
     setPartyGivers([]);
@@ -3155,10 +3172,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       setRemotePartyStreams([]);
       setActiveVoiceParticipants([]);
       setWsPartyViewers([]);
+      setWsPartyViewerCount(0);
       setRemoteSpeakingPeerIds(new Set());
       setJoinNotification(null);
       initialParticipantsSeededRef.current = false;
       notifiedJoinTimestampsRef.current.clear();
+      seenJoinSessionIdsRef.current.clear();
+      activePresentUserIdsRef.current.clear();
+      selfEntryPlayedRoomRef.current = '';
       lastSyncedViewerCountRef.current = -1;
       lastSelfSpeakingSyncedRef.current = false;
       wasHostMutedRef.current = false;
@@ -3293,51 +3314,10 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           if (cancelled) return;
           voiceParticipantsLoadedRef.current = true;
           setActiveVoiceParticipants(participants);
-
-          const now = Date.now();
+          // Audio participant callbacks update voice/speaking presence ONLY —
+          // NEVER trigger entry animations from Agora participant refreshes or seat switches.
           if (!initialParticipantsSeededRef.current) {
             initialParticipantsSeededRef.current = true;
-            participants.forEach((p) => {
-              notifiedJoinTimestampsRef.current.set(p.userId, now);
-            });
-            return;
-          }
-
-          for (const p of participants) {
-            if (p.userId === effectiveUserId) continue;
-            const lastNotified = notifiedJoinTimestampsRef.current.get(p.userId);
-            if (!lastNotified || now - lastNotified > 25_000) {
-              notifiedJoinTimestampsRef.current.set(p.userId, now);
-              const peerVipTier = Number(p.vipTier || 0);
-              if (peerVipTier >= VIP_ENTRY_MIN_TIER) {
-                enqueueVipEntry({
-                  id: `vip_voice_${roomId}_${p.userId}_${now}`,
-                  roomId,
-                  userId: p.userId,
-                  displayName: p.displayName || 'VIP Guest',
-                  avatar: safeImageSrc(p.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
-                  vipTier: peerVipTier,
-                  level: Number(p.level || 0),
-                  isHost: Boolean(p.isHost),
-                  timestamp: now,
-                });
-              } else {
-                if (joinNotificationTimerRef.current) {
-                  clearTimeout(joinNotificationTimerRef.current);
-                }
-                setJoinNotification({
-                  id: `${p.userId}_${now}`,
-                  name: p.displayName || 'New Guest',
-                });
-                joinNotificationTimerRef.current = setTimeout(() => {
-                  setJoinNotification(null);
-                  joinNotificationTimerRef.current = null;
-                }, 3500);
-              }
-            } else {
-              // Refresh timestamp while peer stays active so reconnects do not re-notify
-              notifiedJoinTimestampsRef.current.set(p.userId, now);
-            }
           }
         },
       })
@@ -3466,44 +3446,130 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     // Welcome the current user automatically on entering the Party Room
     postPartyAiWelcome(currentUser.displayName || 'Guest', effectiveUserId, true, currentUser.vipTier ?? 0);
 
-    // Announce high-tier self arrival locally and to peers inside the room
+    // Announce high-tier self arrival ONCE per room entry (never replay on voice retries, reconnects, or seat switches)
     const selfVipTier = Number(currentUser.vipTier || 0);
-    if (selfVipTier >= VIP_ENTRY_MIN_TIER) {
+    const selfEntryKey = `${roomId}:${effectiveUserId}`;
+    if (selfVipTier >= VIP_ENTRY_MIN_TIER && selfEntryPlayedRoomRef.current !== selfEntryKey) {
+      selfEntryPlayedRoomRef.current = selfEntryKey;
       const joinTs = Date.now();
-      enqueueVipEntry({
-        id: `vip_self_${roomId}_${effectiveUserId}_${joinTs}`,
-        roomId,
-        userId: effectiveUserId,
-        displayName: currentUser.displayName || 'VIP Member',
-        avatar: safeImageSrc(currentUser.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
-        vipTier: selfVipTier,
-        level: Number(currentUser.level || 0),
-        isHost: isUserHost,
-        timestamp: joinTs,
-      });
-      partyRoomDataService.enqueueVipEntrySignal(roomId, {
-        userId: effectiveUserId,
-        displayName: currentUser.displayName || 'VIP Member',
-        avatar: safeImageSrc(currentUser.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
-        vipTier: selfVipTier,
-        level: Number(currentUser.level || 0),
-        isHost: isUserHost,
-        timestamp: joinTs,
-      });
+      const localSelfJoinId = `self_${roomId}_${effectiveUserId}_${joinTs}`;
+      activePresentUserIdsRef.current.add(effectiveUserId);
+      enqueueVipEntry(
+        {
+          id: localSelfJoinId,
+          roomId,
+          userId: effectiveUserId,
+          displayName: currentUser.displayName || 'VIP Member',
+          avatar: safeImageSrc(currentUser.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
+          vipTier: selfVipTier,
+          level: Number(currentUser.level || 0),
+          isHost: isUserHost,
+          timestamp: joinTs,
+        },
+        { joinSessionId: localSelfJoinId }
+      );
+      // Note: Remote peers receive authoritative `room:user_joined` from the WebSocket server
+      // with a unique `joinSessionId`, so we do NOT emit redundant unversioned `vip_entry` signals
+      // that could replay on retries or reconnects.
     }
 
     const unsubWsPartyRoom = partyRoomDataService.subscribeRoomBatch(roomId, (events) => {
       if (cancelled) return;
       let latestViewers: RealtimeViewerProfile[] | null = null;
+      let latestViewerCount: number | null = null;
       let sawStateInit = false;
 
       for (const ev of events) {
         if (roomSessionId && ev.roomSessionId && ev.roomSessionId !== roomSessionId) continue;
 
-        if (ev.type === 'room:state_init' || ev.type === 'room:viewers') {
+        if (ev.type === 'room:state_init') {
           latestViewers = Array.isArray(ev.viewers) ? ev.viewers : [];
-          if (ev.type === 'room:state_init') {
-            sawStateInit = true;
+          latestViewerCount = typeof ev.count === 'number' ? ev.count : latestViewers.length;
+          sawStateInit = true;
+          if (ev.joinSessionId) {
+            seenJoinSessionIdsRef.current.add(`js:${ev.joinSessionId}`);
+          }
+          // Immediately hydrate authoritative seats on initial join & reconnect
+          if (Array.isArray(ev.seats) && ev.seats.length > 0) {
+            applyAuthoritativePartySeats(roomId, ev.seats, Number(ev.seatVersion || 0));
+          }
+        } else if (ev.type === 'room:seat_update' && ev.roomId === roomId) {
+          // Real-time sub-100ms seat update broadcast from WebSocket server
+          if (Array.isArray(ev.seats)) {
+            applyAuthoritativePartySeats(roomId, ev.seats, Number(ev.seatVersion || 0));
+          }
+        } else if (ev.type === 'room:viewers') {
+          // Viewer roster snapshot updates ONLY list & count — NEVER replays entry animations!
+          latestViewers = Array.isArray(ev.viewers) ? ev.viewers : [];
+          latestViewerCount = typeof ev.count === 'number' ? ev.count : latestViewers.length;
+        } else if (ev.type === 'room:user_joined' && ev.roomId === roomId) {
+          const joinedUser = ev.user;
+          const joinSessionId = String(ev.joinSessionId || '').trim();
+          if (typeof ev.count === 'number') {
+            latestViewerCount = ev.count;
+          }
+          if (joinedUser?.id) {
+            setWsPartyViewers((prev) => {
+              const filtered = prev.filter((v) => v.id !== joinedUser.id);
+              return [joinedUser, ...filtered].slice(0, 80);
+            });
+            const alreadyPresent = activePresentUserIdsRef.current.has(joinedUser.id);
+            const alreadySeenSession = joinSessionId
+              ? seenJoinSessionIdsRef.current.has(`js:${joinSessionId}`)
+              : false;
+            activePresentUserIdsRef.current.add(joinedUser.id);
+
+            if (joinedUser.id !== effectiveUserId && !alreadyPresent && !alreadySeenSession) {
+              const nowMs = Date.now();
+              if (joinSessionId) {
+                seenJoinSessionIdsRef.current.add(`js:${joinSessionId}`);
+              }
+              const joinedVipTier = Number(joinedUser.vipTier || 0);
+              if (!seenPartyWelcomeIdsRef.current.has(joinedUser.id)) {
+                seenPartyWelcomeIdsRef.current.add(joinedUser.id);
+                postPartyAiWelcome(joinedUser.displayName || 'Guest', joinedUser.id, false, joinedVipTier);
+              }
+              if (joinedVipTier >= VIP_ENTRY_MIN_TIER) {
+                enqueueVipEntry(
+                  {
+                    id: joinSessionId ? `vip_join_${joinSessionId}` : `vip_join_${roomId}_${joinedUser.id}_${nowMs}`,
+                    roomId,
+                    userId: joinedUser.id,
+                    displayName: joinedUser.displayName || 'VIP Guest',
+                    avatar: safeImageSrc(joinedUser.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
+                    vipTier: joinedVipTier,
+                    level: Number(joinedUser.level || 0),
+                    isHost: Boolean(joinedUser.isHost),
+                    timestamp: nowMs,
+                  },
+                  { joinSessionId: joinSessionId || undefined }
+                );
+              } else {
+                if (joinNotificationTimerRef.current) {
+                  clearTimeout(joinNotificationTimerRef.current);
+                }
+                setJoinNotification({
+                  id: joinSessionId || `${joinedUser.id}_${nowMs}`,
+                  name: joinedUser.displayName || 'New Guest',
+                });
+                joinNotificationTimerRef.current = setTimeout(() => {
+                  setJoinNotification(null);
+                  joinNotificationTimerRef.current = null;
+                }, 3500);
+              }
+            }
+          }
+        } else if (ev.type === 'room:user_left' && ev.roomId === roomId) {
+          if (typeof ev.count === 'number') {
+            latestViewerCount = ev.count;
+          }
+          if (ev.userId) {
+            setWsPartyViewers((prev) => prev.filter((v) => v.id !== ev.userId));
+            // Only clear presence on explicit leave so a genuine leave + rejoin plays entry animation once again,
+            // while brief network drops keep them marked present so reconnect never replays!
+            if (ev.explicit) {
+              activePresentUserIdsRef.current.delete(ev.userId);
+            }
           }
         } else if (
           ev.type === 'room:signal' &&
@@ -3511,22 +3577,32 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           ev.signal?.type === 'vip_entry' &&
           ev.senderId !== effectiveUserId
         ) {
+          // Legacy client fallback ONLY: ignore if user is already present in room or already seen
           const sig = ev.signal;
           const sigVipTier = Number(sig.vipTier || 0);
           const sigUserId = String(sig.userId || ev.senderId || '');
-          if (sigUserId && sigVipTier >= VIP_ENTRY_MIN_TIER) {
+          const sigJoinId = typeof sig.joinSessionId === 'string' ? sig.joinSessionId : '';
+          if (
+            sigUserId &&
+            sigVipTier >= VIP_ENTRY_MIN_TIER &&
+            !activePresentUserIdsRef.current.has(sigUserId)
+          ) {
             const localNow = Date.now();
-            enqueueVipEntry({
-              id: `vip_sig_${roomId}_${sigUserId}_${localNow}`,
-              roomId,
-              userId: sigUserId,
-              displayName: String(sig.displayName || 'VIP Guest'),
-              avatar: safeImageSrc(sig.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
-              vipTier: sigVipTier,
-              level: Number(sig.level || 0),
-              isHost: Boolean(sig.isHost),
-              timestamp: localNow,
-            });
+            activePresentUserIdsRef.current.add(sigUserId);
+            enqueueVipEntry(
+              {
+                id: sigJoinId ? `vip_sig_${sigJoinId}` : `vip_sig_${roomId}_${sigUserId}_${localNow}`,
+                roomId,
+                userId: sigUserId,
+                displayName: String(sig.displayName || 'VIP Guest'),
+                avatar: safeImageSrc(sig.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
+                vipTier: sigVipTier,
+                level: Number(sig.level || 0),
+                isHost: Boolean(sig.isHost),
+                timestamp: localNow,
+              },
+              { joinSessionId: sigJoinId || `legacy_${roomId}_${sigUserId}` }
+            );
           }
         } else if (
           ev.type === 'room:signal' &&
@@ -3690,44 +3766,27 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         }
       }
 
+      if (latestViewerCount !== null) {
+        setWsPartyViewerCount(latestViewerCount);
+      }
+
       if (latestViewers !== null) {
         setWsPartyViewers(latestViewers);
-        const now = Date.now();
         if (sawStateInit || !wsViewersSeededRef.current) {
           wsViewersSeededRef.current = true;
+          // Seed all already-present viewers so existing room members NEVER trigger entry animations
           latestViewers.forEach((v) => {
             if (v?.id) {
-              vipEntryNotifiedRef.current.set(v.id, now);
-              seenPartyWelcomeIdsRef.current.add(v.id);
-            }
-          });
-        } else {
-          let welcomedRemoteInBatch = false;
-          latestViewers.forEach((v) => {
-            if (!v?.id || v.id === effectiveUserId) return;
-            const viewerVipTier = Number(v.vipTier || 0);
-            if (!seenPartyWelcomeIdsRef.current.has(v.id)) {
-              seenPartyWelcomeIdsRef.current.add(v.id);
-              if (!welcomedRemoteInBatch) {
-                welcomedRemoteInBatch = true;
-                postPartyAiWelcome(v.displayName || 'Guest', v.id, false, viewerVipTier);
+              activePresentUserIdsRef.current.add(v.id);
+              if (v.joinSessionId) {
+                seenJoinSessionIdsRef.current.add(`js:${v.joinSessionId}`);
               }
-            }
-            if (viewerVipTier >= VIP_ENTRY_MIN_TIER) {
-              enqueueVipEntry({
-                id: `vip_ws_viewer_${roomId}_${v.id}_${now}`,
-                roomId,
-                userId: v.id,
-                displayName: v.displayName || 'VIP Guest',
-                avatar: safeImageSrc(v.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
-                vipTier: viewerVipTier,
-                level: Number(v.level || 0),
-                isHost: Boolean(v.isHost),
-                timestamp: now,
-              });
+              seenPartyWelcomeIdsRef.current.add(v.id);
             }
           });
         }
+        // NOTE: room:viewers roster snapshots NEVER trigger entry animations!
+        // Entry animations are strictly event-driven via server-deduplicated `room:user_joined`.
       }
     });
 
@@ -4112,37 +4171,47 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     return Array.from(byId.values());
   }, [activePartyRoom, activeVoiceParticipants, wsPartyViewers, effectiveUserId, currentUser]);
 
-  // Synchronize live activeViewers count strictly from deduplicated real active participants (0 when empty)
+  // Synchronize live activeViewers count from authoritative WS count + real participants.
+  // CRITICAL SCALING FIX: Only the Host writes viewer counts to Firestore (throttled every 4s)
+  // so 50–500+ concurrent viewers never create Firestore write contention that breaks atomic seat transactions!
   useEffect(() => {
     if (!activePartyRoom?.id) {
       setActiveViewers(0);
       return;
     }
-    const realCount = realViewersList.length;
+    const realCount = Math.max(realViewersList.length, wsPartyViewerCount);
     setActiveViewers(realCount);
 
-    // Do not overwrite/resurrect a room that is already auto-closing after Host Left
-    if (!isHost && activePartyRoom.isHostPresent === false) {
+    // Only the Host persists viewer count updates to Firestore (WS server already tracks live counts authoritatively)
+    if (!isHost) {
       return;
     }
 
-    if (lastSyncedViewerCountRef.current !== realCount) {
+    const now = Date.now();
+    const shouldPersist =
+      lastSyncedViewerCountRef.current !== realCount &&
+      now - lastHostViewerPersistAtRef.current >= 4_000;
+
+    if (shouldPersist) {
       lastSyncedViewerCountRef.current = realCount;
-      const patch: Record<string, unknown> = {
+      lastHostViewerPersistAtRef.current = now;
+      updatePartyRoomFields(activePartyRoom.id, {
         activeViewers: realCount,
-        lastSeenAtMs: Date.now(),
-        ...(isHost ? { isHostPresent: true, hostLeftAtMs: null, autoCloseAtMs: null } : {}),
-      };
-      updatePartyRoomFields(activePartyRoom.id, patch).catch(() => {});
-      // Announce ONLY presence/viewer count fields (batched & deduplicated via partyRoomDataService)
+        isHostPresent: true,
+        hostLeftAtMs: null,
+        autoCloseAtMs: null,
+        lastSeenAtMs: now,
+      }).catch(() => {});
       partyRoomDataService.enqueueRoomAnnounce({
         id: activePartyRoom.id,
         activeViewers: realCount,
-        ...(isHost ? { isHostPresent: true, hostLeftAtMs: null, autoCloseAtMs: null } : {}),
-        lastSeenAtMs: Date.now(),
+        isHostPresent: true,
+        hostLeftAtMs: null,
+        autoCloseAtMs: null,
+        lastSeenAtMs: now,
       });
     }
-  }, [activePartyRoom?.id, activePartyRoom?.isHostPresent, realViewersList.length, isHost]);
+  }, [activePartyRoom?.id, realViewersList.length, wsPartyViewerCount, isHost]);
 
   // Keep Android PiP armed only while the user is inside an active party room.
   useEffect(() => {

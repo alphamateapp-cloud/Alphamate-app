@@ -497,6 +497,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   const isNativeTransparentAsset =
     isSvgaFormat ||
     effectiveFormat === 'svg' ||
+    effectiveFormat === 'png' ||
     config?.transparencyStatus === 'alpha_verified';
 
   const analysisDurationMs =
@@ -507,10 +508,25 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     1500,
     Math.min(180_000, Math.max(config?.durationMs || 10_000, analysisDurationMs))
   );
-  const opacityFraction =
-    displayMode === 'transparent' || isNativeTransparentAsset
-      ? Math.min(1, Math.max(0.25, (config?.opacity ?? 100) / 100))
-      : Math.min(1, Math.max(0.1, (config?.opacity ?? 90) / 100));
+  const rawOpacityVal = Number(config?.opacity);
+  const opacityFraction = Number.isFinite(rawOpacityVal)
+    ? Math.min(1, Math.max(0, rawOpacityVal / 100))
+    : displayMode === 'transparent' || isNativeTransparentAsset
+    ? 1
+    : 0.9;
+  const rawVolumeVal = Number(config?.volume);
+  const configuredVolumeFraction = Number.isFinite(rawVolumeVal)
+    ? Math.min(1, Math.max(0, rawVolumeVal / 100))
+    : 1;
+  const effectiveVideoVolume = Math.min(
+    1,
+    Math.max(0, configuredVolumeFraction * (voiceSafeAudio ? 0.92 : 1.0))
+  );
+  const effectiveSfxVolume = Math.min(
+    1,
+    Math.max(0, configuredVolumeFraction * (voiceSafeAudio ? 0.92 : 1.0))
+  );
+  const isZeroVolume = configuredVolumeFraction <= 0.001;
   const scale = Math.min(1.5, Math.max(0.4, config?.scale ?? 1));
   const position: GiftPlaybackPosition = config?.position || 'fullscreen';
   const playbackSpeed = Math.min(2, Math.max(0.5, config?.playbackSpeed ?? 1));
@@ -586,8 +602,8 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       const vid = videoRef.current;
       if (vid && !vid.ended) {
         stopActiveGiftAudio();
-        vid.muted = false;
-        vid.volume = voiceSafeAudio ? 0.88 : 0.96;
+        vid.muted = isZeroVolume;
+        vid.volume = effectiveVideoVolume;
         void vid.play().catch(() => {});
       }
     };
@@ -608,11 +624,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   /**
    * Unified Gift Audio Fallback / SFX Trigger:
    * - Fires ONCE per gift event on the owning layer only (never doubled across bg + fg layers).
-   * - Used for:
-   *   1) SVGA / GIF / SVG gifts (no embedded video audio track) -> plays crisp celebration SFX.
-   *   2) Silent video gifts (hasAudio === false or 0 decoded audio bytes) -> plays celebration SFX.
-   *   3) Web-browser autoplay-blocked fallback when unmuted <video>.play() threw NotAllowedError ->
-   *      attempts Web Audio decoded media track first, then falls back to celebration SFX.
+   * - Respects configured 0%-100% animation volume & mute states.
    */
   const triggerGiftAudioForEvent = (tryDecodeVideoTrack: boolean) => {
     if (
@@ -621,6 +633,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       !ownsCompletionLifecycle ||
       forceMuted ||
       roomSpeakerMuted ||
+      isZeroVolume ||
       config.enableSound === false ||
       audioManager.getIsMuted() ||
       completedIdRef.current === event.id
@@ -634,7 +647,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
 
     const targetGift = event.gift;
     const targetCombo = event.comboCount;
-    const sfxVol = voiceSafeAudio ? 0.92 : 1.0;
+    const sfxVol = effectiveSfxVolume;
 
     if (isVideoFormat && tryDecodeVideoTrack && mediaUrl && config.analysis?.hasAudio !== false) {
       const targetUrl = mediaUrl;
@@ -642,7 +655,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       void audioManager
         .playMediaAudioTrack(targetUrl, {
           cacheKey: stableCacheKey,
-          volume: voiceSafeAudio ? 0.88 : 0.96,
+          volume: effectiveVideoVolume,
           playbackRate: playbackSpeed,
           getOffsetSec: () => {
             const v = videoRef.current;
@@ -968,17 +981,23 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     ownsCompletionLifecycle,
   ]);
 
-  // React immediately when user toggles SFX Mute or Room Speaker Mute mid-gift
+  // React immediately when user toggles SFX Mute, Room Speaker Mute, or Super Admin Volume slider mid-gift
   useEffect(() => {
     const effectivelyMuted =
-      forceMuted || roomSpeakerMuted || isSfxMuted || config?.enableSound === false;
+      forceMuted || roomSpeakerMuted || isSfxMuted || isZeroVolume || config?.enableSound === false;
     if (effectivelyMuted) {
       stopActiveGiftAudio();
       audioTriggeredEventIdRef.current = null;
       if (videoRef.current) {
         videoRef.current.muted = true;
+        videoRef.current.volume = 0;
       }
       return;
+    }
+
+    // Update live video volume immediately when Super Admin or runtime config changes volume (0..100%)
+    if (videoRef.current) {
+      videoRef.current.volume = effectiveVideoVolume;
     }
 
     // User unmuted mid-animation -> restore native video audio or trigger SFX immediately!
@@ -996,7 +1015,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
         } else if (videoRef.current) {
           stopActiveGiftAudio();
           videoRef.current.muted = false;
-          videoRef.current.volume = voiceSafeAudio ? 0.88 : 0.96;
+          videoRef.current.volume = effectiveVideoVolume;
           if (videoRef.current.paused && !videoRef.current.ended) {
             void videoRef.current.play().catch(() => {});
           }
@@ -1009,6 +1028,8 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     isSfxMuted,
     roomSpeakerMuted,
     forceMuted,
+    isZeroVolume,
+    effectiveVideoVolume,
     voiceSafeAudio,
     config?.enableSound,
     config?.analysis?.hasAudio,
@@ -1028,14 +1049,13 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       forceMuted ||
       roomSpeakerMuted ||
       isSfxMuted ||
+      isZeroVolume ||
       config?.enableSound === false ||
       isKnownSilentVideo;
 
-    // Play the video's REAL native embedded audio track (VP8+Vorbis / VP9+Opus / H.264+AAC) directly!
-    // Android MainActivity sets setMediaPlaybackRequiresUserGesture(false), and AgoraPartyPlugin
-    // preserves Party Voice across in-app media playback so every participant hears gift sound cleanly.
+    // Play the video's REAL native embedded audio track scaled by configured 0-100% animation volume
     v.muted = shouldMuteVideoEl;
-    v.volume = voiceSafeAudio ? 0.88 : 0.96;
+    v.volume = shouldMuteVideoEl ? 0 : effectiveVideoVolume;
     v.playbackRate = playbackSpeed;
     v.loop = shouldLoop;
 
@@ -1285,8 +1305,8 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
                 triggerGiftAudioForEvent(true);
                 armGestureUnmuteForVideo(event.id);
               } else {
-                // Playing unmuted natively -> ensure volume is crisp and verify the container actually has audio
-                vid.volume = voiceSafeAudio ? 0.88 : 0.96;
+                // Playing unmuted natively -> apply exact 0-100% animation volume & verify audio track
+                vid.volume = effectiveVideoVolume;
                 if (silentAudioCheckTimerRef.current !== undefined) {
                   window.clearTimeout(silentAudioCheckTimerRef.current);
                 }

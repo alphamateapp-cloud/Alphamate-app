@@ -1900,6 +1900,14 @@ function normalizePartySeatsPreservingPositions(rawSeats: any[], totalCapacity: 
   return Array.from(byIndex.values()).sort((a, b) => Number(a.seatIndex) - Number(b.seatIndex));
 }
 
+let partySeatSyncPublisher: ((roomId: string, seats: any[], seatVersion: number) => void) | null = null;
+
+export function registerPartySeatSyncPublisher(
+  publisher: (roomId: string, seats: any[], seatVersion: number) => void
+): void {
+  partySeatSyncPublisher = publisher;
+}
+
 /**
  * Atomically claim or release a party seat.
  * A user may occupy only one guest seat in a room. The host seat is never claimable.
@@ -2006,6 +2014,11 @@ export async function updatePartyRoomSeat(
         updatedAt: new Date().toISOString(),
       });
       return { success: true, seats, seatVersion: nextSeatVersion };
+    }).then((result) => {
+      if (result.success && result.seats && typeof result.seatVersion === 'number' && partySeatSyncPublisher) {
+        partySeatSyncPublisher(roomId, result.seats, result.seatVersion);
+      }
+      return result;
     });
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, `partyRooms/${roomId}/seats`);
@@ -2024,7 +2037,7 @@ export async function mutatePartySeatsAtomic(
   if (!roomId || !auth.currentUser?.uid) return { success: false };
   const roomRef = doc(db, 'partyRooms', roomId);
   try {
-    return await runTransaction(db, async (transaction) => {
+    const result = await runTransaction(db, async (transaction) => {
       const snapshot = await transaction.get(roomRef);
       if (!snapshot.exists()) return { success: false };
       const room = snapshot.data() as any;
@@ -2044,6 +2057,10 @@ export async function mutatePartySeatsAtomic(
       });
       return { success: true, seats: finalSeats, seatVersion: nextSeatVersion };
     });
+    if (result.success && result.seats && typeof result.seatVersion === 'number' && partySeatSyncPublisher) {
+      partySeatSyncPublisher(roomId, result.seats, result.seatVersion);
+    }
+    return result;
   } catch (error) {
     console.warn('[PartySeats] Atomic seat mutation failed:', error);
     return { success: false };

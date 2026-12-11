@@ -965,6 +965,8 @@
         "createdAtMs": { "type": "number" },
         "updatedAt": { "type": "string", "format": "date-time" },
         "updatedAtMs": { "type": "number" },
+        "volume": { "type": "number" },
+        "displayOrder": { "type": "number" },
         "createdBy": { "type": "string", "maxLength": 128 }
       },
       "required": [
@@ -1061,6 +1063,70 @@
         "createdAtMs": { "type": "number" }
       },
       "required": ["id", "reporterId", "offenderUserId", "reason", "banHours", "banExpiresAtMs", "autoEnforced", "createdAtMs"]
+    },
+    "SuperAdminEntryEffect": {
+      "title": "SuperAdminEntryEffect",
+      "description": "In-App Super Admin managed room entrance animation effect",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "animationUrl": { "type": "string" },
+        "format": { "type": "string" },
+        "opacity": { "type": "number" },
+        "volume": { "type": "number" },
+        "durationMs": { "type": "number" },
+        "coinPrice": { "type": "number" },
+        "minVipLevel": { "type": "number" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "name", "isActive"]
+    },
+    "SuperAdminBadgeConfig": {
+      "title": "SuperAdminBadgeConfig",
+      "description": "In-App Super Admin managed user badge definition",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "name": { "type": "string" },
+        "icon": { "type": "string" },
+        "badgeType": { "type": "string" },
+        "minLevel": { "type": "number" },
+        "color": { "type": "string" },
+        "isActive": { "type": "boolean" }
+      },
+      "required": ["id", "name", "isActive"]
+    },
+    "SuperAdminMediaAsset": {
+      "title": "SuperAdminMediaAsset",
+      "description": "Centralized Super Admin uploaded media asset metadata (PNG, WebM, SVG, Animated SVG, MP4)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "fileName": { "type": "string" },
+        "label": { "type": "string" },
+        "format": { "type": "string" },
+        "url": { "type": "string" },
+        "fileSizeBytes": { "type": "number" },
+        "uploadedBy": { "type": "string" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "fileName", "format", "url"]
+    },
+    "SuperAdminAuditLog": {
+      "title": "SuperAdminAuditLog",
+      "description": "Audit log of In-App Super Admin configuration and catalog updates",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "module": { "type": "string" },
+        "action": { "type": "string" },
+        "targetId": { "type": "string" },
+        "summary": { "type": "string" },
+        "actorEmail": { "type": "string" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "module", "action", "actorEmail", "createdAtMs"]
     }
   },
   "firestore": {
@@ -1235,6 +1301,22 @@
     "/appSettings/{docId}": {
       "schema": "BroadAdminConfig",
       "description": "Admin Panel managed global application and BROAD section configuration"
+    },
+    "/entry_effects/{effectId}": {
+      "schema": "SuperAdminEntryEffect",
+      "description": "In-App Super Admin managed entry effects"
+    },
+    "/badge_configs/{badgeId}": {
+      "schema": "SuperAdminBadgeConfig",
+      "description": "In-App Super Admin managed badge definitions"
+    },
+    "/super_admin_media/{assetId}": {
+      "schema": "SuperAdminMediaAsset",
+      "description": "Centralized In-App Super Admin media library metadata"
+    },
+    "/super_admin_audit_logs/{logId}": {
+      "schema": "SuperAdminAuditLog",
+      "description": "Audit log of In-App Super Admin actions"
     }
   }
 }

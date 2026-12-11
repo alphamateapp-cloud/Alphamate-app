@@ -47,6 +47,19 @@ import {
 } from '../services/giftAnimationEngine';
 import { syncAdminGiftsCache } from '../services/giftMediaCache';
 import {
+  DEFAULT_APP_CONFIG,
+  DEFAULT_FEATURE_FLAGS,
+  DEFAULT_LIVE_ROOM_SETTINGS,
+  DEFAULT_PARTY_ROOM_SETTINGS,
+  SuperAdminAppConfig,
+  SuperAdminBannerItem,
+  SuperAdminFeatureFlags,
+  SuperAdminLiveRoomSettings,
+  SuperAdminPartyRoomSettings,
+  subscribeToSuperAdminCollection,
+  subscribeToSuperAdminSingleton,
+} from '../services/superAdminService';
+import {
   CURRENT_USER,
   MOCK_CONVERSATIONS,
   MOCK_VIDEOS,
@@ -472,6 +485,7 @@ interface AppContextType {
   ) => Promise<{ success: boolean; alreadyExists?: boolean; room?: PartyRoom; error?: string }>;
   updateActivePartyRoomLevel: (level: 1 | 2 | 3 | 4) => void;
   toggleSeat: (seatIndex: number) => Promise<{ success: boolean; reason?: string }>;
+  applyAuthoritativePartySeats: (roomId: string, seats: any[], seatVersion: number) => void;
   userSeatIndex: number | null;
   setUserSeatIndex: React.Dispatch<React.SetStateAction<number | null>>;
   isMicMuted: boolean;
@@ -479,6 +493,11 @@ interface AppContextType {
   isPartyMinimized: boolean;
   setIsPartyMinimized: (minimized: boolean) => void;
   broadAdminConfig: BroadAdminConfig;
+  superAdminPartySettings: SuperAdminPartyRoomSettings;
+  superAdminLiveSettings: SuperAdminLiveRoomSettings;
+  superAdminAppConfig: SuperAdminAppConfig;
+  superAdminFeatureFlags: SuperAdminFeatureFlags;
+  superAdminBanners: SuperAdminBannerItem[];
 
   // Chat & Messaging
   conversations: Conversation[];
@@ -1484,13 +1503,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const existing = byId.get(id);
         const rawTs = Number(raw.lastSeenAtMs || raw._localReceivedAtMs || 0);
         const existingTs = Number(existing?.lastSeenAtMs || 0);
+        const rawSeatVer = Number((raw as any).seatVersion || 0);
+        const existingSeatVer = Number((existing as any)?.seatVersion || 0);
+        const wsHasNewerSeats =
+          Array.isArray(raw.seats) &&
+          raw.seats.length > 0 &&
+          rawSeatVer > existingSeatVer;
         const wsIndicatesHostLeft = raw.isHostPresent === false && rawTs >= existingTs - 2_000;
-        // Firestore is the single authoritative source of truth for seats & moderation state.
-        // WebSocket discovery supplements real-time ephemeral presence fields (activeViewers, isHostPresent, hostLeftAtMs, autoCloseAtMs).
+        // Strict monotonic seatVersion reconciliation between Firestore and authoritative WS seat sync.
         const mergedCandidate = existing
           ? {
               ...raw,
               ...existing,
+              seats: wsHasNewerSeats ? raw.seats : existing.seats,
+              seatVersion: Math.max(existingSeatVer, rawSeatVer),
               activeViewers:
                 rawTs >= existingTs && typeof raw.activeViewers === 'number'
                   ? raw.activeViewers
@@ -1552,9 +1578,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const freshTs = Number(fresh.lastSeenAtMs || 0);
         const currentSeatVer = Number((currentActive as any).seatVersion || 0);
         const freshSeatVer = Number((fresh as any).seatVersion || 0);
+        const currentHasSeatedUsers = Array.isArray(currentActive.seats) && currentActive.seats.some((s: any) => Boolean(s?.user?.id));
+        const freshHasEmptySeatsUnversioned =
+          freshSeatVer === 0 &&
+          currentHasSeatedUsers &&
+          (!Array.isArray(fresh.seats) || !fresh.seats.some((s: any) => Boolean(s?.user?.id)));
         const isStaleSeatsSnapshot =
           seatMutationInFlightRef.current.has(currentActive.id) ||
           (currentSeatVer > 0 && freshSeatVer < currentSeatVer) ||
+          freshHasEmptySeatsUnversioned ||
           (freshSeatVer === currentSeatVer && freshTs < currentTs);
         if (isStaleSeatsSnapshot) {
           return {
@@ -1565,7 +1597,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             lastSeenAtMs: Math.max(currentTs, freshTs),
           } as PartyRoom;
         }
-        return { ...currentActive, ...fresh };
+        return {
+          ...currentActive,
+          ...fresh,
+          seatVersion: Math.max(currentSeatVer, freshSeatVer),
+        } as PartyRoom;
       });
     };
 
@@ -1701,7 +1737,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
         removedPartyUntil.delete(r.id);
         const existingWs = wsPartyMap.get(r.id);
-        wsPartyMap.set(r.id, { ...(existingWs || {}), ...r, _localReceivedAtMs: localNow });
+        const prevSeatVer = Number((existingWs as any)?.seatVersion || 0);
+        const nextSeatVer = Number((r as any)?.seatVersion || 0);
+        const keepPrevSeats =
+          Boolean(existingWs?.seats) &&
+          prevSeatVer > 0 &&
+          nextSeatVer < prevSeatVer;
+        wsPartyMap.set(r.id, {
+          ...(existingWs || {}),
+          ...r,
+          ...(keepPrevSeats ? { seats: existingWs?.seats, seatVersion: prevSeatVer } : {}),
+          _localReceivedAtMs: localNow,
+        });
         mergeAndPublishRooms();
       } else if (event.type === 'party:remove' && event.roomId) {
         wsPartyMap.delete(event.roomId);
@@ -2140,13 +2187,75 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     announcementBanner: '',
   });
 
+  const [superAdminPartySettings, setSuperAdminPartySettings] = useState<SuperAdminPartyRoomSettings>(
+    DEFAULT_PARTY_ROOM_SETTINGS
+  );
+  const [superAdminLiveSettings, setSuperAdminLiveSettings] = useState<SuperAdminLiveRoomSettings>(
+    DEFAULT_LIVE_ROOM_SETTINGS
+  );
+  const [superAdminAppConfig, setSuperAdminAppConfig] = useState<SuperAdminAppConfig>(DEFAULT_APP_CONFIG);
+  const [superAdminFeatureFlags, setSuperAdminFeatureFlags] = useState<SuperAdminFeatureFlags>(
+    DEFAULT_FEATURE_FLAGS
+  );
+  const [superAdminBanners, setSuperAdminBanners] = useState<SuperAdminBannerItem[]>([]);
+
   useEffect(() => {
     if (firebaseAuthLoading || !firebaseUser?.uid) return;
     const unsub = subscribeToBroadAdminConfig((cfg) => {
       setBroadAdminConfig(cfg);
     });
+    const unsubParty = subscribeToSuperAdminSingleton<SuperAdminPartyRoomSettings>(
+      'app_settings',
+      'party_room',
+      DEFAULT_PARTY_ROOM_SETTINGS,
+      (cfg) => {
+        setSuperAdminPartySettings(cfg);
+        setBroadAdminConfig((prev) => ({
+          ...prev,
+          allowPrivateRooms: cfg.allowPrivateRooms,
+          allowSeatEmojis: cfg.allowSeatEmojis,
+          allowGalleryBackgrounds: cfg.allowCustomBackgrounds,
+          allowMusicPlayer: cfg.allowMusicPlayer,
+        }));
+      }
+    );
+    const unsubLive = subscribeToSuperAdminSingleton<SuperAdminLiveRoomSettings>(
+      'app_settings',
+      'live_room',
+      DEFAULT_LIVE_ROOM_SETTINGS,
+      setSuperAdminLiveSettings
+    );
+    const unsubApp = subscribeToSuperAdminSingleton<SuperAdminAppConfig>(
+      'app_settings',
+      'global_config',
+      DEFAULT_APP_CONFIG,
+      (cfg) => {
+        setSuperAdminAppConfig(cfg);
+        if (cfg.announcementActive && cfg.globalAnnouncement) {
+          setBroadAdminConfig((prev) => ({
+            ...prev,
+            announcementBanner: cfg.globalAnnouncement,
+          }));
+        }
+      }
+    );
+    const unsubFeatures = subscribeToSuperAdminSingleton<SuperAdminFeatureFlags>(
+      'app_controls',
+      'features',
+      DEFAULT_FEATURE_FLAGS,
+      setSuperAdminFeatureFlags
+    );
+    const unsubBanners = subscribeToSuperAdminCollection<SuperAdminBannerItem>(
+      'banners',
+      (items) => setSuperAdminBanners(items.filter((b) => b.isActive))
+    );
     return () => {
       unsub?.();
+      unsubParty?.();
+      unsubLive?.();
+      unsubApp?.();
+      unsubFeatures?.();
+      unsubBanners?.();
     };
   }, [firebaseAuthLoading, firebaseUser?.uid]);
 
@@ -6202,6 +6311,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     meta?: { context?: 'live' | 'party' | 'moments' | 'pk' | 'demo'; roomId?: string; streamId?: string; reelId?: string }
   ): { success: boolean; hostDiamonds: number; appShareCoins: number; totalCoins: number } => {
     const qty = Math.max(1, Math.floor(quantity || 1));
+    // Reject disabled/inactive gifts immediately in real time
+    const catalogStatusMatch = unifiedCatalogGifts.find((g) => g.id === gift.id);
+    if (
+      (catalogStatusMatch && (catalogStatusMatch.status === 'disabled' || catalogStatusMatch.isActive === false)) ||
+      gift.catalogVisible === false
+    ) {
+      return { success: false, hostDiamonds: 0, appShareCoins: 0, totalCoins: 0 };
+    }
     // Authoritative catalog price lookup to prevent client-side coin tampering
     const authoritativeGift =
       publishedCatalogGifts.find((g) => g.id === gift.id) ||
@@ -7193,6 +7310,52 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  /**
+   * Applies authoritative real-time WebSocket seat updates (`room:seat_update` / `room:state_init`)
+   * with strict monotonic seatVersion protection so seated users never vanish or shift across clients.
+   */
+  const applyAuthoritativePartySeats = React.useCallback(
+    (roomId: string, seats: any[], seatVersion: number) => {
+      if (!roomId || !Array.isArray(seats)) return;
+      const incomingVer = Math.max(0, Math.floor(Number(seatVersion) || 0));
+      const nowMs = Date.now();
+
+      setActivePartyRoom((currentActive) => {
+        if (!currentActive || currentActive.id !== roomId) return currentActive;
+        const currentVer = Number((currentActive as any).seatVersion || 0);
+        if (seatMutationInFlightRef.current.has(roomId) && incomingVer <= currentVer) {
+          return currentActive;
+        }
+        if (currentVer > 0 && incomingVer > 0 && incomingVer < currentVer) {
+          return currentActive;
+        }
+        return {
+          ...currentActive,
+          seats,
+          seatVersion: Math.max(currentVer, incomingVer),
+          lastSeenAtMs: Math.max(Number(currentActive.lastSeenAtMs || 0), nowMs),
+        } as PartyRoom;
+      });
+
+      setPartyRooms((prev) =>
+        prev.map((item) => {
+          if (item.id !== roomId) return item;
+          const currentVer = Number((item as any).seatVersion || 0);
+          if (currentVer > 0 && incomingVer > 0 && incomingVer < currentVer) {
+            return item;
+          }
+          return {
+            ...item,
+            seats,
+            seatVersion: Math.max(currentVer, incomingVer),
+            lastSeenAtMs: Math.max(Number(item.lastSeenAtMs || 0), nowMs),
+          } as PartyRoom;
+        })
+      );
+    },
+    []
+  );
+
   const openConversation = (conv: Conversation | null) => {
     setActiveConversation(conv);
     if (conv) {
@@ -8124,6 +8287,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createPartyRoom,
         updateActivePartyRoomLevel,
         toggleSeat,
+        applyAuthoritativePartySeats,
         userSeatIndex,
         setUserSeatIndex,
         isMicMuted,
@@ -8131,6 +8295,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         isPartyMinimized,
         setIsPartyMinimized,
         broadAdminConfig,
+        superAdminPartySettings,
+        superAdminLiveSettings,
+        superAdminAppConfig,
+        superAdminFeatureFlags,
+        superAdminBanners,
         conversations,
         activeConversation,
         openConversation,

@@ -21,6 +21,7 @@ export type ScreenType =
   | 'settings'
   | 'store'
   | 'admin_dashboard'
+  | 'super_admin'
   | 'agency_management'
   | 'privacy_policy'
   | 'terms_conditions'
@@ -460,7 +461,7 @@ export type GiftCssAnimationClass =
 
 export type GiftRarityTier = 'common' | 'rare' | 'epic' | 'legendary' | 'mythic';
 
-export type AdvancedGiftFormat = 'webm' | 'svga' | 'mov' | 'mp4' | 'svg' | 'gif';
+export type AdvancedGiftFormat = 'png' | 'webm' | 'svga' | 'mov' | 'mp4' | 'svg' | 'gif';
 
 export type GiftDisplayMode = 'transparent' | 'semi_transparent' | 'overlay_background';
 
@@ -542,13 +543,15 @@ export interface AdvancedGiftConfig {
   animationType?: GiftAnimationType;
   displayMode: GiftDisplayMode;
   transparencyStatus: GiftTransparencyStatus;
-  opacity: number; // 10..100
+  opacity: number; // 0..100
+  volume?: number; // 0..100
   durationMs: number;
   loop: boolean;
   playbackSpeed: number; // 0.5..2.0
   position: GiftPlaybackPosition;
   scale: number; // 0.4..1.5
   priority: number; // 1..100
+  displayOrder?: number; // 0..10000
   enableParticles?: boolean;
   enableSound?: boolean;
   soundUrl?: string;
@@ -589,6 +592,9 @@ export interface Gift {
   soundUrl?: string;
   tier?: GiftRarityTier;
   durationMs?: number;
+  opacity?: number; // 0..100
+  volume?: number; // 0..100
+  displayOrder?: number;
   triggersScreenShake?: boolean;
   description: string;
   priority?: number;

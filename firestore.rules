@@ -61,6 +61,17 @@ service cloud.firestore {
       return isAdmin();
     }
 
+    // Strict In-App Super Admin RBAC (ONLY alphamateapp@gmail.com & saifkhokhar657@gmail.com)
+    function isInAppSuperAdmin() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true
+        && (
+          request.auth.token.email.lower() == 'alphamateapp@gmail.com'
+          || request.auth.token.email.lower() == 'saifkhokhar657@gmail.com'
+        );
+    }
+
     function adminProtectedUserFields() {
       return [
         'isBlocked', 'blocked', 'isBanned', 'banned', 'blockReason', 'banReason',
@@ -1881,11 +1892,11 @@ service cloud.firestore {
     // Canonical Unified Gift Catalog (/gifts/{giftId}) — stores BOTH static and animated gifts.
     match /gifts/{giftId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
 
     match /gift_catalog_meta/{metaId} {
-      allow read, write: if isAdmin();
+      allow read, write: if isAdmin() || isInAppSuperAdmin();
       allow get: if isSignedIn() && metaId == 'default_seed';
       allow list: if false;
     }
@@ -1893,7 +1904,7 @@ service cloud.firestore {
     // Legacy animated gifts collection (retained for compatibility & Admin Panel publishing)
     match /advancedGifts/{giftId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
 
     function isValidCoinPurchaseOrder(data, orderId) {
@@ -1992,55 +2003,70 @@ service cloud.firestore {
       );
     }
 
-    // Public App Catalogs & Store (Signed-in users read; Admins full read/write)
+    // Public App Catalogs & Store (Signed-in users read; Admins & In-App Super Admins full read/write)
     match /giftCatalog/{giftId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
     match /gift_media_assets/{assetId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
 
       match /chunks/{chunkId} {
         allow read: if request.auth != null;
-        allow write: if isAdmin();
+        allow write: if isAdmin() || isInAppSuperAdmin();
       }
     }
     match /gift_categories/{categoryId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
     match /store_items/{itemId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
     match /vip_tiers/{tierId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
     match /level_configs/{configId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
     match /vip_frames/{frameId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
     match /announcements/{docId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
     match /banners/{docId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
     match /app_controls/{docId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
     match /app_settings/{docId} {
       allow read: if request.auth != null;
-      allow write: if isAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
+    }
+    match /entry_effects/{effectId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin() || isInAppSuperAdmin();
+    }
+    match /badge_configs/{badgeId} {
+      allow read: if request.auth != null;
+      allow write: if isAdmin() || isInAppSuperAdmin();
+    }
+    match /super_admin_media/{assetId} {
+      allow read: if request.auth != null;
+      allow write: if isInAppSuperAdmin();
+    }
+    match /super_admin_audit_logs/{logId} {
+      allow read, write: if isInAppSuperAdmin() || isOwnerAdmin();
     }
 
     // Additional Agency & Host Leave Request Collections
@@ -2360,7 +2386,7 @@ service cloud.firestore {
 
     // Admin Panel Managed App & BROAD Settings
     match /appSettings/{docId} {
-      allow read, write: if isAdmin();
+      allow read, write: if isAdmin() || isInAppSuperAdmin();
       allow get, list: if isSignedIn() && isValidId(docId);
     }
   }
