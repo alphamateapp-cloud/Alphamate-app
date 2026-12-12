@@ -18,7 +18,6 @@ import {
   incrementPartyParticipantCoinsAtomic,
   saveHostPartySettingsToFirestore,
   getCanonicalPartyRoomId,
-  HOST_LEFT_AUTO_CLOSE_MS,
 } from '../services/firebase';
 import {
   configurePartyRoomPrivacy,
@@ -66,7 +65,10 @@ import { realtimeSocket, RealtimeViewerProfile } from '../services/realtimeSocke
 import { partyRoomDataService } from '../services/partyRoomDataService';
 import { partyBackgroundLifecycle } from '../services/partyBackgroundLifecycle';
 import { partyMusicPlayer } from '../services/partyMusicPlayer';
-import { sanitizePartyMusicTrackForFirestore } from '../services/partyMusicService';
+import {
+  sanitizePartyMusicTrackForFirestore,
+  uploadLocalPartyMusicTrack,
+} from '../services/partyMusicService';
 import { DEFAULT_AVATAR_URL, getHdImageUrl, isValidAvatarUrl, safeImageSrc } from '../utils/imageHd';
 import { audioManager } from '../services/audioManager';
 import {
@@ -149,6 +151,7 @@ import {
   Copy,
   KeyRound,
   EyeOff,
+  Pencil,
 } from 'lucide-react';
 import { UserActionSheetModal } from '../components/live/UserActionSheetModal';
 import { RoomViewersModal } from '../components/live/RoomViewersModal';
@@ -287,6 +290,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     closePartyRoom,
     createPartyRoom,
     updateActivePartyRoomLevel,
+    updateActivePartyRoomTitle,
     toggleSeat,
     applyAuthoritativePartySeats,
     userSeatIndex,
@@ -314,6 +318,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     adminModerationState,
     setActiveFeatureRestrictionModal,
     realUsers,
+    followingUserIds,
+    followerUserIds,
+    toggleFollowUser,
     firestoreLeaderboardEntries,
     localLeaderboardOverrides,
     giftTransactions,
@@ -328,7 +335,6 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const [chatTab, setChatTab] = useState<'ALL' | 'ROOM' | 'HOST' | 'SYSTEM'>('ALL');
   const [inputChat, setInputChat] = useState('');
   const [isSpeakerOn, setIsSpeakerOn] = useState(true);
-  const [isFollowingHost, setIsFollowingHost] = useState(false);
   const [isHostMicMuted, setIsHostMicMuted] = useState(false);
   const [isHostSpeaking, setIsHostSpeaking] = useState(false);
   const [isSelfSpeaking, setIsSelfSpeaking] = useState(false);
@@ -378,6 +384,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const [musicUpdatedBy, setMusicUpdatedBy] = useState<string>('');
   const [songRequests, setSongRequests] = useState<PartyMusicRequest[]>([]);
   const [showMusicModal, setShowMusicModal] = useState(false);
+  const [musicAutoplayBlocked, setMusicAutoplayBlocked] = useState(false);
   const lastMusicSignalAtRef = useRef<number>(0);
 
   // Modals & Drawers
@@ -397,8 +404,22 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const [showShareModal, setShowShareModal] = useState(false);
   const [showExitConfirmModal, setShowExitConfirmModal] = useState(false);
   const [showGuestExitModal, setShowGuestExitModal] = useState(false);
-  const [hostLeftAutoCloseAtMs, setHostLeftAutoCloseAtMs] = useState<number | null>(null);
-  const [hostLeftCountdownSec, setHostLeftCountdownSec] = useState<number | null>(null);
+  const [showEditRoomTitleModal, setShowEditRoomTitleModal] = useState(false);
+  const [editRoomTitleInput, setEditRoomTitleInput] = useState('');
+  const [isSavingRoomTitle, setIsSavingRoomTitle] = useState(false);
+  const [liveRoomTitleOverride, setLiveRoomTitleOverride] = useState<string | null>(null);
+  const [selectedActingHostId, setSelectedActingHostId] = useState<string>('auto');
+  const [incomingSeatInvite, setIncomingSeatInvite] = useState<{
+    inviteId: string;
+    seatIndex: number;
+    isVipSeat: boolean;
+    inviterId: string;
+    inviterName: string;
+    inviterAvatar: string;
+    expiresAtMs: number;
+  } | null>(null);
+  const [incomingSeatInviteSec, setIncomingSeatInviteSec] = useState<number>(0);
+  const [isRespondingSeatInvite, setIsRespondingSeatInvite] = useState<boolean>(false);
   const [roomBackground, setRoomBackground] = useState<PartyBackgroundTheme>(() => {
     try {
       const saved = window.localStorage.getItem('alphamate_party_bg_theme');
@@ -492,6 +513,10 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         setShowBackgroundModal(false);
         return;
       }
+      if (showEditRoomTitleModal) {
+        setShowEditRoomTitleModal(false);
+        return;
+      }
       if (showMoreModal) {
         setShowMoreModal(false);
         return;
@@ -523,6 +548,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     showGiftBoxModal,
     showLudoModal,
     showBackgroundModal,
+    showEditRoomTitleModal,
     showMoreModal,
     showShareModal,
     showChatEmojiPicker,
@@ -706,6 +732,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     Map<string, { displayName: string; avatar: string; vipTier?: number; level?: number; isHost?: boolean }>
   >(new Map());
 
+  const isPlaceholderProfileName = (name?: string | null): boolean => {
+    if (typeof name !== 'string') return true;
+    const trimmed = name.trim();
+    if (!trimmed) return true;
+    const lower = trimmed.toLowerCase();
+    return lower === 'u' || lower === 'user' || lower === 'guest' || lower === 'unknown';
+  };
+
   const cacheKnownUserProfile = useCallback(
     (u?: { id?: string; displayName?: string; avatar?: string; vipTier?: number; level?: number; isHost?: boolean } | null) => {
       if (!u?.id) return;
@@ -714,8 +748,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         knownAvatarByUserIdRef.current.set(u.id, validAv);
       }
       const prev = knownProfileByUserIdRef.current.get(u.id);
+      const nextDisplayName = !isPlaceholderProfileName(u.displayName)
+        ? String(u.displayName).trim()
+        : !isPlaceholderProfileName(prev?.displayName)
+          ? String(prev?.displayName).trim()
+          : prev?.displayName || 'Guest';
       knownProfileByUserIdRef.current.set(u.id, {
-        displayName: u.displayName || prev?.displayName || 'Guest',
+        displayName: nextDisplayName,
         avatar: validAv || prev?.avatar || knownAvatarByUserIdRef.current.get(u.id) || '',
         vipTier: typeof u.vipTier === 'number' ? u.vipTier : prev?.vipTier,
         level: typeof u.level === 'number' ? u.level : prev?.level,
@@ -723,6 +762,45 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       });
     },
     []
+  );
+
+  const resolveSeatDisplayName = useCallback(
+    (
+      user?: { id?: string | null; displayName?: string | null; username?: string | null } | null,
+      fallback = 'Guest'
+    ): string => {
+      if (!user) return fallback;
+      if (!isPlaceholderProfileName(user.displayName)) {
+        return String(user.displayName).trim();
+      }
+      const uid = user.id || '';
+      if (uid) {
+        const fromDirectory = realUsers.find((u) => u.id === uid);
+        if (!isPlaceholderProfileName(fromDirectory?.displayName)) {
+          return String(fromDirectory!.displayName).trim();
+        }
+        const fromViewers = wsPartyViewers.find((v) => v.id === uid);
+        if (!isPlaceholderProfileName(fromViewers?.displayName)) {
+          return String(fromViewers!.displayName).trim();
+        }
+        const fromVoice = activeVoiceParticipants.find((p) => p.userId === uid);
+        if (!isPlaceholderProfileName(fromVoice?.displayName)) {
+          return String(fromVoice!.displayName).trim();
+        }
+        const fromCache = knownProfileByUserIdRef.current.get(uid);
+        if (!isPlaceholderProfileName(fromCache?.displayName)) {
+          return String(fromCache!.displayName).trim();
+        }
+      }
+      if (typeof user.username === 'string') {
+        const cleanHandle = user.username.trim().replace(/^@+/, '');
+        if (!isPlaceholderProfileName(cleanHandle)) {
+          return cleanHandle;
+        }
+      }
+      return fallback;
+    },
+    [realUsers, wsPartyViewers, activeVoiceParticipants]
   );
 
   const resolveStableUserAvatar = useCallback(
@@ -1373,7 +1451,6 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const [selectedUserSeatIndex, setSelectedUserSeatIndex] = useState<number | null>(null);
   const [showUserActionSheet, setShowUserActionSheet] = useState(false);
   const [showViewersModal, setShowViewersModal] = useState(false);
-  const [followingUserIds, setFollowingUserIds] = useState<Set<string>>(new Set());
 
   // Floating hearts & live audience
   const [hearts, setHearts] = useState<FloatingHeart[]>([]);
@@ -1457,12 +1534,32 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
   const effectiveUserId = auth.currentUser?.uid || currentUser.id;
   const isHost = activePartyRoom ? activePartyRoom.host.id === effectiveUserId : false;
+  const isOwnerAway = Boolean(
+    activePartyRoom && (activePartyRoom.isHostPresent === false || activePartyRoom.ownerAway === true)
+  );
+  const actingHostId = isOwnerAway ? activePartyRoom?.actingHostId || null : null;
+  const actingHostName = isOwnerAway
+    ? activePartyRoom?.actingHostName ||
+      (actingHostId ? resolveSeatDisplayName({ id: actingHostId }, 'Acting Host') : null)
+    : null;
+  const isActingHost = Boolean(isOwnerAway && actingHostId && actingHostId === effectiveUserId);
+  const hasRoomManagementPower = isHost || isActingHost;
   const isModerator = moderatorIds.includes(effectiveUserId);
-  const canModerate = isHost || isModerator;
+  const canModerate = isHost || isActingHost || isModerator;
   const canModerateRef = useRef<boolean>(canModerate);
   canModerateRef.current = canModerate;
+  const isFollowingHost = Boolean(
+    activePartyRoom?.host?.id && followingUserIds.includes(activePartyRoom.host.id)
+  );
+  const isHostFollowingMe = Boolean(
+    activePartyRoom?.host?.id && followerUserIds.includes(activePartyRoom.host.id)
+  );
   const canUseSpeakerMic = isHost || userSeatIndex !== null;
   const hostLevel = activePartyRoom?.host.level ?? currentUser.level;
+
+  useEffect(() => {
+    setLiveRoomTitleOverride(null);
+  }, [activePartyRoom?.id, activePartyRoom?.title]);
 
   // Hydrate room-wide synced Seat Theme, Background Theme, and Music state from Firestore
   // so viewers & guests always see the Host/Moderator's live selections.
@@ -1557,9 +1654,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     isSpeakerOn,
   ]);
 
-  // Stop background music cleanly if PartyRoomsScreen unmounts
+  // Stop background music cleanly if PartyRoomsScreen unmounts & subscribe to autoplay lock status
   useEffect(() => {
+    const unsub = partyMusicPlayer.subscribe((snap) => {
+      setMusicAutoplayBlocked(Boolean(snap.isAutoplayBlocked));
+    });
     return () => {
+      unsub();
       partyMusicPlayer.stopAll();
     };
   }, []);
@@ -1733,7 +1834,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   );
 
   const handlePlayTrackForRoom = useCallback(
-    (track: PartyMusicTrack) => {
+    async (track: PartyMusicTrack) => {
       if (!canModerate || !activePartyRoom?.id) {
         showToast('Only Host & Moderators can play room music directly — tap Request! 🎵');
         return;
@@ -1742,21 +1843,27 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         musicHistoryRef.current = [...musicHistoryRef.current.slice(-19), activeMusicTrack];
       }
       partyMusicPlayer.unlock();
+      let playableTrack = track;
+      if (
+        track.source === 'local' &&
+        (!track.streamUrl || track.streamUrl.startsWith('blob:'))
+      ) {
+        showToast(`⏳ Sharing "${track.title}" to room viewers…`);
+        playableTrack = await uploadLocalPartyMusicTrack(track);
+      }
       const now = Date.now();
       broadcastRoomMusicState({
         isPlaying: true,
-        track,
+        track: playableTrack,
         startedAtMs: now,
         positionSec: 0,
         queue: musicQueue,
         loop: musicLoop,
-        updatedBy: track.requestedBy ? `${currentUser.displayName} (for ${track.requestedBy})` : currentUser.displayName,
+        updatedBy: playableTrack.requestedBy
+          ? `${currentUser.displayName} (for ${playableTrack.requestedBy})`
+          : currentUser.displayName,
       });
-      showToast(
-        track.source === 'local'
-          ? `🎶 Playing gallery track: ${track.title}`
-          : `🎶 Playing for everyone: ${track.title}`
-      );
+      showToast(`🎶 Playing for everyone: ${playableTrack.title}`);
     },
     [
       canModerate,
@@ -1861,7 +1968,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     broadcastRoomMusicState,
   ]);
 
-  const handleSkipNextMusic = useCallback(() => {
+  const handleSkipNextMusic = useCallback(async () => {
     if (!canModerate || !activePartyRoom?.id) return;
     if (musicQueue.length === 0) {
       showToast('No songs in Up Next queue.');
@@ -1871,7 +1978,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       musicHistoryRef.current = [...musicHistoryRef.current.slice(-19), activeMusicTrack];
     }
     const [nextTrack, ...restQueue] = musicQueue;
-    const playableNext: PartyMusicTrack =
+    let playableNext: PartyMusicTrack =
       nextTrack.source === 'local'
         ? {
             ...nextTrack,
@@ -1879,6 +1986,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
               nextTrack.streamUrl || localMusicBlobUrlsRef.current.get(nextTrack.id) || '',
           }
         : nextTrack;
+    if (
+      playableNext.source === 'local' &&
+      (!playableNext.streamUrl || playableNext.streamUrl.startsWith('blob:'))
+    ) {
+      playableNext = await uploadLocalPartyMusicTrack(playableNext);
+    }
     partyMusicPlayer.unlock();
     broadcastRoomMusicState({
       isPlaying: true,
@@ -2215,8 +2328,6 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   useEffect(() => {
     if (!activePartyRoom?.id) {
       roomSeenInListRef.current = false;
-      setHostLeftAutoCloseAtMs(null);
-      setHostLeftCountdownSec(null);
       return;
     }
     const roomStillExists = partyRooms.some((r) => r.id === activePartyRoom.id);
@@ -2239,22 +2350,47 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
   useEffect(() => {
     const roomId = activePartyRoom?.id;
-    if (!roomId || !isHost) return;
+    if (!roomId || (!isHost && !isActingHost)) return;
 
     const lastHostFsHeartbeatAtRef = { current: Date.now() };
-    updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
-
-    const wsHeartbeat = setInterval(() => {
-      realtimeSocket.announcePartyRoom({
-        id: roomId,
-        ...(activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {}),
-        isActive: true,
-        isHostPresent: true,
-        hostLeftAtMs: null,
-        autoCloseAtMs: null,
+    if (isHost) {
+      updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
+    } else {
+      updatePartyRoomFields(roomId, {
         activeViewers: Math.max(1, activeViewersRef.current),
         lastSeenAtMs: Date.now(),
-      });
+      }).catch(() => {});
+    }
+
+    const wsHeartbeat = setInterval(() => {
+      if (isHost) {
+        realtimeSocket.announcePartyRoom({
+          id: roomId,
+          ...(activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {}),
+          isActive: true,
+          isHostPresent: true,
+          ownerAway: false,
+          actingHostId: null,
+          actingHostName: null,
+          hostLeftAtMs: null,
+          autoCloseAtMs: null,
+          activeViewers: Math.max(1, activeViewersRef.current),
+          lastSeenAtMs: Date.now(),
+        });
+      } else if (isActingHost) {
+        realtimeSocket.announcePartyRoom({
+          id: roomId,
+          ...(activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {}),
+          isActive: true,
+          isHostPresent: false,
+          ownerAway: true,
+          actingHostId: effectiveUserId,
+          actingHostName: currentUser.displayName || 'Acting Host',
+          autoCloseAtMs: null,
+          activeViewers: Math.max(1, activeViewersRef.current),
+          lastSeenAtMs: Date.now(),
+        });
+      }
     }, 6_000);
 
     const fsHeartbeat = setInterval(() => {
@@ -2264,63 +2400,41 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       const now = Date.now();
       if (now - lastHostFsHeartbeatAtRef.current < 14_000) return;
       lastHostFsHeartbeatAtRef.current = now;
-      updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
+      if (isHost) {
+        updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
+      } else if (isActingHost) {
+        updatePartyRoomFields(roomId, {
+          activeViewers: Math.max(1, activeViewersRef.current),
+          lastSeenAtMs: Date.now(),
+        }).catch(() => {});
+      }
     }, 15_000);
 
     return () => {
       clearInterval(wsHeartbeat);
       clearInterval(fsHeartbeat);
     };
-  }, [activePartyRoom?.id, activePartyRoom?.sessionId, isHost]);
+  }, [activePartyRoom?.id, activePartyRoom?.sessionId, isHost, isActingHost, effectiveUserId, currentUser.displayName]);
 
-  // Detect Host Left state for non-host guests/viewers and sync 5-second auto-close deadline
+  // Countdown timer for incoming Seat Invitation approval prompt (auto-expires after 30 seconds)
   useEffect(() => {
-    if (!activePartyRoom?.id || isHost) {
-      setHostLeftAutoCloseAtMs(null);
-      setHostLeftCountdownSec(null);
-      return;
-    }
-    if (activePartyRoom.isHostPresent === false) {
-      const targetCloseMs =
-        typeof activePartyRoom.autoCloseAtMs === 'number' && activePartyRoom.autoCloseAtMs > 0
-          ? activePartyRoom.autoCloseAtMs
-          : typeof activePartyRoom.hostLeftAtMs === 'number' && activePartyRoom.hostLeftAtMs > 0
-            ? activePartyRoom.hostLeftAtMs + HOST_LEFT_AUTO_CLOSE_MS
-            : Date.now() + HOST_LEFT_AUTO_CLOSE_MS;
-      setHostLeftAutoCloseAtMs((prev) => (prev ? Math.min(prev, targetCloseMs) : targetCloseMs));
-    } else if (activePartyRoom.isHostPresent === true && !activePartyRoom.autoCloseAtMs) {
-      setHostLeftAutoCloseAtMs(null);
-      setHostLeftCountdownSec(null);
-    }
-  }, [
-    activePartyRoom?.id,
-    activePartyRoom?.isHostPresent,
-    activePartyRoom?.hostLeftAtMs,
-    activePartyRoom?.autoCloseAtMs,
-    isHost,
-  ]);
-
-  // Live 5-second countdown ticker when Host Left: auto-closes room and returns viewers cleanly at 0s
-  useEffect(() => {
-    if (!activePartyRoom?.id || isHost || !hostLeftAutoCloseAtMs) {
-      setHostLeftCountdownSec(null);
+    if (!incomingSeatInvite) {
+      setIncomingSeatInviteSec(0);
       return;
     }
     const tick = () => {
-      const remainingMs = hostLeftAutoCloseAtMs - Date.now();
+      const remainingMs = incomingSeatInvite.expiresAtMs - Date.now();
       if (remainingMs <= 0) {
-        setHostLeftCountdownSec(0);
-        setHostLeftAutoCloseAtMs(null);
-        showToast('Host left — Party room closed automatically 🚪');
-        closePartyRoom(false);
+        setIncomingSeatInvite(null);
+        setIncomingSeatInviteSec(0);
         return;
       }
-      setHostLeftCountdownSec(Math.max(1, Math.ceil(remainingMs / 1000)));
+      setIncomingSeatInviteSec(Math.max(1, Math.ceil(remainingMs / 1000)));
     };
     tick();
-    const timer = setInterval(tick, 250);
+    const timer = setInterval(tick, 500);
     return () => clearInterval(timer);
-  }, [activePartyRoom?.id, isHost, hostLeftAutoCloseAtMs]);
+  }, [incomingSeatInvite]);
 
   const handleTryCreatePartyRoom = () => {
     if (adminModerationState.isPartyRestricted && adminModerationState.partyRestriction) {
@@ -2696,64 +2810,44 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }
   };
 
-  // Host-only VIP 1 Guest assignment handler
+  // Host / Acting Owner VIP 1 Guest invitation handler (requires viewer Accept / Reject approval)
   const handleAssignGuestToVipSeat = async (viewer: User) => {
-    if (!activePartyRoom || !isHost) {
-      showToast('Only the Host can assign a VIP Guest to VIP 1 👑');
+    if (!activePartyRoom || !hasRoomManagementPower) {
+      showToast('Only the Host or Acting Owner can invite a VIP Guest to VIP 1 👑');
       return;
     }
     if (viewer.id === activePartyRoom.host.id) {
       showToast('Host already occupies the Host throne! 👑');
       return;
     }
-    let wasVipEmpty = true;
-    await mutatePartySeatsAtomic(activePartyRoom.id, (seats) => {
-      const existingVip = seats.find((s) => Number(s.seatIndex) === VIP_GUEST_SEAT_INDEX);
-      wasVipEmpty = !existingVip?.user;
-      const cleaned = seats
-        .filter((s) => Number(s.seatIndex) !== VIP_GUEST_SEAT_INDEX)
-        .map((s) =>
-          s.user?.id === viewer.id
-            ? { ...s, user: null, isMuted: false, isHostMuted: false, isSpeaking: false }
-            : s
-        );
-      const assignedVipSeat: PartySeat = {
-        seatIndex: VIP_GUEST_SEAT_INDEX,
-        user: viewer,
-        isMuted: false,
-        isHostMuted: false,
-        isLocked: false,
-        isVipGuest: true,
-        isSpeaking: false,
-        receivedCoins: Number(existingVip?.receivedCoins) || 0,
-      };
-      return { seats: [...cleaned, assignedVipSeat] };
-    }).catch(() => {});
-    if (viewer.id && viewer.id !== currentUser.id) {
+    const viewerName = resolveSeatDisplayName(viewer, 'Guest');
+    const inviteId = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const expiresAtMs = Date.now() + 30_000;
+    realtimeSocket.sendRoomSignal('party', activePartyRoom.id, {
+      type: 'seat_invite',
+      inviteId,
+      targetUserId: viewer.id,
+      targetName: viewerName,
+      inviterId: effectiveUserId,
+      inviterName: currentUser.displayName || 'Host',
+      inviterAvatar: currentUser.avatar || DEFAULT_AVATAR_URL,
+      seatIndex: VIP_GUEST_SEAT_INDEX,
+      isVipSeat: true,
+      expiresAtMs,
+    });
+    if (viewer.id && viewer.id !== effectiveUserId) {
       sendNotificationToUser({
         recipientId: viewer.id,
         type: 'party_invite',
         category: 'partyInvites',
-        title: `👑 You were assigned to VIP 1 Seat!`,
-        message: `${currentUser.displayName} invited you to the VIP 1 Guest Seat in "${activePartyRoom.title || 'Party Room'}".`,
+        title: `👑 Invitation to VIP 1 Seat!`,
+        message: `${currentUser.displayName} invited you to take the VIP 1 Guest Seat in "${activePartyRoom.title || 'Party Room'}".`,
         screen: 'party_room',
         roomId: activePartyRoom.id,
       }).catch(() => {});
     }
-    if (wasVipEmpty) {
-      triggerSeatPopInEffect(VIP_GUEST_SEAT_INDEX, viewer.id, 0.78);
-    }
     setShowSeatActionModal(null);
-    showToast(`Assigned ${viewer.displayName} to VIP 1! 👑`);
-    setChatItems((prev) => [
-      ...prev,
-      {
-        id: `sys_vipassign_${Date.now()}`,
-        sender: { displayName: 'System', avatar: '', isHost: false },
-        text: `👑 Host assigned ${viewer.displayName} to the VIP 1 Guest Seat!`,
-        type: 'system',
-      },
-    ]);
+    showToast(`VIP 1 invitation sent to ${viewerName}! Waiting for acceptance… 👑`);
   };
 
   const handleClearChat = async () => {
@@ -2771,87 +2865,152 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }
   };
 
-  const handleToggleFollowUser = (targetUser: User) => {
-    const isNowFollowing = !followingUserIds.has(targetUser.id);
-    setFollowingUserIds((prev) => {
-      const next = new Set(prev);
-      if (isNowFollowing) {
-        next.add(targetUser.id);
-      } else {
-        next.delete(targetUser.id);
-      }
-      return next;
-    });
-    if (isNowFollowing && targetUser.id && targetUser.id !== currentUser.id) {
-      sendNotificationToUser({
-        recipientId: targetUser.id,
-        type: 'follow',
-        category: 'friendRequests',
-        title: `⭐ ${currentUser.displayName} followed you!`,
-        message: `${currentUser.displayName} followed you in Party Room.`,
-        screen: 'party_room',
-        roomId: activePartyRoom?.id,
-      }).catch(() => {});
-    }
-    showToast(isNowFollowing ? `Following ${targetUser.displayName}! 💜` : `Unfollowed ${targetUser.displayName}`);
+  const handleToggleFollowUser = async (targetUser: User) => {
+    if (!targetUser?.id || targetUser.id === effectiveUserId) return;
+    const targetName = resolveSeatDisplayName(targetUser, 'User');
+    const isNowFollowing = await toggleFollowUser(targetUser);
+    const isMutualFriend = isNowFollowing && followerUserIds.includes(targetUser.id);
+    showToast(
+      isMutualFriend
+        ? `You and ${targetName} are now Friends! 🤝💜`
+        : isNowFollowing
+          ? `Following ${targetName}! 💜`
+          : `Unfollowed ${targetName}`
+    );
   };
 
-  const handleInviteViewerToSeat = async (viewer: User) => {
+  const handleInviteViewerToSeat = async (viewer: User, preferredSeatIndex?: number) => {
     if (!activePartyRoom || !canModerate) return;
-    let assignedSeatIndex = -1;
-    const res = await mutatePartySeatsAtomic(activePartyRoom.id, (seats, roomData) => {
-      const levelCap =
-        roomData.level === 4 ? 16 : roomData.level === 3 ? 12 : roomData.level === 1 ? 4 : 8;
-      // If viewer is already seated on a normal seat, keep them where they are unless empty seat needed
-      const emptySeat = seats.find(
-        (s) => Number(s.seatIndex) >= 0 && Number(s.seatIndex) < levelCap && !s.user && !s.isLocked
-      );
-      if (!emptySeat) return null;
-      assignedSeatIndex = Number(emptySeat.seatIndex);
-      const nextSeats = seats.map((s) => {
-        if (Number(s.seatIndex) === assignedSeatIndex) {
-          return {
-            ...s,
-            seatIndex: assignedSeatIndex,
-            user: viewer,
-            isMuted: false,
-            isHostMuted: false,
-            isSpeaking: false,
-          };
+    const levelCap =
+      activePartyRoom.level === 4
+        ? 16
+        : activePartyRoom.level === 3
+          ? 12
+          : activePartyRoom.level === 1
+            ? 4
+            : 8;
+    let targetSeatIndex = -1;
+    if (typeof preferredSeatIndex === 'number' && preferredSeatIndex >= 0 && preferredSeatIndex < levelCap) {
+      const existingSeat = activePartyRoom.seats.find((s) => Number(s.seatIndex) === preferredSeatIndex);
+      if (!existingSeat?.user && !existingSeat?.isLocked) {
+        targetSeatIndex = preferredSeatIndex;
+      }
+    }
+    if (targetSeatIndex < 0) {
+      for (let idx = 0; idx < levelCap; idx++) {
+        const s = activePartyRoom.seats.find((seat) => Number(seat.seatIndex) === idx);
+        if (!s || (!s.user && !s.isLocked)) {
+          targetSeatIndex = idx;
+          break;
         }
-        if (s.user?.id === viewer.id) {
-          return { ...s, user: null, isMuted: false, isHostMuted: false, isSpeaking: false };
-        }
-        return s;
-      });
-      return { seats: nextSeats };
-    });
-    if (!res.success || assignedSeatIndex < 0) {
+      }
+    }
+    if (targetSeatIndex < 0) {
       showToast('No open unlocked seats available!');
       return;
     }
-    if (viewer.id && viewer.id !== currentUser.id) {
+    const viewerName = resolveSeatDisplayName(viewer, 'Guest');
+    const inviteId = `inv_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+    const expiresAtMs = Date.now() + 30_000;
+    realtimeSocket.sendRoomSignal('party', activePartyRoom.id, {
+      type: 'seat_invite',
+      inviteId,
+      targetUserId: viewer.id,
+      targetName: viewerName,
+      inviterId: effectiveUserId,
+      inviterName: currentUser.displayName || 'Host',
+      inviterAvatar: currentUser.avatar || DEFAULT_AVATAR_URL,
+      seatIndex: targetSeatIndex,
+      isVipSeat: false,
+      expiresAtMs,
+    });
+    if (viewer.id && viewer.id !== effectiveUserId) {
       sendNotificationToUser({
         recipientId: viewer.id,
         type: 'party_invite',
         category: 'partyInvites',
-        title: `🎙️ You were invited to Seat ${assignedSeatIndex + 1}!`,
-        message: `${currentUser.displayName} invited you to speak in "${activePartyRoom.title || 'Party Room'}".`,
+        title: `🎙️ Seat #${targetSeatIndex + 1} Invitation`,
+        message: `${currentUser.displayName} invited you to Seat #${targetSeatIndex + 1} in "${activePartyRoom.title || 'Party Room'}".`,
         screen: 'party_room',
         roomId: activePartyRoom.id,
       }).catch(() => {});
     }
     setShowViewersModal(false);
-    showToast(`Invited ${viewer.displayName} to Seat ${assignedSeatIndex + 1}! 🎙️`);
-    setChatItems((prev) => [
-      ...prev,
-      {
-        id: `sys_invite_${Date.now()}`,
-        sender: { displayName: 'System', avatar: '', isHost: false },
-        text: `🎙️ ${viewer.displayName} joined Seat ${assignedSeatIndex + 1}!`,
-        type: 'system',
-      },
-    ]);
+    setShowSeatActionModal(null);
+    showToast(`Seat #${targetSeatIndex + 1} invitation sent to ${viewerName}! Waiting for acceptance… 🎙️`);
+  };
+
+  const handleRespondToSeatInvite = async (accepted: boolean) => {
+    const invite = incomingSeatInvite;
+    if (!invite || !activePartyRoom?.id || isRespondingSeatInvite) return;
+    setIsRespondingSeatInvite(true);
+    try {
+      if (!accepted) {
+        setIncomingSeatInvite(null);
+        realtimeSocket.sendRoomSignal('party', activePartyRoom.id, {
+          type: 'seat_invite_response',
+          inviteId: invite.inviteId,
+          inviterId: invite.inviterId,
+          targetUserId: effectiveUserId,
+          targetName: currentUser.displayName || 'Guest',
+          seatIndex: invite.seatIndex,
+          isVipSeat: invite.isVipSeat,
+          status: 'rejected',
+        });
+        showToast('Seat invitation declined');
+        return;
+      }
+
+      void audioManager.unlock();
+      const res = await toggleSeat(invite.seatIndex, { allowVipInvite: invite.isVipSeat });
+      setIncomingSeatInvite(null);
+      if (res.success) {
+        triggerSeatPopInEffect(invite.seatIndex, effectiveUserId, 0.78);
+        realtimeSocket.sendRoomSignal('party', activePartyRoom.id, {
+          type: 'seat_invite_response',
+          inviteId: invite.inviteId,
+          inviterId: invite.inviterId,
+          targetUserId: effectiveUserId,
+          targetName: currentUser.displayName || 'Guest',
+          seatIndex: invite.seatIndex,
+          isVipSeat: invite.isVipSeat,
+          status: 'accepted',
+        });
+        showToast(
+          invite.isVipSeat
+            ? 'Accepted! You are now seated on VIP 1 👑'
+            : `Accepted! You joined Seat #${invite.seatIndex + 1} 🎙️`
+        );
+      } else {
+        showToast(
+          res.reason === 'SEAT_OCCUPIED'
+            ? 'That seat was just taken by another user.'
+            : res.reason === 'SEAT_LOCKED'
+              ? 'Seat is currently locked.'
+              : 'Unable to take seat right now.'
+        );
+      }
+    } finally {
+      setIsRespondingSeatInvite(false);
+    }
+  };
+
+  const handleSaveRoomTitle = async () => {
+    if (!activePartyRoom?.id || !hasRoomManagementPower || isSavingRoomTitle) return;
+    const trimmed = editRoomTitleInput.trim().slice(0, 60);
+    if (!trimmed) {
+      showToast('Please enter a room name');
+      return;
+    }
+    setIsSavingRoomTitle(true);
+    try {
+      setLiveRoomTitleOverride(trimmed);
+      const ok = await updateActivePartyRoomTitle(trimmed);
+      setShowEditRoomTitleModal(false);
+      showToast(ok ? `Room name updated to "${trimmed}" ✨` : 'Room name updated live ✨');
+    } finally {
+      setIsSavingRoomTitle(false);
+    }
   };
 
   const handleCommentUserClick = (sender: ChatItem['sender']) => {
@@ -4110,15 +4269,105 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         } else if (
           ev.type === 'room:signal' &&
           ev.roomId === roomId &&
-          ev.signal?.type === 'host_left' &&
-          activePartyRoom.host?.id !== effectiveUserId
+          ev.signal?.type === 'party_title_updated'
+        ) {
+          const nextTitle = typeof ev.signal.title === 'string' ? ev.signal.title.trim().slice(0, 60) : '';
+          if (nextTitle) {
+            setLiveRoomTitleOverride(nextTitle);
+          }
+        } else if (
+          ev.type === 'room:signal' &&
+          ev.roomId === roomId &&
+          ev.signal?.type === 'party_ownership_transferred'
+        ) {
+          const actingName =
+            typeof ev.signal.actingHostName === 'string' && ev.signal.actingHostName.trim()
+              ? ev.signal.actingHostName.trim()
+              : 'Acting Host';
+          const isMeActing = ev.signal.actingHostId === effectiveUserId;
+          showToast(
+            isMeActing
+              ? '👑 You are now temporarily managing this room while Host is away!'
+              : `👑 Host is away — ${actingName} is now managing the room`
+          );
+          setChatItems((prev) => [
+            ...prev,
+            {
+              id: `sys_own_xfer_${Date.now()}`,
+              sender: { displayName: 'System', avatar: '', isHost: false },
+              text: isMeActing
+                ? '👑 Room Owner stepped out. You now have temporary room management controls until they return!'
+                : `👑 Room Owner stepped out. ${actingName} is temporarily managing the room — party stays live!`,
+              type: 'system',
+            },
+          ]);
+        } else if (
+          ev.type === 'room:signal' &&
+          ev.roomId === roomId &&
+          ev.signal?.type === 'party_owner_returned'
+        ) {
+          const hostName =
+            typeof ev.signal.hostName === 'string' && ev.signal.hostName.trim()
+              ? ev.signal.hostName.trim()
+              : activePartyRoom.host.displayName || 'Host';
+          if (ev.senderId !== effectiveUserId) {
+            showToast(`👑 ${hostName} returned and resumed room ownership!`);
+          }
+          setChatItems((prev) => [
+            ...prev,
+            {
+              id: `sys_own_ret_${Date.now()}`,
+              sender: { displayName: 'System', avatar: '', isHost: false },
+              text: `👑 Room Owner ${hostName} returned and resumed full room control!`,
+              type: 'system',
+            },
+          ]);
+        } else if (
+          ev.type === 'room:signal' &&
+          ev.roomId === roomId &&
+          ev.signal?.type === 'seat_invite' &&
+          ev.signal?.targetUserId === effectiveUserId
         ) {
           const sig = ev.signal;
-          const targetCloseMs =
-            typeof sig.autoCloseAtMs === 'number' && sig.autoCloseAtMs > 0
-              ? sig.autoCloseAtMs
-              : Date.now() + HOST_LEFT_AUTO_CLOSE_MS;
-          setHostLeftAutoCloseAtMs((prev) => (prev ? Math.min(prev, targetCloseMs) : targetCloseMs));
+          const seatIdx = Number(sig.seatIndex);
+          if (Number.isFinite(seatIdx)) {
+            setIncomingSeatInvite({
+              inviteId: String(sig.inviteId || `inv_${Date.now()}`),
+              seatIndex: seatIdx,
+              isVipSeat: Boolean(sig.isVipSeat || seatIdx === VIP_GUEST_SEAT_INDEX),
+              inviterId: String(sig.inviterId || ev.senderId || ''),
+              inviterName: String(sig.inviterName || activePartyRoom.host.displayName || 'Host'),
+              inviterAvatar: String(sig.inviterAvatar || activePartyRoom.host.avatar || DEFAULT_AVATAR_URL),
+              expiresAtMs:
+                typeof sig.expiresAtMs === 'number' && sig.expiresAtMs > Date.now()
+                  ? sig.expiresAtMs
+                  : Date.now() + 30_000,
+            });
+          }
+        } else if (
+          ev.type === 'room:signal' &&
+          ev.roomId === roomId &&
+          ev.signal?.type === 'seat_invite_response'
+        ) {
+          const sig = ev.signal;
+          const targetName = String(sig.targetName || 'Guest');
+          const seatLabel = sig.isVipSeat ? 'VIP 1' : `Seat #${Number(sig.seatIndex) + 1}`;
+          if (sig.status === 'accepted') {
+            if (sig.inviterId === effectiveUserId) {
+              showToast(`✅ ${targetName} accepted your ${seatLabel} invitation!`);
+            }
+            setChatItems((prev) => [
+              ...prev,
+              {
+                id: `sys_inv_acc_${Date.now()}`,
+                sender: { displayName: 'System', avatar: '', isHost: false },
+                text: `🎙️ ${targetName} accepted the invitation and joined ${seatLabel}!`,
+                type: 'system',
+              },
+            ]);
+          } else if (sig.status === 'rejected' && sig.inviterId === effectiveUserId) {
+            showToast(`❌ ${targetName} declined your ${seatLabel} invitation`);
+          }
         } else if (
           ev.type === 'room:signal' &&
           ev.roomId === roomId &&
@@ -5285,7 +5534,6 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     const isHostSeatedOnThrone =
       isHost ||
       (activePartyRoom.isHostPresent !== false &&
-        hostLeftCountdownSec === null &&
         (wsPartyViewers.some((v) => v.id === activePartyRoom.host.id) ||
           activePartyRoom.isHostPresent === true));
     const effectiveHostMicMuted = isHost
@@ -5436,38 +5684,49 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   <div className="min-w-0 flex-1">
                     <div className="flex items-center gap-1.5 min-w-0">
                       <h2 className="text-[12.5px] font-black text-white truncate leading-tight tracking-wide">
-                        {activePartyRoom.title || activePartyRoom.host.displayName}
+                        {liveRoomTitleOverride ||
+                          activePartyRoom.title ||
+                          resolveSeatDisplayName(activePartyRoom.host, 'Party Room')}
                       </h2>
-                      {!isHost && (
+                      {hasRoomManagementPower && (
                         <button
                           type="button"
                           onClick={() => {
-                            const nextFollow = !isFollowingHost;
-                            setIsFollowingHost(nextFollow);
-                            if (
-                              nextFollow &&
-                              activePartyRoom?.host?.id &&
-                              activePartyRoom.host.id !== currentUser.id
-                            ) {
-                              sendNotificationToUser({
-                                recipientId: activePartyRoom.host.id,
-                                type: 'follow',
-                                category: 'friendRequests',
-                                title: `⭐ ${currentUser.displayName} followed your Party Room!`,
-                                message: `${currentUser.displayName} started following you.`,
-                                screen: 'party_room',
-                                roomId: activePartyRoom.id,
-                              }).catch(() => {});
-                            }
-                            showToast(isFollowingHost ? 'Unfollowed Host' : 'Following Host! 💜');
+                            setEditRoomTitleInput(
+                              liveRoomTitleOverride || activePartyRoom.title || ''
+                            );
+                            setShowEditRoomTitleModal(true);
+                          }}
+                          className="w-5 h-5 rounded-full bg-white/15 hover:bg-white/25 border border-white/20 flex items-center justify-center text-white/90 shrink-0 cursor-pointer transition-colors"
+                          title="Edit Room Name"
+                          aria-label="Edit Room Name"
+                        >
+                          <Pencil className="w-2.5 h-2.5" />
+                        </button>
+                      )}
+                      {!isHost && (
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const nextFollow = await toggleFollowUser(activePartyRoom.host);
+                            const isFriendNow = nextFollow && isHostFollowingMe;
+                            showToast(
+                              isFriendNow
+                                ? 'You & Host are now Friends! 🤝💜'
+                                : nextFollow
+                                  ? 'Following Host! 💜'
+                                  : 'Unfollowed Host'
+                            );
                           }}
                           className={`px-1.5 py-0.5 rounded-full text-[8.5px] font-bold transition-all cursor-pointer shrink-0 ${
                             isFollowingHost
-                              ? 'bg-white/15 text-white/90 border border-white/20'
+                              ? isHostFollowingMe
+                                ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                                : 'bg-white/15 text-white/90 border border-white/20'
                               : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white'
                           }`}
                         >
-                          {isFollowingHost ? '✓' : '+'}
+                          {isFollowingHost ? (isHostFollowingMe ? 'Friends' : '✓') : '+'}
                         </button>
                       )}
                     </div>
@@ -5583,19 +5842,47 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           />
         </div>
 
-        {/* Autoplay Recovery Banner for Remote Party Voice */}
-        {partyAudioAutoplayBlocked && (
+        {/* Non-blocking Room Continuity Banner when Original Owner is Temporarily Away */}
+        {isOwnerAway && (
+          <div className="relative z-30 px-3 pt-1 flex justify-center pointer-events-none">
+            <div
+              className={`px-3 py-1 rounded-full backdrop-blur-md border text-[10px] font-bold flex items-center gap-1.5 shadow-md ${
+                isActingHost
+                  ? 'bg-amber-500/20 border-amber-400/50 text-amber-200'
+                  : 'bg-black/55 border-purple-400/35 text-purple-200'
+              }`}
+            >
+              <Crown className="w-3 h-3 text-amber-300 shrink-0" />
+              <span className="truncate max-w-[260px]">
+                {isActingHost
+                  ? 'You are Acting Owner • Managing room while Host is away'
+                  : actingHostName
+                    ? `Host away • ${actingHostName} managing room`
+                    : 'Host temporarily away • Room remains live'}
+              </span>
+            </div>
+          </div>
+        )}
+
+        {/* Autoplay Recovery Banner for Remote Party Voice & Synced Room Music */}
+        {(partyAudioAutoplayBlocked || (musicAutoplayBlocked && effectiveRoomMusicPlaying)) && (
           <div className="relative z-30 px-3 py-1.5 flex justify-center">
             <button
               onClick={() => {
                 setIsSpeakerOn(true);
                 isSpeakerOnRef.current = true;
+                partyMusicPlayer.setSpeakerOn(true);
+                partyMusicPlayer.unlock();
                 unlockAllRemoteAudioPlayback();
               }}
-              className="px-4 py-1.5 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-[11px] font-black shadow-lg border border-white/25 cursor-pointer flex items-center gap-1.5"
+              className="px-4 py-1.5 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-[11px] font-black shadow-lg border border-white/25 cursor-pointer flex items-center gap-1.5 animate-pulse"
             >
               <Volume2 className="w-3.5 h-3.5" />
-              <span>Tap to Unmute Room Audio</span>
+              <span>
+                {partyAudioAutoplayBlocked
+                  ? 'Tap to Unmute Room Audio'
+                  : 'Tap to Hear Room Music 🎵'}
+              </span>
             </button>
           </div>
         )}
@@ -5787,9 +6074,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   )}
                 </div>
 
-                <span className="mt-1 text-[10px] font-bold text-white/95 truncate max-w-[74px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
+                <span className="mt-1 text-[10px] font-bold text-white/95 truncate max-w-[76px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
                   {isHostSeatedOnThrone
-                    ? activePartyRoom.host.displayName.split(' ')[0]
+                    ? resolveSeatDisplayName(activePartyRoom.host, 'Host')
                     : 'Host'}
                 </span>
                 {isHostSeatedOnThrone && (
@@ -5895,9 +6182,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   )}
                 </div>
 
-                <span className="mt-1 text-[10px] font-bold text-amber-200/95 tracking-wide truncate max-w-[74px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
+                <span className="mt-1 text-[10px] font-bold text-amber-200/95 tracking-wide truncate max-w-[76px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
                   {vipGuestSeat.user
-                    ? vipGuestSeat.user.displayName.split(' ')[0]
+                    ? resolveSeatDisplayName(vipGuestSeat.user, 'VIP 1')
                     : 'VIP 1'}
                 </span>
                 {vipGuestSeat.user && (
@@ -6650,13 +6937,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                 openPublicUserProfile(target);
               }
             }}
-            isFollowing={followingUserIds.has(selectedUserForActionSheet.id)}
+            isFollowing={followingUserIds.includes(selectedUserForActionSheet.id)}
+            followsMe={followerUserIds.includes(selectedUserForActionSheet.id)}
             onToggleFollow={handleToggleFollowUser}
             currentUserId={effectiveUserId}
           />
         )}
 
-        {/* Seat Action Modal (Step Down / Mic Mute for own seat; Lock / Unlock / VIP 1 Guest Assign for Host/Mod) */}
+        {/* Seat Action Modal (Step Down / Mic Mute for own seat; Lock / Unlock / Invite Guest for Host/Acting Owner/Mod) */}
         {showSeatActionModal !== null && (() => {
           const isVipModal = showSeatActionModal === VIP_GUEST_SEAT_INDEX;
           const targetSeat = isVipModal
@@ -6664,14 +6952,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             : activeGuestSeats.find((s) => s.seatIndex === showSeatActionModal);
           if (!targetSeat) return null;
           const isMyOwnSeat = targetSeat.user?.id === effectiveUserId;
-          const assignableGuests = isVipModal
-            ? realViewersList.filter(
-                (v) =>
-                  v.id !== activePartyRoom.host.id &&
-                  !blockedUserIds.includes(v.id) &&
-                  !kickedUserIds.includes(v.id)
-              )
-            : [];
+          const assignableGuests = realViewersList.filter(
+            (v) =>
+              v.id !== activePartyRoom.host.id &&
+              v.id !== effectiveUserId &&
+              !blockedUserIds.includes(v.id) &&
+              !kickedUserIds.includes(v.id)
+          );
 
           return (
             <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-center justify-center p-4">
@@ -6742,8 +7029,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                     </>
                   )}
 
-                  {/* Host-only VIP 1 Unlock / Lock & Assign Guest Controls */}
-                  {isVipModal && !isMyOwnSeat && targetSeat.user === null && isHost && (
+                  {/* Host / Acting Owner VIP 1 Unlock / Lock & Invite Guest Controls */}
+                  {isVipModal && !isMyOwnSeat && targetSeat.user === null && hasRoomManagementPower && (
                     <>
                       <button
                         onClick={async () => {
@@ -6766,11 +7053,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                       {!targetSeat.isLocked && (
                         <div className="pt-1">
                           <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-2">
-                            Assign a Guest to VIP 1
+                            Invite a Guest to VIP 1 (Requires Accept)
                           </p>
                           {assignableGuests.length === 0 ? (
                             <p className="text-[11px] text-zinc-400 text-center py-3 rounded-xl bg-black/30 border border-white/5">
-                              No guests in room yet. Once listeners join, select one here to assign VIP 1.
+                              No guests in room yet. Once listeners join, invite one here to VIP 1.
                             </p>
                           ) : (
                             <div className="max-h-44 overflow-y-auto space-y-1.5 pr-0.5">
@@ -6784,15 +7071,15 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                                   <span className="flex items-center gap-2 min-w-0">
                                     <img
                                       src={safeImageSrc(guest.avatar, DEFAULT_AVATAR_URL)}
-                                      alt={guest.displayName}
+                                      alt={resolveSeatDisplayName(guest, 'Guest')}
                                       className="w-7 h-7 rounded-full object-cover border border-amber-400/40 shrink-0"
                                     />
                                     <span className="text-xs font-bold text-white truncate">
-                                      {guest.displayName}
+                                      {resolveSeatDisplayName(guest, 'Guest')}
                                     </span>
                                   </span>
                                   <span className="px-2 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-200 text-[10px] font-bold shrink-0">
-                                    Assign
+                                    Invite
                                   </span>
                                 </button>
                               ))}
@@ -6838,6 +7125,38 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                         {targetSeat.isLocked ? <Unlock className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
                         <span>{targetSeat.isLocked ? 'Unlock Seat' : 'Lock Seat'}</span>
                       </button>
+
+                      {!targetSeat.isLocked && assignableGuests.length > 0 && (
+                        <div className="pt-1">
+                          <p className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-2">
+                            Invite Viewer to Seat #{targetSeat.seatIndex + 1}
+                          </p>
+                          <div className="max-h-36 overflow-y-auto space-y-1.5 pr-0.5">
+                            {assignableGuests.map((guest) => (
+                              <button
+                                key={guest.id}
+                                type="button"
+                                onClick={() => handleInviteViewerToSeat(guest, targetSeat.seatIndex)}
+                                className="w-full p-2 rounded-xl bg-[#1F153B] hover:bg-[#2A1B52] border border-white/10 hover:border-[#A855F7]/60 flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                              >
+                                <span className="flex items-center gap-2 min-w-0">
+                                  <img
+                                    src={safeImageSrc(guest.avatar, DEFAULT_AVATAR_URL)}
+                                    alt={resolveSeatDisplayName(guest, 'Guest')}
+                                    className="w-7 h-7 rounded-full object-cover border border-purple-400/40 shrink-0"
+                                  />
+                                  <span className="text-xs font-bold text-white truncate">
+                                    {resolveSeatDisplayName(guest, 'Guest')}
+                                  </span>
+                                </span>
+                                <span className="px-2 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/40 text-purple-200 text-[10px] font-bold shrink-0">
+                                  Invite
+                                </span>
+                              </button>
+                            ))}
+                          </div>
+                        </div>
+                      )}
                     </>
                   )}
                 </div>
@@ -7121,12 +7440,43 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   </div>
                 )}
 
-                {/* 1b. Host-Only Bulk Seat Controls (ALL LOCK / ALL OPEN) */}
-                {isHost && (
+                {/* 1a. Edit Room Name (Host & Acting Owner) */}
+                {hasRoomManagementPower && (
+                  <div>
+                    <div className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider mb-2">
+                      Room Details
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setShowMoreModal(false);
+                        setEditRoomTitleInput(liveRoomTitleOverride || activePartyRoom.title || '');
+                        setShowEditRoomTitleModal(true);
+                      }}
+                      className="w-full p-3 rounded-2xl bg-white/[0.05] hover:bg-white/[0.09] border border-purple-400/35 flex items-center justify-between gap-2.5 text-left cursor-pointer transition-colors"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center shrink-0">
+                          <Pencil className="w-4 h-4 text-white" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-xs font-bold text-white truncate">Edit Room Name</div>
+                          <div className="text-[10px] text-zinc-400 truncate">
+                            {liveRoomTitleOverride || activePartyRoom.title || 'Set custom room title'}
+                          </div>
+                        </div>
+                      </div>
+                      <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0" />
+                    </button>
+                  </div>
+                )}
+
+                {/* 1b. Host / Acting Owner Bulk Seat Controls (ALL LOCK / ALL OPEN) */}
+                {hasRoomManagementPower && (
                   <div>
                     <div className="flex items-center justify-between mb-2">
                       <span className="text-[11px] font-bold text-zinc-400 uppercase tracking-wider">
-                        Seat Lock Controls (Host Only)
+                        Seat Lock Controls
                       </span>
                       <span className="text-[10px] text-amber-300 font-semibold">Instant sync</span>
                     </div>
@@ -7850,93 +8200,138 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           </div>
         )}
 
-        {/* Host Exit Options Confirmation Modal: Leave Room vs Close Room */}
-        {showExitConfirmModal && (
-          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
-            <div className="w-full max-w-sm rounded-3xl bg-[#140826] border border-[#A855F7]/30 p-6 shadow-2xl animate-scale-up text-white">
-              <div className="flex items-center justify-between mb-4">
-                <div className="flex items-center gap-2.5">
-                  <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center shadow-md">
-                    <Crown className="w-5 h-5 text-amber-300" />
+        {/* Host Exit Options Confirmation Modal: Leave Room (Keep Active + Acting Owner) vs Close Room Permanently */}
+        {showExitConfirmModal && (() => {
+          const presentCandidates = realViewersList.filter(
+            (u) =>
+              u.id !== effectiveUserId &&
+              !blockedUserIds.includes(u.id) &&
+              !kickedUserIds.includes(u.id)
+          );
+          const resolvedActingCandidate =
+            selectedActingHostId !== 'auto'
+              ? presentCandidates.find((u) => u.id === selectedActingHostId) || null
+              : presentCandidates.find((u) => moderatorIds.includes(u.id)) ||
+                activePartyRoom.seats.find((s) => s.user && s.user.id !== effectiveUserId)?.user ||
+                presentCandidates[0] ||
+                null;
+          return (
+            <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-4">
+              <div className="w-full max-w-sm rounded-3xl bg-[#140826] border border-[#A855F7]/30 p-6 shadow-2xl animate-scale-up text-white">
+                <div className="flex items-center justify-between mb-4">
+                  <div className="flex items-center gap-2.5">
+                    <div className="w-10 h-10 rounded-2xl bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center shadow-md">
+                      <Crown className="w-5 h-5 text-amber-300" />
+                    </div>
+                    <div>
+                      <h3 className="text-base font-bold text-white">Exit Party Lounge</h3>
+                      <p className="text-[10px] text-zinc-400">You are the Owner of this lounge</p>
+                    </div>
                   </div>
-                  <div>
-                    <h3 className="text-base font-bold text-white">Exit Party Lounge</h3>
-                    <p className="text-[10px] text-zinc-400">You are the Host of this lounge</p>
-                  </div>
+                  <button
+                    onClick={() => setShowExitConfirmModal(false)}
+                    className="w-8 h-8 rounded-full bg-white/5 border border-white/10 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
                 </div>
+
+                <p className="text-xs text-zinc-300 mb-3 leading-relaxed">
+                  You can step out while keeping the Party Room live for seated guests &amp; viewers, or close the room permanently:
+                </p>
+
+                {presentCandidates.length > 0 && (
+                  <div className="mb-3 p-2.5 rounded-2xl bg-white/[0.04] border border-white/10">
+                    <label className="block text-[10px] font-bold uppercase tracking-wider text-zinc-400 mb-1.5">
+                      Temporary Acting Owner while away
+                    </label>
+                    <select
+                      value={selectedActingHostId}
+                      onChange={(e) => setSelectedActingHostId(e.target.value)}
+                      className="w-full h-9 px-2.5 rounded-xl bg-[#1C1033] border border-[#A855F7]/35 text-xs font-semibold text-white outline-none"
+                    >
+                      <option value="auto">
+                        Auto-Select ({resolvedActingCandidate ? resolveSeatDisplayName(resolvedActingCandidate, 'Guest') : 'Next Moderator/Guest'})
+                      </option>
+                      {presentCandidates.map((cand) => (
+                        <option key={cand.id} value={cand.id}>
+                          {resolveSeatDisplayName(cand, 'Guest')}
+                          {moderatorIds.includes(cand.id) ? ' (Moderator)' : ''}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
+
+                <div className="space-y-3 mb-5">
+                  {/* 1. Leave Room (Keep Room Active + Temporary Acting Owner) */}
+                  <button
+                    onClick={() => {
+                      setShowExitConfirmModal(false);
+                      const remainingCount = presentCandidates.length;
+                      closePartyRoom(false, {
+                        remainingViewers: remainingCount,
+                        actingHostId: resolvedActingCandidate?.id || null,
+                        actingHostName: resolvedActingCandidate
+                          ? resolveSeatDisplayName(resolvedActingCandidate, 'Acting Host')
+                          : null,
+                      });
+                      showToast(
+                        remainingCount > 0 && resolvedActingCandidate
+                          ? `Room stays live! ${resolveSeatDisplayName(resolvedActingCandidate, 'Guest')} is managing until you return 👑`
+                          : 'You left the room. Re-enter anytime to resume hosting 🎙️'
+                      );
+                    }}
+                    className="w-full p-3.5 rounded-2xl bg-[#1C1033] border border-[#A855F7]/30 hover:border-[#A855F7] flex items-start gap-3 text-left transition-all cursor-pointer group hover:bg-[#231540]"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-emerald-500/20 border border-emerald-500/30 flex items-center justify-center shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
+                      <Users className="w-5 h-5 text-emerald-300" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-white">Leave Room</span>
+                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-emerald-500/20 text-emerald-300 font-bold uppercase tracking-wider">Keep Active</span>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 mt-1 leading-normal">
+                        Room continues running for active viewers &amp; seated guests. Full ownership automatically returns when you rejoin.
+                      </p>
+                    </div>
+                  </button>
+
+                  {/* 2. Close Room (Permanently destroys room) */}
+                  <button
+                    onClick={() => {
+                      setShowExitConfirmModal(false);
+                      closePartyRoom(true);
+                      showToast('Party lounge closed permanently 🚪');
+                    }}
+                    className="w-full p-3.5 rounded-2xl bg-rose-950/25 border border-rose-500/30 hover:border-rose-500 flex items-start gap-3 text-left transition-all cursor-pointer group hover:bg-rose-950/40"
+                  >
+                    <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/30 flex items-center justify-center shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
+                      <Trash2 className="w-5 h-5 text-rose-400" />
+                    </div>
+                    <div className="flex-1 min-w-0">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-bold text-rose-200">Close Room</span>
+                        <span className="text-[9px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-bold uppercase tracking-wider">End Session</span>
+                      </div>
+                      <p className="text-[11px] text-zinc-400 mt-1 leading-normal">
+                        Permanently terminates this party lounge and removes its card from the discovery feed.
+                      </p>
+                    </div>
+                  </button>
+                </div>
+
                 <button
                   onClick={() => setShowExitConfirmModal(false)}
-                  className="w-8 h-8 rounded-full bg-white/5 border border-white/10 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer"
+                  className="w-full h-11 rounded-xl bg-zinc-800 text-zinc-300 text-xs font-bold hover:bg-zinc-700 cursor-pointer transition-colors"
                 >
-                  <X className="w-4 h-4" />
+                  Cancel (Stay in Room)
                 </button>
               </div>
-
-              <p className="text-xs text-zinc-300 mb-4 leading-relaxed">
-                Choose how you want to exit. If you leave without returning, the room automatically closes after 5 seconds:
-              </p>
-
-              <div className="space-y-3 mb-5">
-                {/* 1. Leave Room (Host Left -> auto-closes in 5s unless Host returns) */}
-                <button
-                  onClick={() => {
-                    setShowExitConfirmModal(false);
-                    const remainingCount = Math.max(
-                      0,
-                      realViewersList.filter((u) => u.id !== effectiveUserId).length
-                    );
-                    closePartyRoom(false, { remainingViewers: remainingCount });
-                    showToast('Host Left — روم 5 سیکنڈ میں آٹو بند ہو جائے گا 🚪');
-                  }}
-                  className="w-full p-3.5 rounded-2xl bg-[#1C1033] border border-[#A855F7]/30 hover:border-[#A855F7] flex items-start gap-3 text-left transition-all cursor-pointer group hover:bg-[#231540]"
-                >
-                  <div className="w-10 h-10 rounded-xl bg-amber-500/20 border border-amber-500/30 flex items-center justify-center shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
-                    <Users className="w-5 h-5 text-amber-300" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-white">Leave Room</span>
-                      <span className="text-[9px] px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 font-bold uppercase tracking-wider">5s Auto-Close</span>
-                    </div>
-                    <p className="text-[11px] text-zinc-400 mt-1 leading-normal">
-                      Marks Host Left and automatically closes the room &amp; removes the card after 5 seconds unless you return.
-                    </p>
-                  </div>
-                </button>
-
-                {/* 2. Close Room (Destroys room) */}
-                <button
-                  onClick={() => {
-                    setShowExitConfirmModal(false);
-                    closePartyRoom(true);
-                    showToast('Party lounge closed permanently 🚪');
-                  }}
-                  className="w-full p-3.5 rounded-2xl bg-rose-950/25 border border-rose-500/30 hover:border-rose-500 flex items-start gap-3 text-left transition-all cursor-pointer group hover:bg-rose-950/40"
-                >
-                  <div className="w-10 h-10 rounded-xl bg-rose-500/20 border border-rose-500/30 flex items-center justify-center shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
-                    <Trash2 className="w-5 h-5 text-rose-400" />
-                  </div>
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between">
-                      <span className="text-xs font-bold text-rose-200">Close Room</span>
-                      <span className="text-[9px] px-2 py-0.5 rounded-full bg-rose-500/20 text-rose-300 font-bold uppercase tracking-wider">End Session</span>
-                    </div>
-                    <p className="text-[11px] text-zinc-400 mt-1 leading-normal">
-                      Permanently terminates this party lounge and removes its card from the discovery feed.
-                    </p>
-                  </div>
-                </button>
-              </div>
-
-              <button
-                onClick={() => setShowExitConfirmModal(false)}
-                className="w-full h-11 rounded-xl bg-zinc-800 text-zinc-300 text-xs font-bold hover:bg-zinc-700 cursor-pointer transition-colors"
-              >
-                Cancel (Stay in Room)
-              </button>
             </div>
-          </div>
-        )}
+          );
+        })()}
 
         {/* Guest Exit Options Modal when seated user taps top X: Leave Seat vs Leave Broad */}
         {showGuestExitModal && userSeatIndex !== null && (
@@ -8060,28 +8455,131 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           />
         )}
 
-        {/* Host Left 5-Second Auto-Close Overlay for Remaining Guests/Viewers */}
-        {!isHost && hostLeftCountdownSec !== null && (
-          <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-xl flex items-center justify-center p-4">
-            <div className="w-full max-w-sm rounded-3xl bg-[#140827] border border-rose-500/40 p-6 text-center shadow-2xl flex flex-col items-center animate-scale-up">
-              <div className="w-16 h-16 rounded-full bg-rose-500/20 border-2 border-rose-500/80 flex items-center justify-center mb-3">
-                <Radio className="w-8 h-8 text-rose-400 animate-pulse" />
+        {/* Edit Party Room Name Modal (Host & Acting Owner) */}
+        {showEditRoomTitleModal && (
+          <div
+            onClick={() => setShowEditRoomTitleModal(false)}
+            className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          >
+            <div
+              onClick={(e) => e.stopPropagation()}
+              className="w-full max-w-sm rounded-3xl bg-[#140826] border border-[#A855F7]/35 p-5 shadow-2xl text-white"
+            >
+              <div className="flex items-center justify-between mb-3">
+                <div className="flex items-center gap-2">
+                  <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-[#7928CA] to-[#EC4899] flex items-center justify-center">
+                    <Pencil className="w-4 h-4 text-white" />
+                  </div>
+                  <div>
+                    <h3 className="text-sm font-extrabold text-white">Edit Room Name</h3>
+                    <p className="text-[10px] text-zinc-400">Updates immediately for all viewers</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setShowEditRoomTitleModal(false)}
+                  className="w-8 h-8 rounded-full bg-white/5 border border-white/10 flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer"
+                >
+                  <X className="w-4 h-4" />
+                </button>
               </div>
-              <div className="px-3 py-0.5 rounded-full bg-rose-500/20 border border-rose-500/30 text-rose-300 font-extrabold text-[10px] uppercase tracking-wider mb-2">
-                Host Left
+
+              <input
+                type="text"
+                value={editRoomTitleInput}
+                onChange={(e) => setEditRoomTitleInput(e.target.value.slice(0, 60))}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    void handleSaveRoomTitle();
+                  }
+                }}
+                placeholder="Enter Party Room name..."
+                autoFocus
+                className="w-full h-11 px-3.5 rounded-xl bg-[#1D1036] border border-white/15 focus:border-[#EC4899] text-sm font-semibold text-white placeholder-zinc-500 outline-none"
+              />
+              <div className="mt-1.5 flex items-center justify-between text-[10px] text-zinc-400">
+                <span>Max 60 characters</span>
+                <span>{editRoomTitleInput.trim().length}/60</span>
               </div>
-              <h3 className="text-base font-bold text-white mb-1">
-                Host has left this Party Room
+
+              <div className="mt-4 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowEditRoomTitleModal(false)}
+                  className="flex-1 h-10 rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-300 text-xs font-bold cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={isSavingRoomTitle || !editRoomTitleInput.trim()}
+                  onClick={() => void handleSaveRoomTitle()}
+                  className="flex-1 h-10 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-extrabold cursor-pointer disabled:opacity-50"
+                >
+                  {isSavingRoomTitle ? 'Saving…' : 'Save Name'}
+                </button>
+              </div>
+            </div>
+          </div>
+        )}
+
+        {/* Incoming Seat Invitation Approval Modal (Accept / Reject) */}
+        {incomingSeatInvite && (
+          <div className="fixed inset-0 z-[55] bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+            <div className="w-full max-w-xs rounded-3xl bg-[#16092B] border border-[#A855F7]/45 p-5 text-center shadow-2xl animate-scale-up text-white">
+              <div className="relative w-16 h-16 mx-auto mb-3">
+                <img
+                  src={safeImageSrc(incomingSeatInvite.inviterAvatar, DEFAULT_AVATAR_URL)}
+                  alt={incomingSeatInvite.inviterName}
+                  referrerPolicy="no-referrer"
+                  className="w-16 h-16 rounded-full object-cover border-2 border-amber-400 shadow-lg"
+                />
+                <div className="absolute -bottom-1 -right-1 w-6 h-6 rounded-full bg-gradient-to-tr from-[#7928CA] to-[#EC4899] border border-white flex items-center justify-center">
+                  {incomingSeatInvite.isVipSeat ? (
+                    <Crown className="w-3.5 h-3.5 text-amber-300" />
+                  ) : (
+                    <Mic className="w-3.5 h-3.5 text-white" />
+                  )}
+                </div>
+              </div>
+
+              <div className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-purple-500/20 border border-purple-400/35 text-purple-200 text-[10px] font-bold uppercase tracking-wider mb-2">
+                <span>Seat Invitation</span>
+                {incomingSeatInviteSec > 0 && <span>• {incomingSeatInviteSec}s</span>}
+              </div>
+
+              <h3 className="text-base font-extrabold text-white mb-1">
+                {incomingSeatInvite.isVipSeat
+                  ? 'VIP 1 Seat Invitation 👑'
+                  : `Join Seat #${incomingSeatInvite.seatIndex + 1}? 🎙️`}
               </h3>
-              <p className="text-xs text-zinc-400 mb-5">
-                Room is auto-closing in <span className="text-[#EC4899] font-extrabold">{hostLeftCountdownSec}s</span>...
+              <p className="text-xs text-zinc-300 mb-5 leading-relaxed">
+                <span className="font-bold text-white">{incomingSeatInvite.inviterName}</span> invited you to sit on{' '}
+                <span className="font-bold text-amber-300">
+                  {incomingSeatInvite.isVipSeat ? 'VIP 1 Guest Seat' : `Seat #${incomingSeatInvite.seatIndex + 1}`}
+                </span>
+                .
               </p>
-              <button
-                onClick={() => closePartyRoom(false)}
-                className="w-full py-3 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-bold shadow-lg shadow-[#7928CA]/30 cursor-pointer hover:brightness-110 active:scale-95 transition-all"
-              >
-                Leave Now ({hostLeftCountdownSec}s)
-              </button>
+
+              <div className="flex items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={isRespondingSeatInvite}
+                  onClick={() => void handleRespondToSeatInvite(false)}
+                  className="flex-1 h-11 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-zinc-200 text-xs font-bold cursor-pointer disabled:opacity-50"
+                >
+                  Reject
+                </button>
+                <button
+                  type="button"
+                  disabled={isRespondingSeatInvite}
+                  onClick={() => void handleRespondToSeatInvite(true)}
+                  className="flex-1 h-11 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-extrabold shadow-lg shadow-[#7928CA]/35 cursor-pointer disabled:opacity-50"
+                >
+                  {isRespondingSeatInvite ? 'Joining…' : 'Accept Seat'}
+                </button>
+              </div>
             </div>
           </div>
         )}
@@ -8206,16 +8704,17 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           )}
         </div>
 
-        {/* Clean Unboxed Seat Number (matches reference) or Occupied Username */}
+        {/* Clean Unboxed Seat Number (matches reference) or Occupied Full Profile Name */}
         <span
           className={`${
             isCompact ? 'text-[10.5px]' : 'text-[11.5px] sm:text-[12px]'
           } font-semibold text-white/90 truncate text-center leading-tight tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] ${labelMaxWidth}`}
+          title={isOccupied ? resolveSeatDisplayName(seat.user, 'Guest') : `Seat ${seat.seatIndex + 1}`}
         >
           {isOccupied
             ? isMe
               ? 'You'
-              : seat.user!.displayName.split(' ')[0]
+              : resolveSeatDisplayName(seat.user, 'Guest')
             : `${seat.seatIndex + 1}`}
         </span>
 

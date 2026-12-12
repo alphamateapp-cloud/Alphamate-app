@@ -17,6 +17,7 @@ import { UserBadgeStrip } from '../components/badges/UserBadgeIcon';
 import { ProfileBadgeShowcase } from '../components/badges/UserBadgesModal';
 import { VerificationTicksInfoModal } from '../components/badges/VerificationTicks';
 import { VerificationBadge } from '../components/badges/VerificationBadge';
+import { LinkedBioText } from '../utils/bioLinkHelper';
 import {
   Crown,
   Copy,
@@ -117,7 +118,16 @@ export const UserProfileScreen: React.FC = () => {
     setShowAccountSwitcherModal,
     isEmailVerified,
     hostAgencyMembership,
+    followingUserIds,
+    followerUserIds,
   } = useApp();
+
+  const liveFollowingCount = Math.max(followingUserIds.length, 0);
+  const liveFollowersCount = Math.max(followerUserIds.length, 0);
+  const liveFriendsCount = useMemo(
+    () => followingUserIds.filter((id) => followerUserIds.includes(id)).length,
+    [followingUserIds, followerUserIds]
+  );
 
   // Navigation & Modal states: Videos, Posts, Liked, Saved, Private
   const [activeTab, setActiveTab] = useState<'videos' | 'posts' | 'liked' | 'saved' | 'private'>('videos');
@@ -796,12 +806,12 @@ export const UserProfileScreen: React.FC = () => {
               </span>
             </div>
 
-            {/* Bio with multi-language auto detection */}
+            {/* Bio with multi-language auto detection and clickable external links */}
             <p
               dir="auto"
               className="text-xs text-zinc-300 mt-3 leading-relaxed break-words whitespace-pre-wrap bg-black/20 p-2.5 rounded-xl border border-white/5 text-center"
             >
-              {currentUser.bio}
+              <LinkedBioText text={currentUser.bio || ''} />
             </p>
 
             {/* Real-Time Host Agency Affiliation / Pending / Rejected Status Card */}
@@ -973,30 +983,42 @@ export const UserProfileScreen: React.FC = () => {
           </div>
 
           {/* =========================================================================
-              PROFILE STATISTICS: Following, Followers, Real-Time Likes & Views
+              PROFILE STATISTICS: Following, Followers, Friends, Real-Time Likes & Views
               ========================================================================= */}
-          <div className="grid grid-cols-4 gap-1.5 mt-4 pt-4 border-t border-[#A855F7]/20 text-center">
+          <div className="grid grid-cols-5 gap-1 mt-4 pt-4 border-t border-[#A855F7]/20 text-center">
             <button
-              onClick={() => showToast(`Following: ${currentUser.followingCount.toLocaleString()} creators`)}
+              onClick={() => setCurrentScreen('search')}
               className="p-1 rounded-xl hover:bg-white/5 transition-colors cursor-pointer"
             >
-              <div className="text-base sm:text-lg font-black text-white tabular-nums">
-                {formatCompactStat(currentUser.followingCount)}
+              <div className="text-sm sm:text-base font-black text-white tabular-nums">
+                {formatCompactStat(liveFollowingCount)}
               </div>
-              <div className="text-[9.5px] text-zinc-400 font-bold tracking-wider uppercase mt-0.5">
+              <div className="text-[8.5px] text-zinc-400 font-bold tracking-wider uppercase mt-0.5">
                 FOLLOWING
               </div>
             </button>
 
             <button
-              onClick={() => showToast(`Followers: ${currentUser.followersCount.toLocaleString()} fans`)}
+              onClick={() => setCurrentScreen('search')}
               className="p-1 rounded-xl hover:bg-white/5 transition-colors cursor-pointer"
             >
-              <div className="text-base sm:text-lg font-black text-white tabular-nums">
-                {formatCompactStat(currentUser.followersCount)}
+              <div className="text-sm sm:text-base font-black text-white tabular-nums">
+                {formatCompactStat(liveFollowersCount)}
               </div>
-              <div className="text-[9.5px] text-zinc-400 font-bold tracking-wider uppercase mt-0.5">
+              <div className="text-[8.5px] text-zinc-400 font-bold tracking-wider uppercase mt-0.5">
                 FOLLOWERS
+              </div>
+            </button>
+
+            <button
+              onClick={() => setCurrentScreen('search')}
+              className="p-1 rounded-xl hover:bg-white/5 transition-colors cursor-pointer"
+            >
+              <div className="text-sm sm:text-base font-black text-emerald-300 tabular-nums">
+                {formatCompactStat(liveFriendsCount)}
+              </div>
+              <div className="text-[8.5px] text-emerald-300/80 font-bold tracking-wider uppercase mt-0.5">
+                FRIENDS
               </div>
             </button>
 
@@ -1008,10 +1030,10 @@ export const UserProfileScreen: React.FC = () => {
               }
               className="p-1 rounded-xl hover:bg-white/5 transition-colors cursor-pointer"
             >
-              <div className="text-base sm:text-lg font-black text-white tabular-nums">
+              <div className="text-sm sm:text-base font-black text-white tabular-nums">
                 {formatCompactStat(totalProfileLikes)}
               </div>
-              <div className="text-[9.5px] text-zinc-400 font-bold tracking-wider uppercase mt-0.5">
+              <div className="text-[8.5px] text-zinc-400 font-bold tracking-wider uppercase mt-0.5">
                 LIKES
               </div>
             </button>
@@ -1024,10 +1046,10 @@ export const UserProfileScreen: React.FC = () => {
               }
               className="p-1 rounded-xl hover:bg-white/5 transition-colors cursor-pointer"
             >
-              <div className="text-base sm:text-lg font-black text-white tabular-nums">
+              <div className="text-sm sm:text-base font-black text-white tabular-nums">
                 {formatCompactStat(totalProfileViews)}
               </div>
-              <div className="text-[9.5px] text-zinc-400 font-bold tracking-wider uppercase mt-0.5">
+              <div className="text-[8.5px] text-zinc-400 font-bold tracking-wider uppercase mt-0.5">
                 VIEWS
               </div>
             </button>

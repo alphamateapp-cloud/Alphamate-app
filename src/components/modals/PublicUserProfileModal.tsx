@@ -36,6 +36,7 @@ import {
 import { VerificationTicksInfoModal } from '../badges/VerificationTicks';
 import { VerificationBadge } from '../badges/VerificationBadge';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
+import { LinkedBioText } from '../../utils/bioLinkHelper';
 
 export const PublicUserProfileModal: React.FC = () => {
   const {
@@ -368,8 +369,8 @@ export const PublicUserProfileModal: React.FC = () => {
               </div>
             )}
 
-            <p className="text-xs text-zinc-300 pt-1 leading-relaxed">
-              {profileUser.bio || 'Alpha Mate Member'}
+            <p dir="auto" className="text-xs text-zinc-300 pt-1 leading-relaxed break-words whitespace-pre-wrap">
+              <LinkedBioText text={profileUser.bio || 'Alpha Mate Member'} />
             </p>
           </div>
 

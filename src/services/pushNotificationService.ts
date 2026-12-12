@@ -191,6 +191,7 @@ const PREFS_STORAGE_KEY = 'alphamate_notification_prefs';
 class PushNotificationService {
   private token: string | null = null;
   private isInitialized = false;
+  private registerInFlight: Promise<boolean> | null = null;
   private preferences: NotificationPreferences = DEFAULT_NOTIFICATION_PREFERENCES;
   private onNotificationReceivedHandlers: Array<(notification: PushNotificationSchema) => void> = [];
   private onNotificationActionPerformedHandlers: Array<(action: ActionPerformed) => void> = [];
@@ -458,8 +459,12 @@ class PushNotificationService {
         permStatus = await PushNotifications.requestPermissions();
       }
 
+      let registerError: string | null = null;
       if (permStatus.receive === 'granted') {
-        await PushNotifications.register();
+        const registered = await this.safeNativeRegister();
+        if (!registered) {
+          registerError = 'Push service unavailable on this device right now';
+        }
       }
 
       return {
@@ -467,7 +472,7 @@ class PushNotificationService {
         isNative: true,
         permission: permStatus.receive as 'prompt' | 'granted' | 'denied',
         token: this.token,
-        error: null,
+        error: registerError,
       };
     } catch (err: any) {
       console.error('[PushService] Error requesting permissions:', err);
@@ -479,6 +484,25 @@ class PushNotificationService {
         error: err?.message || 'Failed to request native push permissions',
       };
     }
+  }
+
+  private async safeNativeRegister(): Promise<boolean> {
+    if (!Capacitor.isNativePlatform()) return false;
+    if (this.registerInFlight) {
+      return this.registerInFlight;
+    }
+    this.registerInFlight = (async () => {
+      try {
+        await PushNotifications.register();
+        return true;
+      } catch (err: any) {
+        console.warn('[PushService] Native push registration failed safely (non-fatal):', err?.message || err);
+        return false;
+      } finally {
+        this.registerInFlight = null;
+      }
+    })();
+    return this.registerInFlight;
   }
 
   private async setupAndroidChannels(): Promise<void> {

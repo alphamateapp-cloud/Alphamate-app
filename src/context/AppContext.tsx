@@ -197,6 +197,8 @@ import {
   subscribeToRealUsers,
   subscribeToMyFollowEdges,
   setUserFollowStateFirestore,
+  readCachedFollowEdges,
+  writeCachedFollowEdges,
 } from '../services/userDirectoryService';
 import {
   cacheCurrentUserSnippet,
@@ -479,12 +481,19 @@ interface AppContextType {
   partyRooms: PartyRoom[];
   activePartyRoom: PartyRoom | null;
   openPartyRoom: (room: PartyRoom) => void;
-  closePartyRoom: (shouldDelete?: boolean, options?: { remainingViewers?: number }) => void;
+  closePartyRoom: (
+    shouldDelete?: boolean,
+    options?: { remainingViewers?: number; actingHostId?: string | null; actingHostName?: string | null }
+  ) => void;
   createPartyRoom: (
     room: PartyRoom
   ) => Promise<{ success: boolean; alreadyExists?: boolean; room?: PartyRoom; error?: string }>;
   updateActivePartyRoomLevel: (level: 1 | 2 | 3 | 4) => void;
-  toggleSeat: (seatIndex: number) => Promise<{ success: boolean; reason?: string }>;
+  updateActivePartyRoomTitle: (newTitle: string) => Promise<boolean>;
+  toggleSeat: (
+    seatIndex: number,
+    options?: { allowVipInvite?: boolean }
+  ) => Promise<{ success: boolean; reason?: string }>;
   applyAuthoritativePartySeats: (
     roomId: string,
     seats: any[],
@@ -1448,6 +1457,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ? Math.max(0, Math.floor(clean.activeViewers))
             : 0,
         isHostPresent: clean.isHostPresent !== false,
+        ownerAway: clean.ownerAway === true || clean.isHostPresent === false,
+        actingHostId:
+          typeof clean.actingHostId === 'string' && clean.actingHostId.trim()
+            ? clean.actingHostId.trim()
+            : null,
+        actingHostName:
+          typeof clean.actingHostName === 'string' && clean.actingHostName.trim()
+            ? clean.actingHostName.trim()
+            : null,
         hostLeftAtMs:
           typeof clean.hostLeftAtMs === 'number' && Number.isFinite(clean.hostLeftAtMs)
             ? clean.hostLeftAtMs
@@ -1515,32 +1533,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           raw.seats.length > 0 &&
           rawSeatVer > existingSeatVer;
         const wsIndicatesHostLeft = raw.isHostPresent === false && rawTs >= existingTs - 2_000;
+        const resolvedIsHostPresent = wsIndicatesHostLeft
+          ? false
+          : rawTs >= existingTs && typeof raw.isHostPresent === 'boolean'
+            ? raw.isHostPresent
+            : existing?.isHostPresent;
         // Strict monotonic seatVersion reconciliation between Firestore and authoritative WS seat sync.
         const mergedCandidate = existing
           ? {
               ...raw,
               ...existing,
+              title: rawTs >= existingTs && typeof raw.title === 'string' && raw.title.trim() ? raw.title : existing.title,
               seats: wsHasNewerSeats ? raw.seats : existing.seats,
               seatVersion: Math.max(existingSeatVer, rawSeatVer),
               activeViewers:
                 rawTs >= existingTs && typeof raw.activeViewers === 'number'
                   ? raw.activeViewers
                   : existing.activeViewers,
-              isHostPresent: wsIndicatesHostLeft
-                ? false
-                : rawTs >= existingTs && typeof raw.isHostPresent === 'boolean'
-                  ? raw.isHostPresent
-                  : existing.isHostPresent,
+              isHostPresent: resolvedIsHostPresent,
+              ownerAway:
+                resolvedIsHostPresent === true
+                  ? false
+                  : wsIndicatesHostLeft
+                    ? raw.ownerAway !== false
+                    : rawTs >= existingTs && typeof raw.ownerAway === 'boolean'
+                      ? raw.ownerAway
+                      : existing.ownerAway,
+              actingHostId:
+                resolvedIsHostPresent === true
+                  ? null
+                  : rawTs >= existingTs && raw.actingHostId !== undefined
+                    ? raw.actingHostId
+                    : existing.actingHostId ?? null,
+              actingHostName:
+                resolvedIsHostPresent === true
+                  ? null
+                  : rawTs >= existingTs && raw.actingHostName !== undefined
+                    ? raw.actingHostName
+                    : existing.actingHostName ?? null,
               hostLeftAtMs: wsIndicatesHostLeft
                 ? raw.hostLeftAtMs ?? now
                 : rawTs >= existingTs && raw.hostLeftAtMs !== undefined
                   ? raw.hostLeftAtMs
                   : existing.hostLeftAtMs,
-              autoCloseAtMs: wsIndicatesHostLeft
-                ? raw.autoCloseAtMs ?? (raw.hostLeftAtMs ? raw.hostLeftAtMs + HOST_LEFT_AUTO_CLOSE_MS : now + HOST_LEFT_AUTO_CLOSE_MS)
-                : rawTs >= existingTs && raw.autoCloseAtMs !== undefined
-                  ? raw.autoCloseAtMs
-                  : existing.autoCloseAtMs,
+              autoCloseAtMs:
+                resolvedIsHostPresent === true
+                  ? null
+                  : wsIndicatesHostLeft
+                    ? raw.autoCloseAtMs ?? null
+                    : rawTs >= existingTs && raw.autoCloseAtMs !== undefined
+                      ? raw.autoCloseAtMs
+                      : existing.autoCloseAtMs,
               lastSeenAtMs: Math.max(existingTs, rawTs),
             }
           : raw;
@@ -3268,10 +3311,31 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         })
       );
 
+      // Hydrate cached follow edges immediately so follow/friend state never flickers empty on reopen
+      const cachedEdges = readCachedFollowEdges(uid);
+      if (cachedEdges.followingIds.length > 0 || cachedEdges.followerIds.length > 0) {
+        setFollowingUserIds((prev) => (prev.length > 0 ? prev : cachedEdges.followingIds));
+        setFollowerUserIds((prev) => (prev.length > 0 ? prev : cachedEdges.followerIds));
+      }
+
       secondaryUnsubs.push(
         subscribeToMyFollowEdges(uid, (edges) => {
           setFollowingUserIds(edges.followingIds);
           setFollowerUserIds(edges.followerIds);
+          setCurrentUser((prev) => {
+            if (!prev || prev.id !== uid) return prev;
+            if (
+              prev.followingCount === edges.followingIds.length &&
+              prev.followersCount === edges.followerIds.length
+            ) {
+              return prev;
+            }
+            return {
+              ...prev,
+              followingCount: edges.followingIds.length,
+              followersCount: edges.followerIds.length,
+            };
+          });
         })
       );
     }, 300);
@@ -6887,6 +6951,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...room,
           seats: safeSeats,
           isHostPresent: true,
+          ownerAway: false,
+          actingHostId: null,
+          actingHostName: null,
           hostLeftAtMs: null,
           autoCloseAtMs: null,
           activeViewers: Math.max(1, Number(room.activeViewers) || 0),
@@ -6896,9 +6963,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           seats: safeSeats,
         };
 
+    const wasOwnerAway = Boolean(isOwnerHost && (room.isHostPresent === false || room.ownerAway === true));
     setActivePartyRoom(nextRoom);
     if (isOwnerHost) {
       setPartyRooms((prev) => prev.map((r) => (r.id === nextRoom.id ? nextRoom : r)));
+      if (wasOwnerAway) {
+        realtimeSocket.sendRoomSignal('party', nextRoom.id, {
+          type: 'party_owner_returned',
+          hostId: uid,
+          hostName: nextRoom.host?.displayName || currentUser.displayName || 'Host',
+        });
+      }
       realtimeSocket.announcePartyRoom({
         id: nextRoom.id,
         ...(nextRoom.sessionId ? { sessionId: nextRoom.sessionId } : {}),
@@ -6907,6 +6982,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         level: nextRoom.level,
         isActive: true,
         isHostPresent: true,
+        ownerAway: false,
+        actingHostId: null,
+        actingHostName: null,
         hostLeftAtMs: null,
         autoCloseAtMs: null,
         activeViewers: nextRoom.activeViewers,
@@ -6914,6 +6992,9 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       });
       updatePartyRoomFields(nextRoom.id, {
         isHostPresent: true,
+        ownerAway: false,
+        actingHostId: null,
+        actingHostName: null,
         hostLeftAtMs: null,
         autoCloseAtMs: null,
         activeViewers: nextRoom.activeViewers,
@@ -6928,7 +7009,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setCurrentScreen('party_room');
   };
 
-  const closePartyRoom = (shouldDelete = false, options?: { remainingViewers?: number }) => {
+  const closePartyRoom = (
+    shouldDelete = false,
+    options?: { remainingViewers?: number; actingHostId?: string | null; actingHostName?: string | null }
+  ) => {
     setActiveGiftBanner(null);
     if (activePartyRoom) {
       const roomToClose = activePartyRoom;
@@ -6976,50 +7060,114 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const safeSeats = Array.isArray(roomToClose.seats) ? roomToClose.seats : [];
 
         if (isOwnerHost) {
-          // Host left: mark Host Left and auto-close & remove card after 5 seconds unless host re-enters!
           const leftAtMs = Date.now();
-          const closeAtMs = leftAtMs + HOST_LEFT_AUTO_CLOSE_MS;
-          const updatedRoom: PartyRoom = {
-            ...roomToClose,
-            seats: safeSeats,
-            isHostPresent: false,
-            hostLeftAtMs: leftAtMs,
-            autoCloseAtMs: closeAtMs,
-            activeViewers: nextViewers,
-            lastSeenAtMs: leftAtMs,
-          };
-          setPartyRooms((prev) => prev.map((r) => (r.id === roomToClose.id ? updatedRoom : r)));
-          realtimeSocket.sendRoomSignal('party', roomToClose.id, {
-            type: 'host_left',
-            hostLeftAtMs: leftAtMs,
-            autoCloseAtMs: closeAtMs,
-          });
-          realtimeSocket.announcePartyRoom({
-            id: roomToClose.id,
-            ...(roomToClose.sessionId ? { sessionId: roomToClose.sessionId } : {}),
-            isHostPresent: false,
-            hostLeftAtMs: leftAtMs,
-            autoCloseAtMs: closeAtMs,
-            activeViewers: nextViewers,
-            lastSeenAtMs: leftAtMs,
-          });
-          updatePartyRoomFields(roomToClose.id, {
-            isHostPresent: false,
-            hostLeftAtMs: leftAtMs,
-            autoCloseAtMs: closeAtMs,
-            activeViewers: nextViewers,
-            lastSeenAtMs: leftAtMs,
-          }).catch(() => {});
+          const seatedGuests = safeSeats.filter((s) => s?.user?.id && s.user.id !== uid);
+          const hasRemainingParticipants = nextViewers > 0 || seatedGuests.length > 0;
 
-          clearPartyHostAutoCloseTimer(roomToClose.id);
-          const autoCloseTimer = setTimeout(() => {
-            partyHostAutoCloseTimersRef.current.delete(roomToClose.id);
-            removedPartyUntilRef.current.set(roomToClose.id, Date.now());
-            realtimeSocket.removePartyRoom(roomToClose.id);
-            deletePartyRoomFromFirestore(roomToClose.id, roomToClose.sessionId).catch(() => {});
-            setPartyRooms((prev) => prev.filter((r) => r.id !== roomToClose.id));
-          }, HOST_LEFT_AUTO_CLOSE_MS);
-          partyHostAutoCloseTimersRef.current.set(roomToClose.id, autoCloseTimer);
+          if (hasRemainingParticipants) {
+            // Party Room Continuity: Keep room active and transfer temporary control to an Acting Owner.
+            const fallbackSeated = seatedGuests[0]?.user;
+            const actingHostId =
+              (typeof options?.actingHostId === 'string' && options.actingHostId.trim()) ||
+              fallbackSeated?.id ||
+              null;
+            const actingHostName =
+              (typeof options?.actingHostName === 'string' && options.actingHostName.trim()) ||
+              fallbackSeated?.displayName ||
+              (actingHostId ? 'Acting Host' : null);
+
+            clearPartyHostAutoCloseTimer(roomToClose.id);
+            const updatedRoom: PartyRoom = {
+              ...roomToClose,
+              seats: safeSeats,
+              isHostPresent: false,
+              ownerAway: true,
+              actingHostId,
+              actingHostName,
+              hostLeftAtMs: leftAtMs,
+              autoCloseAtMs: null,
+              activeViewers: Math.max(nextViewers, seatedGuests.length),
+              lastSeenAtMs: leftAtMs,
+            };
+            setPartyRooms((prev) => prev.map((r) => (r.id === roomToClose.id ? updatedRoom : r)));
+            realtimeSocket.sendRoomSignal('party', roomToClose.id, {
+              type: 'party_ownership_transferred',
+              hostLeftAtMs: leftAtMs,
+              actingHostId,
+              actingHostName,
+            });
+            realtimeSocket.announcePartyRoom({
+              id: roomToClose.id,
+              ...(roomToClose.sessionId ? { sessionId: roomToClose.sessionId } : {}),
+              isHostPresent: false,
+              ownerAway: true,
+              actingHostId,
+              actingHostName,
+              hostLeftAtMs: leftAtMs,
+              autoCloseAtMs: null,
+              activeViewers: Math.max(nextViewers, seatedGuests.length),
+              lastSeenAtMs: leftAtMs,
+            });
+            updatePartyRoomFields(roomToClose.id, {
+              isHostPresent: false,
+              ownerAway: true,
+              actingHostId,
+              actingHostName,
+              hostLeftAtMs: leftAtMs,
+              autoCloseAtMs: null,
+              activeViewers: Math.max(nextViewers, seatedGuests.length),
+              lastSeenAtMs: leftAtMs,
+            }).catch(() => {});
+          } else {
+            // Room is completely empty: give 45s grace window in case host re-enters before closing
+            const EMPTY_GRACE_MS = 45_000;
+            const closeAtMs = leftAtMs + EMPTY_GRACE_MS;
+            const updatedRoom: PartyRoom = {
+              ...roomToClose,
+              seats: safeSeats,
+              isHostPresent: false,
+              ownerAway: true,
+              actingHostId: null,
+              actingHostName: null,
+              hostLeftAtMs: leftAtMs,
+              autoCloseAtMs: closeAtMs,
+              activeViewers: 0,
+              lastSeenAtMs: leftAtMs,
+            };
+            setPartyRooms((prev) => prev.map((r) => (r.id === roomToClose.id ? updatedRoom : r)));
+            realtimeSocket.announcePartyRoom({
+              id: roomToClose.id,
+              ...(roomToClose.sessionId ? { sessionId: roomToClose.sessionId } : {}),
+              isHostPresent: false,
+              ownerAway: true,
+              actingHostId: null,
+              actingHostName: null,
+              hostLeftAtMs: leftAtMs,
+              autoCloseAtMs: closeAtMs,
+              activeViewers: 0,
+              lastSeenAtMs: leftAtMs,
+            });
+            updatePartyRoomFields(roomToClose.id, {
+              isHostPresent: false,
+              ownerAway: true,
+              actingHostId: null,
+              actingHostName: null,
+              hostLeftAtMs: leftAtMs,
+              autoCloseAtMs: closeAtMs,
+              activeViewers: 0,
+              lastSeenAtMs: leftAtMs,
+            }).catch(() => {});
+
+            clearPartyHostAutoCloseTimer(roomToClose.id);
+            const autoCloseTimer = setTimeout(() => {
+              partyHostAutoCloseTimersRef.current.delete(roomToClose.id);
+              removedPartyUntilRef.current.set(roomToClose.id, Date.now());
+              realtimeSocket.removePartyRoom(roomToClose.id);
+              deletePartyRoomFromFirestore(roomToClose.id, roomToClose.sessionId).catch(() => {});
+              setPartyRooms((prev) => prev.filter((r) => r.id !== roomToClose.id));
+            }, EMPTY_GRACE_MS);
+            partyHostAutoCloseTimersRef.current.set(roomToClose.id, autoCloseTimer);
+          }
         } else {
           // Guest / Viewer left: release any guest seat they occupied and sync accurate remaining viewer count
           const mySeated = safeSeats.find((s) => s.user?.id === uid);
@@ -7036,17 +7184,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             activeViewers: nextViewers,
           };
           setPartyRooms((prev) => prev.map((r) => (r.id === roomToClose.id ? updatedRoom : r)));
-          // Only update discovery if room isn't already closing after Host Left.
-          // Do NOT overwrite whole seats over WS; let the atomic Firestore seat transaction be the sole source of truth.
-          if (roomToClose.isHostPresent !== false) {
+          // Sync seat departure even while owner is temporarily away so room stays accurate
+          const isRoomOpen = roomToClose.isHostPresent !== false || roomToClose.ownerAway === true;
+          if (isRoomOpen) {
+            if (mySeated) {
+              const nextSeatVersion = Math.max(0, Number((roomToClose as any).seatVersion || 0)) + 1;
+              realtimeSocket.syncPartySeats(roomToClose.id, vacatedSeats, nextSeatVersion);
+              updatePartyRoomSeat(roomToClose.id, mySeated.seatIndex, null, uid).catch(() => {});
+            }
             realtimeSocket.announcePartyRoom({
               id: roomToClose.id,
               ...(roomToClose.sessionId ? { sessionId: roomToClose.sessionId } : {}),
               activeViewers: nextViewers,
             });
-            if (mySeated) {
-              updatePartyRoomSeat(roomToClose.id, mySeated.seatIndex, null, uid).catch(() => {});
-            }
             updatePartyRoomFields(roomToClose.id, { activeViewers: nextViewers }).catch(() => {});
           }
         }
@@ -7202,7 +7352,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     updatePartyRoomFields(updated.id, { level, lastSeenAtMs: Date.now() }).catch(() => {});
   };
 
-  const toggleSeat = async (seatIndex: number): Promise<{ success: boolean; reason?: string }> => {
+  const updateActivePartyRoomTitle = async (newTitle: string): Promise<boolean> => {
+    if (!activePartyRoom) return false;
+    const trimmed = String(newTitle || '').trim().slice(0, 60);
+    if (!trimmed) return false;
+    const roomId = activePartyRoom.id;
+    const nowMs = Date.now();
+    const updated: PartyRoom = { ...activePartyRoom, title: trimmed, lastSeenAtMs: nowMs };
+    setActivePartyRoom(updated);
+    setPartyRooms((prev) => prev.map((r) => (r.id === roomId ? { ...r, title: trimmed, lastSeenAtMs: nowMs } : r)));
+    realtimeSocket.announcePartyRoom({
+      id: roomId,
+      ...(activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {}),
+      title: trimmed,
+      lastSeenAtMs: nowMs,
+    });
+    realtimeSocket.sendRoomSignal('party', roomId, {
+      type: 'party_title_updated',
+      title: trimmed,
+    });
+    try {
+      await updatePartyRoomFields(roomId, { title: trimmed, lastSeenAtMs: nowMs });
+      return true;
+    } catch (err) {
+      console.warn('Failed to persist Party Room title update:', err);
+      return false;
+    }
+  };
+
+  const toggleSeat = async (
+    seatIndex: number,
+    options?: { allowVipInvite?: boolean }
+  ): Promise<{ success: boolean; reason?: string }> => {
     if (!activePartyRoom || !currentUser?.id) {
       return { success: false, reason: 'NO_ACTIVE_ROOM' };
     }
@@ -7216,9 +7397,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const effectiveUser = auth.currentUser?.uid ? { ...currentUser, id: auth.currentUser.uid } : currentUser;
     const prevSeatsSnapshot = Array.isArray(room.seats) ? room.seats.map((s: any) => ({ ...s })) : [];
     const targetServerSeat = prevSeatsSnapshot.find((s: any) => Number(s.seatIndex) === seatIndex) || null;
+    const allowVipInvite = Boolean(options?.allowVipInvite && seatIndex === 100);
 
     if (!isLeaving) {
-      if (targetServerSeat?.isLocked) {
+      if (targetServerSeat?.isLocked && !allowVipInvite) {
         return { success: false, reason: 'SEAT_LOCKED' };
       }
       if (targetServerSeat?.user && targetServerSeat.user.id !== effectiveUser.id) {
@@ -7228,9 +7410,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const nextSeatMuted = isLeaving ? false : Boolean(targetServerSeat?.isHostMuted);
 
-    // INSTANT OPTIMISTIC VISUAL SEATING (<16ms UI response when clicking an open unlocked seat).
-    // Keep seatMutationInFlightRef active so remote snapshots cannot overwrite our optimistic seat mid-flight,
-    // and defer userSeatIndex (which triggers Agora publisher token fetch) until Firestore transaction commits.
+    // INSTANT OPTIMISTIC VISUAL SEATING (<16ms UI response) + IMMEDIATE WS BROADCAST
+    // so Room Owner and all participants see seat switches in real time without waiting on Firestore RTT.
     const buildOptimisticSeats = () => {
       const totalCap = room.level === 4 ? 16 : room.level === 3 ? 12 : room.level === 1 ? 4 : 8;
       const base = [...prevSeatsSnapshot];
@@ -7246,6 +7427,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             receivedCoins: 0,
           });
         }
+      }
+      if (seatIndex === 100 && !base.some((s: any) => Number(s.seatIndex) === 100)) {
+        base.push({
+          seatIndex: 100,
+          user: null,
+          isMuted: false,
+          isHostMuted: false,
+          isLocked: false,
+          isSpeaking: false,
+          receivedCoins: 0,
+        });
       }
       const myPrevSeat = prevSeatsSnapshot.find((s: any) => s.user?.id === effectiveUser.id);
       const mySessionCoins = Math.max(
@@ -7270,6 +7462,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           return {
             ...s,
             user: effectiveUser,
+            isLocked: allowVipInvite ? false : Boolean(s.isLocked),
             isSpeaking: false,
             isMuted: nextSeatMuted,
             receivedCoins: mySessionCoins,
@@ -7291,12 +7484,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const optimisticSeats = buildOptimisticSeats();
     const optimisticTs = Date.now();
+    const prevSeatVer = Math.max(0, Math.floor(Number((room as any).seatVersion || 0)));
+    const optimisticSeatVersion = prevSeatVer + 1;
+
     seatMutationInFlightRef.current.add(room.id);
     setActivePartyRoom((prev) =>
       prev && prev.id === room.id
-        ? { ...prev, seats: optimisticSeats, lastSeenAtMs: optimisticTs }
+        ? ({ ...prev, seats: optimisticSeats, seatVersion: optimisticSeatVersion, lastSeenAtMs: optimisticTs } as PartyRoom)
         : prev
     );
+    // Broadcast immediately over WebSocket so Host & all viewers see seat switches instantaneously
+    realtimeSocket.syncPartySeats(room.id, optimisticSeats, optimisticSeatVersion);
 
     try {
       // Commit atomically in Firestore BEFORE flipping userSeatIndex / Agora role so
@@ -7306,13 +7504,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         seatIndex,
         isLeaving ? null : effectiveUser,
         effectiveUser.id,
-        nextSeatMuted
+        nextSeatMuted,
+        allowVipInvite ? { allowVipInvite: true } : undefined
       );
 
       if (result.success && result.seats) {
         const committedSeats = result.seats;
         const nowMs = Date.now();
-        const committedVersion = Number(result.seatVersion || 0);
+        const committedVersion = Math.max(optimisticSeatVersion, Number(result.seatVersion || 0));
         const verifiedRoom: PartyRoom = {
           ...room,
           seats: committedSeats,
@@ -7341,6 +7540,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               : item
           )
         );
+        // Re-broadcast authoritative committed seats to guarantee convergence across all peers
+        realtimeSocket.syncPartySeats(room.id, committedSeats, committedVersion);
         const mySeat = committedSeats.find((s: any) => s.user?.id === effectiveUser.id);
         setUserSeatIndex(mySeat ? Number(mySeat.seatIndex) : null);
         if (mySeat) {
@@ -7352,15 +7553,19 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       // Roll back optimistic seat on genuine Firestore rejection (locked / occupied / restricted)
+      const rollbackVer = optimisticSeatVersion + 1;
       setActivePartyRoom((prev) =>
-        prev && prev.id === room.id ? { ...prev, seats: prevSeatsSnapshot } : prev
+        prev && prev.id === room.id ? ({ ...prev, seats: prevSeatsSnapshot, seatVersion: rollbackVer } as PartyRoom) : prev
       );
+      realtimeSocket.syncPartySeats(room.id, prevSeatsSnapshot, rollbackVer);
       console.warn('Party seat update rejected:', result.reason);
       return { success: false, reason: result.reason || 'REJECTED' };
     } catch (err) {
+      const rollbackVer = optimisticSeatVersion + 1;
       setActivePartyRoom((prev) =>
-        prev && prev.id === room.id ? { ...prev, seats: prevSeatsSnapshot } : prev
+        prev && prev.id === room.id ? ({ ...prev, seats: prevSeatsSnapshot, seatVersion: rollbackVer } as PartyRoom) : prev
       );
+      realtimeSocket.syncPartySeats(room.id, prevSeatsSnapshot, rollbackVer);
       console.warn('Party seat update error:', err);
       return { success: false, reason: 'FIRESTORE_ERROR' };
     } finally {
@@ -7405,8 +7610,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return out;
       };
 
+      const isPlaceholderName = (val: unknown) => {
+        if (typeof val !== 'string') return true;
+        const t = val.trim();
+        if (!t) return true;
+        const lower = t.toLowerCase();
+        return lower === 'u' || lower === 'user' || lower === 'guest' || lower === 'unknown';
+      };
+
       const mergePreservingAvatars = (existingSeats: any[] | undefined, incomingSeats: any[]) => {
         const prevAvatarByUid = new Map<string, string>();
+        const prevNameByUid = new Map<string, string>();
         if (Array.isArray(existingSeats)) {
           for (const prevSeat of existingSeats) {
             const uid = prevSeat?.user?.id;
@@ -7414,19 +7628,38 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             if (uid && av && !(av.startsWith('data:') && av.length === 1024)) {
               prevAvatarByUid.set(uid, av);
             }
+            const dn = typeof prevSeat?.user?.displayName === 'string' ? prevSeat.user.displayName.trim() : '';
+            if (uid && !isPlaceholderName(dn)) {
+              prevNameByUid.set(uid, dn);
+            }
           }
         }
         return incomingSeats.map((s) => {
           if (!s?.user?.id) return s;
+          let nextUser = s.user;
+          let patched = false;
           const rawAv = typeof s.user.avatar === 'string' ? s.user.avatar.trim() : '';
           const isBroken = !rawAv || (rawAv.startsWith('data:') && rawAv.length === 1024);
           if (isBroken) {
             const preserved = prevAvatarByUid.get(s.user.id);
             if (preserved) {
-              return { ...s, user: { ...s.user, avatar: preserved } };
+              nextUser = { ...nextUser, avatar: preserved };
+              patched = true;
             }
           }
-          return s;
+          if (isPlaceholderName(s.user.displayName)) {
+            const preservedName = prevNameByUid.get(s.user.id);
+            const fallbackUsername =
+              typeof s.user.username === 'string' && !isPlaceholderName(s.user.username)
+                ? s.user.username.trim().replace(/^@+/, '')
+                : '';
+            const betterName = preservedName || fallbackUsername;
+            if (betterName) {
+              nextUser = { ...nextUser, displayName: betterName };
+              patched = true;
+            }
+          }
+          return patched ? { ...s, user: nextUser } : s;
         });
       };
 
@@ -7510,18 +7743,33 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const shouldFollow = !currentlyFollowing;
     const isFollowBack = shouldFollow && followerUserIds.includes(targetUser.id);
 
-    // Optimistic state update
-    setFollowingUserIds((prev) =>
-      shouldFollow ? Array.from(new Set([...prev, targetUser.id])) : prev.filter((id) => id !== targetUser.id)
+    const nextFollowingIds = shouldFollow
+      ? Array.from(new Set([...followingUserIds, targetUser.id]))
+      : followingUserIds.filter((id) => id !== targetUser.id);
+
+    // Optimistic state + persistent local cache update
+    setFollowingUserIds(nextFollowingIds);
+    writeCachedFollowEdges(myUid, { followingIds: nextFollowingIds, followerIds: followerUserIds });
+    setCurrentUser((prev) =>
+      prev && prev.id === myUid ? { ...prev, followingCount: nextFollowingIds.length } : prev
     );
 
     if (auth.currentUser?.uid) {
-      return setUserFollowStateFirestore({
+      const persistedState = await setUserFollowStateFirestore({
         me: currentUser,
         target: targetUser,
         shouldFollow,
         isFollowBack,
       });
+      if (persistedState !== shouldFollow) {
+        // Revert optimistic update only if Firestore write failed
+        setFollowingUserIds(followingUserIds);
+        writeCachedFollowEdges(myUid, { followingIds: followingUserIds, followerIds: followerUserIds });
+        setCurrentUser((prev) =>
+          prev && prev.id === myUid ? { ...prev, followingCount: followingUserIds.length } : prev
+        );
+      }
+      return persistedState;
     }
     return shouldFollow;
   };
@@ -8406,6 +8654,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         closePartyRoom,
         createPartyRoom,
         updateActivePartyRoomLevel,
+        updateActivePartyRoomTitle,
         toggleSeat,
         applyAuthoritativePartySeats,
         userSeatIndex,

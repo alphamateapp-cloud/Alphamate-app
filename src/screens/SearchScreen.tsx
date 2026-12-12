@@ -34,7 +34,7 @@ export const SearchScreen: React.FC = () => {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const [query, setQuery] = useState('');
-  const [directoryTab, setDirectoryTab] = useState<'all' | 'followers' | 'following'>('all');
+  const [directoryTab, setDirectoryTab] = useState<'all' | 'friends' | 'followers' | 'following'>('all');
   const [remoteMatches, setRemoteMatches] = useState<User[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
@@ -74,12 +74,20 @@ export const SearchScreen: React.FC = () => {
     };
   }, [query, realUsers, currentUser.id, userSyncRefreshEpoch]);
 
+  const friendUserIds = useMemo(
+    () => followingUserIds.filter((id) => followerUserIds.includes(id)),
+    [followingUserIds, followerUserIds]
+  );
+
   const displayedUsers = useMemo(() => {
     const base =
       remoteMatches.length > 0 || query.trim()
         ? remoteMatches
         : realUsers.filter((u) => u.id !== currentUser.id);
 
+    if (directoryTab === 'friends') {
+      return base.filter((u) => friendUserIds.includes(u.id));
+    }
     if (directoryTab === 'followers') {
       return base.filter((u) => followerUserIds.includes(u.id));
     }
@@ -87,7 +95,7 @@ export const SearchScreen: React.FC = () => {
       return base.filter((u) => followingUserIds.includes(u.id));
     }
     return base;
-  }, [remoteMatches, realUsers, query, currentUser.id, directoryTab, followerUserIds, followingUserIds]);
+  }, [remoteMatches, realUsers, query, currentUser.id, directoryTab, friendUserIds, followerUserIds, followingUserIds]);
 
   const handleFollowToggle = async (e: React.MouseEvent, targetUser: User) => {
     e.stopPropagation();
@@ -154,11 +162,12 @@ export const SearchScreen: React.FC = () => {
         </div>
 
         {/* Directory Filter Bar */}
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-1.5">
+        <div className="flex items-center justify-between gap-2 overflow-x-auto scrollbar-none">
+          <div className="flex items-center gap-1.5 shrink-0">
             {(
               [
-                { id: 'all', label: `All Users (${realUsers.filter((u) => u.id !== currentUser.id).length})` },
+                { id: 'all', label: `All (${realUsers.filter((u) => u.id !== currentUser.id).length})` },
+                { id: 'friends', label: `Friends (${friendUserIds.length})` },
                 { id: 'followers', label: `Followers (${followerUserIds.length})` },
                 { id: 'following', label: `Following (${followingUserIds.length})` },
               ] as const
@@ -167,7 +176,7 @@ export const SearchScreen: React.FC = () => {
                 key={tab.id}
                 type="button"
                 onClick={() => setDirectoryTab(tab.id)}
-                className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer ${
+                className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer shrink-0 ${
                   directoryTab === tab.id
                     ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md shadow-[#7928CA]/25'
                     : 'bg-[#150F2C] text-zinc-400 hover:text-white border border-white/5'
@@ -279,14 +288,21 @@ export const SearchScreen: React.FC = () => {
                       disabled={isBusy}
                       onClick={(e) => handleFollowToggle(e, user)}
                       className={`min-h-[36px] px-3 rounded-xl text-[11px] font-black flex items-center gap-1 transition-all cursor-pointer active:scale-95 disabled:opacity-60 ${
-                        isFollowing
+                        isFollowing && followsMe
+                          ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-300'
+                          : isFollowing
                           ? 'bg-white/10 hover:bg-white/15 border border-white/15 text-zinc-200'
                           : followsMe
                           ? 'bg-gradient-to-r from-emerald-500 to-cyan-500 text-white shadow-md shadow-emerald-500/20'
                           : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md shadow-[#EC4899]/20'
                       }`}
                     >
-                      {isFollowing ? (
+                      {isFollowing && followsMe ? (
+                        <>
+                          <UserCheck className="w-3.5 h-3.5 text-emerald-300" />
+                          <span>Friends</span>
+                        </>
+                      ) : isFollowing ? (
                         <>
                           <UserCheck className="w-3.5 h-3.5 text-emerald-400" />
                           <span>Following</span>

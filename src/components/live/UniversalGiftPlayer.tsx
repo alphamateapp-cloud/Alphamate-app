@@ -965,6 +965,9 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       if (v) {
         try {
           v.pause();
+          if (v.srcObject !== null) {
+            v.srcObject = null;
+          }
           v.removeAttribute('src');
           v.load();
         } catch {
@@ -1138,10 +1141,14 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     : phase === 'exit'
     ? 0
     : opacityFraction;
+  const isAndroidNative =
+    Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
   const animatedScale =
     phase === 'enter' ? scale * 1.05 : phase === 'exit' ? scale * 1.03 : scale;
+  // On Android WebView (Mali GPUs), animating CSS blur() over a fullscreen <video> triggers
+  // repeated offscreen FBO glCopyTexSubImage2D copies; skip blur while keeping smooth opacity/scale.
   const animatedBlurPx =
-    shouldFeatherEdges && (phase === 'enter' || phase === 'exit') ? 6 : 0;
+    !isAndroidNative && shouldFeatherEdges && (phase === 'enter' || phase === 'exit') ? 6 : 0;
 
   // Layer z-index strictly obeys the 7-Layer Live Room Rendering Architecture
   const layerZIndexClass =
@@ -1523,7 +1530,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
               backgroundColor: 'transparent',
             }}
           >
-            {shouldFeatherEdges ? (
+            {shouldFeatherEdges && !isAndroidNative ? (
               /* Dual-axis soft edge blur-dissolve wrappers + elliptical corner dissolve on media */
               <div
                 className="w-full h-full flex items-center justify-center"
@@ -1543,7 +1550,8 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
                 </div>
               </div>
             ) : (
-              /* Pure transparent SVGA / SVG / VP9-Alpha WebM: crystal-clear, zero backdrop */
+              /* Native Android uses single-pass radial feathering on the media element itself
+                 (avoiding 3 stacked offscreen FBO masks on Mali GPUs); transparent assets render direct */
               <div
                 className="w-full h-full flex items-center justify-center"
                 style={{ backgroundColor: 'transparent' }}

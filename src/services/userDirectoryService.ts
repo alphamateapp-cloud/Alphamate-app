@@ -305,6 +305,51 @@ export interface FollowEdgeState {
   followerIds: string[];
 }
 
+const FOLLOW_EDGES_CACHE_PREFIX = 'alphamate_follow_edges_v1_';
+
+export function readCachedFollowEdges(myUid: string): {
+  followingIds: string[];
+  followerIds: string[];
+} {
+  if (!myUid || typeof window === 'undefined') {
+    return { followingIds: [], followerIds: [] };
+  }
+  try {
+    const raw = window.localStorage.getItem(`${FOLLOW_EDGES_CACHE_PREFIX}${myUid}`);
+    if (!raw) return { followingIds: [], followerIds: [] };
+    const parsed = JSON.parse(raw);
+    return {
+      followingIds: Array.isArray(parsed?.followingIds)
+        ? parsed.followingIds.map((x: any) => String(x || '')).filter(Boolean)
+        : [],
+      followerIds: Array.isArray(parsed?.followerIds)
+        ? parsed.followerIds.map((x: any) => String(x || '')).filter(Boolean)
+        : [],
+    };
+  } catch {
+    return { followingIds: [], followerIds: [] };
+  }
+}
+
+export function writeCachedFollowEdges(
+  myUid: string,
+  edges: { followingIds: string[]; followerIds: string[] }
+): void {
+  if (!myUid || typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      `${FOLLOW_EDGES_CACHE_PREFIX}${myUid}`,
+      JSON.stringify({
+        followingIds: Array.from(new Set(edges.followingIds.filter(Boolean))),
+        followerIds: Array.from(new Set(edges.followerIds.filter(Boolean))),
+        updatedAtMs: Date.now(),
+      })
+    );
+  } catch {
+    // ignore storage quota issues
+  }
+}
+
 export function subscribeToMyFollowEdges(
   myUid: string,
   onUpdate: (state: FollowEdgeState) => void
@@ -318,11 +363,21 @@ export function subscribeToMyFollowEdges(
   let followerIds: string[] = [];
 
   const emit = () => {
-    onUpdate({
+    const payload = {
       followingIds: Array.from(new Set(followingIds)),
       followerIds: Array.from(new Set(followerIds)),
-    });
+    };
+    writeCachedFollowEdges(myUid, payload);
+    onUpdate(payload);
   };
+
+  // Immediately hydrate cached follow edges before Firestore network snapshots arrive
+  const cached = readCachedFollowEdges(myUid);
+  if (cached.followingIds.length > 0 || cached.followerIds.length > 0) {
+    followingIds = cached.followingIds;
+    followerIds = cached.followerIds;
+    onUpdate(cached);
+  }
 
   const qFollowing = query(collection(db, 'userFollows'), where('followerId', '==', myUid), limit(500));
   const qFollowers = query(collection(db, 'userFollows'), where('targetId', '==', myUid), limit(500));
@@ -393,18 +448,22 @@ export async function setUserFollowStateFirestore(params: {
   try {
     const edgeRef = doc(db, 'userFollows', edgeId);
     if (params.shouldFollow) {
-      await setDoc(edgeRef, {
-        followerId: myUid,
-        targetId,
-        followerName: String(params.me.displayName || 'Alpha Mate').slice(0, 128),
-        followerUsername: String(params.me.username || 'user').slice(0, 64),
-        followerAvatar: String(params.me.avatar || '').slice(0, 1024),
-        targetName: String(params.target.displayName || 'Alpha Mate').slice(0, 128),
-        targetUsername: String(params.target.username || 'user').slice(0, 64),
-        targetAvatar: String(params.target.avatar || '').slice(0, 1024),
-        createdAt: new Date().toISOString(),
-        createdAtMs: Date.now(),
-      });
+      await setDoc(
+        edgeRef,
+        {
+          followerId: myUid,
+          targetId,
+          followerName: String(params.me.displayName || 'Alpha Mate').slice(0, 128),
+          followerUsername: String(params.me.username || 'user').slice(0, 64),
+          followerAvatar: String(params.me.avatar || '').slice(0, 1024),
+          targetName: String(params.target.displayName || 'Alpha Mate').slice(0, 128),
+          targetUsername: String(params.target.username || 'user').slice(0, 64),
+          targetAvatar: String(params.target.avatar || '').slice(0, 1024),
+          createdAt: new Date().toISOString(),
+          createdAtMs: Date.now(),
+        },
+        { merge: true }
+      );
 
       sendFirestoreNotification({
         recipientId: targetId,
@@ -427,6 +486,6 @@ export async function setUserFollowStateFirestore(params: {
     }
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
-    return params.shouldFollow;
+    return !params.shouldFollow;
   }
 }

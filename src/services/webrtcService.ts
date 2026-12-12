@@ -1267,13 +1267,25 @@ class RealtimeSfuStreamingEngine {
       );
     }
 
+    const isAndroidNative =
+      Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+
     const constraints: MediaStreamConstraints = {
-      video: {
-        facingMode: { ideal: facing },
-        width: { ideal: 1280, max: 1920 },
-        height: { ideal: 720, max: 1080 },
-        frameRate: { ideal: 30, max: 60 },
-      },
+      video: isAndroidNative
+        ? {
+            // Mali-G52 / MediaTek Android 11 safe HD profile: avoids 1080p@60fps OES buffer
+            // oversubscription and glCopyTexSubImage2D crashes during live video startup.
+            facingMode: { ideal: facing },
+            width: { ideal: 720, max: 1280 },
+            height: { ideal: 1280, max: 1280 },
+            frameRate: { ideal: 24, max: 30 },
+          }
+        : {
+            facingMode: { ideal: facing },
+            width: { ideal: 1280, max: 1920 },
+            height: { ideal: 720, max: 1080 },
+            frameRate: { ideal: 30, max: 60 },
+          },
       audio: withAudio
         ? {
             echoCancellation: true,
@@ -1371,40 +1383,108 @@ class RealtimeSfuStreamingEngine {
    * outbound video track via RTCRtpSender.replaceTrack so viewers stay connected.
    */
   public async flipCamera(activeStreamId?: string): Promise<MediaStream> {
-    const nextFacing = this.facingMode === 'user' ? 'environment' : 'user';
+    const prevFacing = this.facingMode;
+    const nextFacing = prevFacing === 'user' ? 'environment' : 'user';
     const hostSession = activeStreamId ? this.hostSfuSessions.get(activeStreamId) : undefined;
+    const isAndroidNative =
+      Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 
     if (hostSession && hostSession.pc.connectionState !== 'closed') {
-      this.facingMode = nextFacing;
-      const newCamStream = await navigator.mediaDevices.getUserMedia({
-        video: {
-          facingMode: { ideal: nextFacing },
-          width: { ideal: 1280, max: 1920 },
-          height: { ideal: 720, max: 1080 },
-          frameRate: { ideal: 30, max: 60 },
-        },
-        audio: false,
-      });
+      const videoConstraints: MediaTrackConstraints = isAndroidNative
+        ? {
+            facingMode: { ideal: nextFacing },
+            width: { ideal: 720, max: 1280 },
+            height: { ideal: 1280, max: 1280 },
+            frameRate: { ideal: 24, max: 30 },
+          }
+        : {
+            facingMode: { ideal: nextFacing },
+            width: { ideal: 1280, max: 1920 },
+            height: { ideal: 720, max: 1080 },
+            frameRate: { ideal: 30, max: 60 },
+          };
+
+      const videoSender = hostSession.pc.getSenders().find((s) => s.track?.kind === 'video');
+      const stopOldVideoTracks = () => {
+        const oldTracks = hostSession.stream.getVideoTracks();
+        oldTracks.forEach((oldTrack) => {
+          hostSession.stream.removeTrack(oldTrack);
+          try {
+            oldTrack.stop();
+          } catch {
+            // ignore
+          }
+        });
+      };
+
+      let newCamStream: MediaStream;
+      if (isAndroidNative) {
+        // Many Android Camera2 HALs (including MediaTek/Infinix devices) cannot keep front and
+        // rear cameras open simultaneously. Release the previous camera before opening the next.
+        if (videoSender) {
+          await videoSender.replaceTrack(null).catch(() => {});
+        }
+        stopOldVideoTracks();
+        try {
+          newCamStream = await this.requestMediaWithTimeout(
+            { video: videoConstraints, audio: false },
+            10000,
+            'Rotated camera'
+          );
+        } catch (flipErr) {
+          // Restore previous camera cleanly if the target camera could not be opened
+          try {
+            const restored = await this.requestMediaWithTimeout(
+              { video: { ...videoConstraints, facingMode: { ideal: prevFacing } }, audio: false },
+              8000,
+              'Previous camera'
+            );
+            const restoredTrack = restored.getVideoTracks()[0];
+            if (restoredTrack) {
+              restoredTrack.enabled = hostSession.isVideoOn;
+              if (videoSender) await videoSender.replaceTrack(restoredTrack).catch(() => {});
+              hostSession.stream.addTrack(restoredTrack);
+              this.localStream = hostSession.stream;
+            }
+          } catch {
+            // ignore restore failure
+          }
+          throw flipErr;
+        }
+      } else {
+        try {
+          newCamStream = await this.requestMediaWithTimeout(
+            { video: videoConstraints, audio: false },
+            10000,
+            'Rotated camera'
+          );
+        } catch {
+          // Fallback: release old track first if browser/device blocks concurrent dual-camera capture
+          if (videoSender) {
+            await videoSender.replaceTrack(null).catch(() => {});
+          }
+          stopOldVideoTracks();
+          newCamStream = await this.requestMediaWithTimeout(
+            { video: videoConstraints, audio: false },
+            10000,
+            'Rotated camera'
+          );
+        }
+      }
+
       const newVideoTrack = newCamStream.getVideoTracks()[0];
       if (!newVideoTrack) {
         throw new Error('Could not capture video track from rotated camera.');
       }
+      this.facingMode = nextFacing;
+      hostSession.facing = nextFacing;
       newVideoTrack.enabled = hostSession.isVideoOn;
 
-      const videoSender = hostSession.pc.getSenders().find((s) => s.track?.kind === 'video');
       if (videoSender) {
         await videoSender.replaceTrack(newVideoTrack);
       }
 
-      const oldVideoTracks = hostSession.stream.getVideoTracks();
-      oldVideoTracks.forEach((oldTrack) => {
-        hostSession.stream.removeTrack(oldTrack);
-        try {
-          oldTrack.stop();
-        } catch {
-          // ignore
-        }
-      });
+      stopOldVideoTracks();
       hostSession.stream.addTrack(newVideoTrack);
       this.localStream = hostSession.stream;
       return hostSession.stream;
@@ -2644,6 +2724,7 @@ class RealtimeSfuStreamingEngine {
     },
     onStateUpdate?: (state: BroadcastState) => void
   ): Promise<{ stream: MediaStream; isVideoOn: boolean; isMicOn: boolean; viewerSessionId: string }> {
+    return this.enqueueSessionOp(`viewer-lifecycle:${streamId}`, async () => {
     this.stopLocalMediaStream();
     await this.unsubscribeFromRemoteBroadcast(streamId);
 
@@ -2787,6 +2868,7 @@ class RealtimeSfuStreamingEngine {
       await this.deleteSfuSession(viewerSessionId);
       throw err;
     }
+    });
   }
 
   public async unsubscribeFromRemoteBroadcast(streamId: string, keepalive: boolean = false): Promise<void> {

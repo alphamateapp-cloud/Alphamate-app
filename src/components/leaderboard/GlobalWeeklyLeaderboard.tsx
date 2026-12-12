@@ -35,7 +35,7 @@ import {
   RankedLeaderboardEntry,
 } from '../../services/leaderboardService';
 import { UserBadgeStrip } from '../badges/UserBadgeIcon';
-import { formatGiftNumber } from '../../utils/numberFormat';
+import { formatLeaderboardScore } from '../../utils/numberFormat';
 
 const AVATAR_GRADIENTS = [
   'from-[#7928CA] to-[#EC4899]',
@@ -65,7 +65,7 @@ function getGradientClass(uid: string): string {
 }
 
 function formatCompactNumber(num: number): string {
-  return formatGiftNumber(num);
+  return formatLeaderboardScore(num);
 }
 
 export const LeaderboardAvatar: React.FC<{

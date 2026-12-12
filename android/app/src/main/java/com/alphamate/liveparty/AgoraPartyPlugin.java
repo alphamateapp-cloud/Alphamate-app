@@ -9,6 +9,7 @@ import android.media.AudioDeviceInfo;
 import android.media.AudioFocusRequest;
 import android.media.AudioManager;
 import android.os.Build;
+import android.util.Log;
 import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSArray;
 import com.getcapacitor.JSObject;
@@ -25,6 +26,8 @@ import io.agora.rtc2.IRtcEngineEventHandler;
 import io.agora.rtc2.IRtcEngineEventHandler.AudioVolumeInfo;
 import io.agora.rtc2.RtcEngine;
 import io.agora.rtc2.RtcEngineConfig;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 @CapacitorPlugin(
@@ -35,7 +38,13 @@ import java.util.concurrent.atomic.AtomicBoolean;
     }
 )
 public class AgoraPartyPlugin extends Plugin {
-    private final Object engineLock = new Object();
+    private static final String TAG = "AgoraPartyPlugin";
+    private static final Object ENGINE_LOCK = new Object();
+    private static final ExecutorService CLEANUP_EXECUTOR = Executors.newSingleThreadExecutor();
+    private static RtcEngine sharedEngine = null;
+    private static String sharedAppId = null;
+
+    private final Object engineLock = ENGINE_LOCK;
     private RtcEngine engine;
     private String currentChannel = null;
     private int localUid = 0;
@@ -385,8 +394,9 @@ public class AgoraPartyPlugin extends Plugin {
             Intent intent = new Intent(ctx, PartyVoiceForegroundService.class);
             if (shouldRun) {
                 boolean hasMic = isPublishing && hasMicrophonePermission();
+                boolean alreadyRunning = PartyVoiceForegroundService.isRunning();
                 intent.setAction(
-                    PartyVoiceForegroundService.isRunning()
+                    alreadyRunning
                         ? PartyVoiceForegroundService.ACTION_UPDATE
                         : PartyVoiceForegroundService.ACTION_START
                 );
@@ -394,12 +404,33 @@ public class AgoraPartyPlugin extends Plugin {
                 intent.putExtra(PartyVoiceForegroundService.EXTRA_IS_HOST, activeIsHost);
                 intent.putExtra(PartyVoiceForegroundService.EXTRA_HAS_MIC, hasMic);
                 intent.putExtra(PartyVoiceForegroundService.EXTRA_IS_MUTED, userMuted || !hasMic);
+
+                if (alreadyRunning) {
+                    // Service is already in foreground; send update via startService to avoid
+                    // Android 12–16 ForegroundServiceStartNotAllowedException on background updates.
+                    try {
+                        ctx.startService(intent);
+                        return;
+                    } catch (Throwable ignored) {
+                        // Fall through to foreground start only if activity is actively visible.
+                    }
+                }
+
+                // On Android 12+ (API 31+), only invoke startForegroundService while Activity is live & visible.
+                android.app.Activity activity = getActivity();
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                    if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
+                        Log.w(TAG, "Skipping startForegroundService because Activity is not active.");
+                        return;
+                    }
+                }
                 ContextCompat.startForegroundService(ctx, intent);
             } else {
                 intent.setAction(PartyVoiceForegroundService.ACTION_STOP);
                 ctx.stopService(intent);
             }
-        } catch (Exception ignored) {
+        } catch (Throwable t) {
+            Log.w(TAG, "Non-fatal foreground service update error: " + t.getMessage());
         }
     }
 
@@ -410,21 +441,49 @@ public class AgoraPartyPlugin extends Plugin {
             call.reject("Agora App ID is required", "AGORA_APP_ID_REQUIRED");
             return;
         }
+        Context ctx = getContext();
+        if (ctx == null || ctx.getApplicationContext() == null) {
+            call.reject("Android Context unavailable for Agora initialization", "AGORA_NO_CONTEXT");
+            return;
+        }
         synchronized (engineLock) {
-            if (engine != null) {
+            // Prevent duplicate native RtcEngine creation across rapid retries or Activity recreation
+            if (sharedEngine != null && appId.equals(sharedAppId)) {
+                engine = sharedEngine;
+                try {
+                    engine.addHandler(handler);
+                } catch (Throwable ignored) {
+                }
                 JSObject out = new JSObject();
                 out.put("initialized", true);
+                out.put("reused", true);
                 call.resolve(out);
                 return;
             }
+            if (sharedEngine != null && !appId.equals(sharedAppId)) {
+                try {
+                    sharedEngine.leaveChannel();
+                } catch (Throwable ignored) {
+                }
+                try {
+                    RtcEngine.destroy();
+                } catch (Throwable ignored) {
+                }
+                sharedEngine = null;
+                sharedAppId = null;
+                engine = null;
+            }
             try {
                 RtcEngineConfig config = new RtcEngineConfig();
-                config.mContext = getContext().getApplicationContext();
+                config.mContext = ctx.getApplicationContext();
                 config.mAppId = appId;
                 config.mEventHandler = handler;
                 config.mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING;
                 config.mAudioScenario = Constants.AUDIO_SCENARIO_CHATROOM;
                 RtcEngine created = RtcEngine.create(config);
+                if (created == null) {
+                    throw new IllegalStateException("RtcEngine.create returned null");
+                }
                 created.setAudioProfile(
                     Constants.AUDIO_PROFILE_MUSIC_STANDARD,
                     Constants.AUDIO_SCENARIO_CHATROOM
@@ -434,13 +493,19 @@ public class AgoraPartyPlugin extends Plugin {
                 created.setDefaultAudioRoutetoSpeakerphone(true);
                 // Keep video completely disabled in Party Rooms; Solo Live owns video via WebRTC.
                 created.disableVideo();
+                sharedEngine = created;
+                sharedAppId = appId;
                 engine = created;
+                Log.i(TAG, "Agora native RtcEngine initialized cleanly (audio-only Party mode).");
                 JSObject out = new JSObject();
                 out.put("initialized", true);
                 call.resolve(out);
-            } catch (Exception e) {
+            } catch (Throwable t) {
                 engine = null;
-                call.reject("Agora initialization failed: " + e.getMessage(), "AGORA_INIT_FAILED", e);
+                sharedEngine = null;
+                sharedAppId = null;
+                Log.e(TAG, "Agora native initialization failed: " + t.getMessage(), t);
+                call.reject("Agora initialization failed: " + t.getMessage(), "AGORA_INIT_FAILED");
             }
         }
     }
@@ -542,10 +607,11 @@ public class AgoraPartyPlugin extends Plugin {
             out.put("channel", channel);
             out.put("uid", uid);
             call.resolve(out);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             joining.set(false);
             updateForegroundService(false);
-            call.reject("Agora join failed: " + e.getMessage(), "AGORA_JOIN_FAILED", e);
+            Log.e(TAG, "Agora join failed: " + e.getMessage(), e);
+            call.reject("Agora join failed: " + e.getMessage(), "AGORA_JOIN_FAILED");
         }
     }
 
@@ -643,37 +709,42 @@ public class AgoraPartyPlugin extends Plugin {
             call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
             return;
         }
-        int result = currentEngine.setClientRole(
-            enabled ? Constants.CLIENT_ROLE_BROADCASTER : Constants.CLIENT_ROLE_AUDIENCE
-        );
-        if (result != 0) {
-            call.reject("Unable to change Agora role: " + result);
-            return;
+        try {
+            int result = currentEngine.setClientRole(
+                enabled ? Constants.CLIENT_ROLE_BROADCASTER : Constants.CLIENT_ROLE_AUDIENCE
+            );
+            if (result != 0) {
+                call.reject("Unable to change Agora role: " + result);
+                return;
+            }
+            ChannelMediaOptions options = new ChannelMediaOptions();
+            options.clientRoleType = enabled
+                ? Constants.CLIENT_ROLE_BROADCASTER
+                : Constants.CLIENT_ROLE_AUDIENCE;
+            options.publishMicrophoneTrack = enabled;
+            options.autoSubscribeAudio = true;
+            options.autoSubscribeVideo = false;
+            int update = currentEngine.updateChannelMediaOptions(options);
+            if (update != 0) {
+                call.reject("Unable to update Agora publishing: " + update);
+                return;
+            }
+            isPublishing = enabled;
+            if (!enabled) {
+                userMuted = true;
+                currentEngine.muteLocalAudioStream(true);
+            }
+            // Keep foreground service alive when stepping down from a seat to audience (never stop on seat vacate!).
+            if (currentChannel != null) {
+                updateForegroundService(true);
+            }
+            JSObject out = new JSObject();
+            out.put("enabled", enabled);
+            call.resolve(out);
+        } catch (Throwable t) {
+            Log.e(TAG, "applyCanPublish failed: " + t.getMessage(), t);
+            call.reject("Unable to update Agora publishing: " + t.getMessage());
         }
-        ChannelMediaOptions options = new ChannelMediaOptions();
-        options.clientRoleType = enabled
-            ? Constants.CLIENT_ROLE_BROADCASTER
-            : Constants.CLIENT_ROLE_AUDIENCE;
-        options.publishMicrophoneTrack = enabled;
-        options.autoSubscribeAudio = true;
-        options.autoSubscribeVideo = false;
-        int update = currentEngine.updateChannelMediaOptions(options);
-        if (update != 0) {
-            call.reject("Unable to update Agora publishing: " + update);
-            return;
-        }
-        isPublishing = enabled;
-        if (!enabled) {
-            userMuted = true;
-            currentEngine.muteLocalAudioStream(true);
-        }
-        // Keep foreground service alive when stepping down from a seat to audience (never stop on seat vacate!).
-        if (currentChannel != null) {
-            updateForegroundService(true);
-        }
-        JSObject out = new JSObject();
-        out.put("enabled", enabled);
-        call.resolve(out);
     }
 
     @PluginMethod
@@ -818,9 +889,11 @@ public class AgoraPartyPlugin extends Plugin {
                 try {
                     engine.setAudioEffectPreset(Constants.AUDIO_EFFECT_OFF);
                     engine.setLocalVoicePitch(1.0);
-                    engine.stopPreview();
+                    // Video is explicitly disabled in Party Rooms; never invoke stopPreview() on an audio-only engine.
                     engine.leaveChannel();
-                } catch (Exception ignored) {}
+                } catch (Throwable t) {
+                    Log.w(TAG, "Non-fatal error leaving Agora channel: " + t.getMessage());
+                }
             }
             currentChannel = null;
             localUid = 0;
@@ -850,16 +923,37 @@ public class AgoraPartyPlugin extends Plugin {
         joining.set(false);
         isPublishing = false;
         userMuted = true;
+        final RtcEngine engineToDestroy;
         synchronized (engineLock) {
-            try {
-                if (engine != null) {
-                    engine.leaveChannel();
-                    RtcEngine.destroy();
+            engineToDestroy = engine != null ? engine : sharedEngine;
+            if (engineToDestroy != null) {
+                try {
+                    engineToDestroy.removeHandler(handler);
+                    engineToDestroy.leaveChannel();
+                } catch (Throwable t) {
+                    Log.w(TAG, "Non-fatal error during Agora leaveChannel in cleanup: " + t.getMessage());
                 }
-            } catch (Exception ignored) {}
+            }
             engine = null;
+            sharedEngine = null;
+            sharedAppId = null;
             currentChannel = null;
             localUid = 0;
+        }
+        if (engineToDestroy != null) {
+            // Per Agora Android SDK guidelines, execute RtcEngine.destroy() off callback threads
+            CLEANUP_EXECUTOR.execute(() -> {
+                synchronized (ENGINE_LOCK) {
+                    if (sharedEngine == null) {
+                        try {
+                            RtcEngine.destroy();
+                            Log.i(TAG, "Agora native RtcEngine destroyed cleanly.");
+                        } catch (Throwable t) {
+                            Log.w(TAG, "Non-fatal error during RtcEngine.destroy: " + t.getMessage());
+                        }
+                    }
+                }
+            });
         }
         updateForegroundService(false);
         abandonPartyAudioFocus();

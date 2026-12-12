@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef, useMemo, useCallback } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { useApp } from '../context/AppContext';
 import { PullToRefresh, RefreshScopeButton } from '../components/common/PullToRefresh';
 import { NetworkLatencyMonitor } from '../components/common/NetworkLatencyMonitor';
@@ -116,6 +117,9 @@ export const LiveStreamScreen: React.FC = () => {
     sendNotificationToUser,
     refreshScope,
     liveRefreshTick,
+    followingUserIds,
+    followerUserIds,
+    toggleFollowUser,
   } = useApp();
 
   // Role perspective: Host or Viewer (only actual stream owner can be host)
@@ -143,7 +147,6 @@ export const LiveStreamScreen: React.FC = () => {
   const [selectedUserForActionSheet, setSelectedUserForActionSheet] = useState<User | null>(null);
   const [showUserActionSheet, setShowUserActionSheet] = useState(false);
   const [showViewersModal, setShowViewersModal] = useState(false);
-  const [followingUserIds, setFollowingUserIds] = useState<Set<string>>(new Set());
   const [giftRecipientUser, setGiftRecipientUser] = useState<User | null>(null);
 
   // Host broadcast controls & hardware states
@@ -160,8 +163,13 @@ export const LiveStreamScreen: React.FC = () => {
   const [streamError, setStreamError] = useState<string | null>(null);
   const [retryToken, setRetryToken] = useState(0);
 
-  // Audience & Social interaction state
-  const [isFollowing, setIsFollowing] = useState(false);
+  // Audience & Social interaction state (persistent via Firestore userFollows)
+  const isFollowing = Boolean(
+    activeStream?.host?.id && followingUserIds.includes(activeStream.host.id)
+  );
+  const hostFollowsMe = Boolean(
+    activeStream?.host?.id && followerUserIds.includes(activeStream.host.id)
+  );
   const [viewerCount, setViewerCount] = useState(Math.max(1, activeStream?.viewerCount || 1));
   const [firestoreViewers, setFirestoreViewers] = useState<any[]>([]);
   const [wsViewers, setWsViewers] = useState<RealtimeViewerProfile[]>([]);
@@ -339,8 +347,16 @@ export const LiveStreamScreen: React.FC = () => {
   // Top Givers Leaderboard State for Current Broadcast Session
   const [sessionGivers, setSessionGivers] = useState<SessionGiver[]>([]);
 
-  // Host camera filters & settings
-  const [activeFilterPreset, setActiveFilterPreset] = useState<FilterPresetId>('neon');
+  const isAndroidNative = useMemo(
+    () => Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android',
+    []
+  );
+
+  // Host camera filters & settings (default to 'normal' on Android WebView to avoid per-frame
+  // OES->RGBA glCopyTexSubImage2D shader readbacks on Mali GPUs while live video initializes)
+  const [activeFilterPreset, setActiveFilterPreset] = useState<FilterPresetId>(() =>
+    Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android' ? 'normal' : 'neon'
+  );
   const [filterIntensity, setFilterIntensity] = useState<number>(100);
   const [showFilterDrawer, setShowFilterDrawer] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
@@ -499,29 +515,17 @@ export const LiveStreamScreen: React.FC = () => {
     showToast('Chat cleared! 🧹');
   };
 
-  const handleToggleFollowUser = (targetUser: User) => {
-    const isNowFollowing = !followingUserIds.has(targetUser.id);
-    setFollowingUserIds((prev) => {
-      const next = new Set(prev);
-      if (isNowFollowing) {
-        next.add(targetUser.id);
-      } else {
-        next.delete(targetUser.id);
-      }
-      return next;
-    });
-    if (isNowFollowing && targetUser.id && targetUser.id !== currentUser.id) {
-      sendNotificationToUser({
-        recipientId: targetUser.id,
-        type: 'follow',
-        category: 'friendRequests',
-        title: `⭐ ${currentUser.displayName} followed you!`,
-        message: `${currentUser.displayName} started following you during a live stream.`,
-        screen: 'chat',
-        streamId: activeStream?.id,
-      }).catch(() => {});
-    }
-    showToast(isNowFollowing ? `Following ${targetUser.displayName}! 💜` : `Unfollowed ${targetUser.displayName}`);
+  const handleToggleFollowUser = async (targetUser: User) => {
+    if (!targetUser?.id || targetUser.id === currentUser.id) return;
+    const isNowFollowing = await toggleFollowUser(targetUser);
+    const isMutual = isNowFollowing && followerUserIds.includes(targetUser.id);
+    showToast(
+      isMutual
+        ? `You and ${targetUser.displayName} are now Friends! 🤝`
+        : isNowFollowing
+        ? `Following ${targetUser.displayName}! 💜`
+        : `Unfollowed ${targetUser.displayName}`
+    );
   };
 
   const handleCommentClick = (comment: {
@@ -601,6 +605,49 @@ export const LiveStreamScreen: React.FC = () => {
     setTimeout(() => setToastMessage(null), 2500);
   };
 
+  // Safe Android/WebView video surface helpers: wait for laid-out/connected DOM before attaching
+  // srcObject and always detach/clear decoders before releasing MediaStreamTracks.
+  const attachStreamToVideoSafely = useCallback(
+    (videoEl: HTMLVideoElement | null, stream: MediaStream | null, muted: boolean = true) => {
+      if (!videoEl || !stream || !videoEl.isConnected) return;
+      const apply = () => {
+        if (!videoEl.isConnected) return;
+        try {
+          if (videoEl.srcObject !== stream) {
+            videoEl.srcObject = stream;
+          }
+          videoEl.muted = muted;
+          const playPromise = videoEl.play();
+          if (playPromise && typeof playPromise.catch === 'function') {
+            playPromise.catch(() => {});
+          }
+        } catch {
+          // Ignore transient WebView media attach race
+        }
+      };
+      if (typeof window !== 'undefined' && typeof window.requestAnimationFrame === 'function') {
+        window.requestAnimationFrame(apply);
+      } else {
+        apply();
+      }
+    },
+    []
+  );
+
+  const detachVideoElementSafely = useCallback((videoEl: HTMLVideoElement | null) => {
+    if (!videoEl) return;
+    try {
+      videoEl.pause();
+      if (videoEl.srcObject !== null) {
+        videoEl.srcObject = null;
+      }
+      videoEl.removeAttribute('src');
+      videoEl.load();
+    } catch {
+      // Ignore cleanup race during Activity/WebView teardown
+    }
+  }, []);
+
   // Determine currently active camera/mic states based on perspective
   const isCameraActive = activeRole === 'host' ? isHostVideoOn : isRemoteVideoOn;
   const isMicActive = activeRole === 'host' ? isHostMicOn : isRemoteMicOn;
@@ -608,13 +655,9 @@ export const LiveStreamScreen: React.FC = () => {
   // Keep remote video element synchronized if host toggles camera off and back on
   useEffect(() => {
     if (activeRole === 'viewer' && isRemoteVideoOn && remoteVideoRef.current && remoteMediaStream) {
-      if (remoteVideoRef.current.srcObject !== remoteMediaStream) {
-        remoteVideoRef.current.srcObject = remoteMediaStream;
-      }
-      remoteVideoRef.current.muted = true;
-      remoteVideoRef.current.play().catch(() => {});
+      attachStreamToVideoSafely(remoteVideoRef.current, remoteMediaStream, true);
     }
-  }, [activeRole, isRemoteVideoOn, remoteMediaStream, remoteTrackTick]);
+  }, [activeRole, isRemoteVideoOn, remoteMediaStream, remoteTrackTick, attachStreamToVideoSafely]);
 
   // Listen for late-arriving WebRTC tracks (e.g., audio track arriving right after video track)
   useEffect(() => {
@@ -907,11 +950,13 @@ export const LiveStreamScreen: React.FC = () => {
 
     const handlePageHide = () => {
       if (activeRole === 'host') {
+        detachVideoElementSafely(hostVideoRef.current);
         realtimeSocket.sendRoomSignal('live', activeStream.id, { type: 'stream_ended' });
         realtimeSocket.removeLiveStream(activeStream.id);
         p2pStreamingEngine.stopHostBroadcast(activeStream.id, true).catch(() => {});
         deleteLiveStreamFromFirestore(activeStream.id).catch(() => {});
       } else {
+        detachVideoElementSafely(remoteVideoRef.current);
         p2pStreamingEngine.unsubscribeFromRemoteBroadcast(activeStream.id, true).catch(() => {});
       }
     };
@@ -962,12 +1007,7 @@ export const LiveStreamScreen: React.FC = () => {
                 setRemoteTrackTick((t) => t + 1);
                 setStreamStatus('live');
                 setStreamError(null);
-                const videoEl = remoteVideoRef.current;
-                if (videoEl) {
-                  videoEl.srcObject = reconnectedStream;
-                  videoEl.muted = true;
-                  videoEl.play().catch(() => {});
-                }
+                attachStreamToVideoSafely(remoteVideoRef.current, reconnectedStream, true);
               },
               onTrackAdded: (_track, updatedStream) => {
                 if (!isMounted) return;
@@ -992,12 +1032,7 @@ export const LiveStreamScreen: React.FC = () => {
           setIsRemoteMicOn(isMicOn);
           setStreamStatus('live');
 
-          const videoEl = remoteVideoRef.current;
-          if (videoEl) {
-            videoEl.srcObject = stream;
-            videoEl.muted = true;
-            videoEl.play().catch(() => {});
-          }
+          attachStreamToVideoSafely(remoteVideoRef.current, stream, true);
         } catch (err) {
           if (!isMounted) return;
           subscribedSfuKeyRef.current = null;
@@ -1069,6 +1104,8 @@ export const LiveStreamScreen: React.FC = () => {
         subscribedSfuKeyRef.current = null;
         remoteStreamRef.current = null;
         setRemoteMediaStream(null);
+        // Detach WebView video surface cleanly before releasing WebRTC tracks
+        detachVideoElementSafely(remoteVideoRef.current);
         p2pStreamingEngine.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
       };
     } else {
@@ -1082,10 +1119,7 @@ export const LiveStreamScreen: React.FC = () => {
         const key = `${sfuSessionId}:${publishedTracks.map((t) => t.trackName).join(',')}`;
         if (earlyPublishedKey === key || !isMounted) return;
         earlyPublishedKey = key;
-        if (hostVideoRef.current) {
-          hostVideoRef.current.srcObject = stream;
-          hostVideoRef.current.play().catch(() => {});
-        }
+        attachStreamToVideoSafely(hostVideoRef.current, stream, true);
         const streamPayload = {
           ...activeStream,
           host: {
@@ -1141,10 +1175,7 @@ export const LiveStreamScreen: React.FC = () => {
             },
             onReconnected: ({ stream }) => {
               if (!isMounted) return;
-              if (hostVideoRef.current) {
-                hostVideoRef.current.srcObject = stream;
-                hostVideoRef.current.play().catch(() => {});
-              }
+              attachStreamToVideoSafely(hostVideoRef.current, stream, true);
               setStreamStatus('live');
               setStreamError(null);
               showToast('Live stream reconnected!');
@@ -1197,10 +1228,12 @@ export const LiveStreamScreen: React.FC = () => {
         clearInterval(wsHeartbeatTimer);
         window.removeEventListener('pagehide', handlePageHide);
         window.removeEventListener('beforeunload', handlePageHide);
+        // Detach WebView camera preview surface cleanly before stopping camera tracks
+        detachVideoElementSafely(hostVideoRef.current);
         p2pStreamingEngine.stopHostBroadcast(activeStream.id).catch(() => {});
       };
     }
-  }, [activeRole, activeStream?.id, retryToken]);
+  }, [activeRole, activeStream?.id, retryToken, attachStreamToVideoSafely, detachVideoElementSafely]);
 
   // Flip / Rotate Camera for Host (Front <-> Rear via RTCRtpSender.replaceTrack)
   const handleFlipCamera = async () => {
@@ -1209,10 +1242,7 @@ export const LiveStreamScreen: React.FC = () => {
     try {
       const newStream = await p2pStreamingEngine.flipCamera(activeStream.id);
       setFacingMode(nextFacing);
-      if (hostVideoRef.current) {
-        hostVideoRef.current.srcObject = newStream;
-        hostVideoRef.current.play().catch(() => {});
-      }
+      attachStreamToVideoSafely(hostVideoRef.current, newStream, true);
       showToast(nextFacing === 'user' ? 'Front Camera 🤳' : 'Rear Camera 📷');
     } catch (err) {
       console.warn('Flip camera error', err);
@@ -1866,7 +1896,9 @@ export const LiveStreamScreen: React.FC = () => {
         }
       }}
       onTouchStart={handleScreenTouchOrClick}
-      className="relative w-full h-full bg-black text-white overflow-hidden flex flex-col justify-between select-none"
+      className={`relative w-full h-full bg-black text-white overflow-hidden flex flex-col justify-between select-none ${
+        isAndroidNative ? 'am-live-gpu-safe' : ''
+      }`}
     >
       <PullToRefresh
         scrollContainerRef={liveRootRef}
@@ -1900,43 +1932,57 @@ export const LiveStreamScreen: React.FC = () => {
           - CAMERA OFF: Host Profile Picture (DP) as FULLSCREEN Background (Cover/Center Crop)
          ========================================================================= */}
       <div className="absolute inset-0 z-0 bg-[#0A0614] overflow-hidden">
-        {isCameraActive ? (
-          <div className="relative w-full h-full">
-            {activeRole === 'host' ? (
-              <video
-                ref={hostVideoRef}
-                autoPlay
-                playsInline
-                muted
-                className={`w-full h-full object-cover transition-all duration-300 ${
-                  facingMode === 'user' ? 'scale-x-[-1]' : 'scale-x-100'
-                }`}
+        {/* Single stable <video> surface per role — prevents Android WebView GPU texture thrashing
+            and SurfaceTexture corruption when camera toggles off/on or during initial stream load */}
+        <div className="relative w-full h-full">
+          {activeRole === 'host' ? (
+            <video
+              ref={hostVideoRef}
+              autoPlay
+              playsInline
+              muted
+              className={`w-full h-full object-cover transition-transform duration-200 ${
+                facingMode === 'user' ? 'scale-x-[-1]' : 'scale-x-100'
+              } ${isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+              style={
+                currentPreset.id !== 'normal' && filterIntensity > 0
+                  ? { filter: currentPreset.cssFilter(filterIntensity) }
+                  : undefined
+              }
+            />
+          ) : (
+            <video
+              ref={remoteVideoRef}
+              autoPlay
+              playsInline
+              muted
+              className={`w-full h-full object-cover ${
+                isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
+              }`}
+            />
+          )}
+
+          {isCameraActive && (
+            <>
+              {/* Ambient gradient vignette & lightweight radial glow (zero Gaussian FBO blur) */}
+              <div className="absolute inset-0 bg-gradient-to-t from-black via-black/25 to-black/60 pointer-events-none" />
+              <div
+                className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 rounded-full pointer-events-none"
                 style={{
-                  filter: currentPreset.cssFilter(filterIntensity),
+                  background:
+                    'radial-gradient(circle, rgba(121, 40, 202, 0.24) 0%, rgba(121, 40, 202, 0) 70%)',
                 }}
               />
-            ) : (
-              <video
-                ref={remoteVideoRef}
-                autoPlay
-                playsInline
-                muted
-                className="w-full h-full object-cover"
-              />
-            )}
-            {/* Ambient dynamic pulsing video aura */}
-            <div className="absolute inset-0 bg-gradient-to-t from-black via-black/25 to-black/60 pointer-events-none" />
-            <div className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 rounded-full bg-[#7928CA]/20 blur-[120px] pointer-events-none" />
-          </div>
-        ) : (
-          /* =====================================================================
-             HOST CAMERA OFF – FULLSCREEN PROFILE BACKGROUND
-             - Host's profile picture covers 100% of the live video area (object-cover)
-             - Subtle dark transparent gradient ensures readability of comments & controls
-             - NO small circular DP in center
-             - Works for any host
-             ===================================================================== */
-          <div className="relative w-full h-full overflow-hidden bg-[#0A0614]">
+            </>
+          )}
+        </div>
+
+        {/* =====================================================================
+            HOST CAMERA OFF – FULLSCREEN PROFILE BACKGROUND
+            - Rendered cleanly above the stable video surface without unmounting it
+           ===================================================================== */}
+        {!isCameraActive && (
+          <div className="absolute inset-0 z-[1] overflow-hidden bg-[#0A0614]">
             {/* Fullscreen Host Profile Picture (DP) */}
             <img
               src={getHdImageUrl(activeStream.host.avatar, DEFAULT_AVATAR_URL)}
@@ -1952,17 +1998,6 @@ export const LiveStreamScreen: React.FC = () => {
               <VideoOff className="w-3.5 h-3.5 text-rose-400" />
               <span>Host Camera is Off</span>
             </div>
-
-            {/* In viewer mode, keep remote audio stream element attached so audio continues uninterrupted */}
-            {activeRole === 'viewer' && (
-              <video
-                ref={remoteVideoRef}
-                autoPlay
-                playsInline
-                muted
-                className="hidden"
-              />
-            )}
           </div>
         )}
       </div>
@@ -2149,32 +2184,30 @@ export const LiveStreamScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* Follow Button */}
-            <button
-              onClick={(e) => {
-                e.stopPropagation();
-                const nextFollow = !isFollowing;
-                setIsFollowing(nextFollow);
-                if (nextFollow && activeStream?.host?.id && activeStream.host.id !== currentUser.id) {
-                  sendNotificationToUser({
-                    recipientId: activeStream.host.id,
-                    type: 'follow',
-                    category: 'friendRequests',
-                    title: `⭐ ${currentUser.displayName} followed you!`,
-                    message: `${currentUser.displayName} joined your Live Stream and followed you.`,
-                    screen: 'chat',
-                    streamId: activeStream.id,
-                  }).catch(() => {});
-                }
-              }}
-              className={`ml-0.5 px-2 py-0.5 rounded-full text-[9px] font-bold transition-all cursor-pointer shrink-0 ${
-                isFollowing
-                  ? 'bg-zinc-700 text-zinc-300'
-                  : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-sm'
-              }`}
-            >
-              {isFollowing ? 'Following' : '+ Follow'}
-            </button>
+            {/* Follow / Following / Friends Button (Persisted in Firestore) */}
+            {!isHost && activeStream?.host?.id && (
+              <button
+                onClick={(e) => {
+                  e.stopPropagation();
+                  void handleToggleFollowUser(activeStream.host);
+                }}
+                className={`ml-0.5 px-2 py-0.5 rounded-full text-[9px] font-bold transition-all cursor-pointer shrink-0 ${
+                  isFollowing && hostFollowsMe
+                    ? 'bg-emerald-500/25 text-emerald-200 border border-emerald-400/40'
+                    : isFollowing
+                    ? 'bg-zinc-700 text-zinc-200'
+                    : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-sm'
+                }`}
+              >
+                {isFollowing && hostFollowsMe
+                  ? 'Friends'
+                  : isFollowing
+                  ? 'Following'
+                  : hostFollowsMe
+                  ? 'Follow Back'
+                  : '+ Follow'}
+              </button>
+            )}
           </div>
 
           {/* Top Givers Leaderboard Line (Directly Below Host Name on Left) */}
@@ -2810,7 +2843,8 @@ export const LiveStreamScreen: React.FC = () => {
               openPublicUserProfile(target);
             }
           }}
-          isFollowing={followingUserIds.has(selectedUserForActionSheet.id)}
+          isFollowing={followingUserIds.includes(selectedUserForActionSheet.id)}
+          followsMe={followerUserIds.includes(selectedUserForActionSheet.id)}
           onToggleFollow={handleToggleFollowUser}
           currentUserId={currentUser.id}
         />

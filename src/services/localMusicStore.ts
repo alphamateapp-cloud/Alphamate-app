@@ -208,6 +208,28 @@ export async function addGalleryAudioFiles(files: FileList | File[]): Promise<Pa
   return res.added;
 }
 
+export async function getLocalMusicBlob(
+  trackId: string
+): Promise<{ blob: Blob; mimeType: string } | null> {
+  if (!trackId) return null;
+  try {
+    const db = await openMusicDb();
+    const rec = await new Promise<StoredAudioRecord | null>((resolve) => {
+      const tx = db.transaction(STORE_NAME, 'readonly');
+      const req = tx.objectStore(STORE_NAME).get(trackId);
+      req.onsuccess = () => resolve((req.result as StoredAudioRecord) || null);
+      req.onerror = () => resolve(null);
+    });
+    if (!rec || !rec.blob) return null;
+    return {
+      blob: rec.blob,
+      mimeType: rec.mimeType || rec.blob.type || 'audio/mpeg',
+    };
+  } catch {
+    return null;
+  }
+}
+
 export async function getLocalMusicBlobUrl(trackId: string): Promise<string | null> {
   if (!trackId) return null;
   const cached = activeBlobUrls.get(trackId);

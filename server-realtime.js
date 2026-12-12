@@ -88,6 +88,13 @@ function sanitizeAvatarValue(rawAvatar, fallbackAvatar = '') {
   return typeof fallbackAvatar === 'string' ? fallbackAvatar : '';
 }
 
+function isPlaceholderDisplayName(name) {
+  const s = String(name || '').trim();
+  if (!s) return true;
+  const lower = s.toLowerCase();
+  return lower === 'u' || lower === 'user' || lower === 'guest';
+}
+
 function sanitizeSeatItem(rawSeat, fallbackIdx, avatarCache = null, previousSeatsByUid = null) {
   if (!rawSeat || typeof rawSeat !== 'object') return null;
   const seatIndex = Number.isFinite(Number(rawSeat.seatIndex)) ? Math.floor(Number(rawSeat.seatIndex)) : fallbackIdx;
@@ -96,8 +103,9 @@ function sanitizeSeatItem(rawSeat, fallbackIdx, avatarCache = null, previousSeat
   if (rawSeat.user && typeof rawSeat.user === 'object' && typeof rawSeat.user.id === 'string' && rawSeat.user.id.trim()) {
     const u = rawSeat.user;
     const cleanUid = String(u.id).slice(0, 128);
+    const prevMeta = previousSeatsByUid && previousSeatsByUid.get(cleanUid);
     const fallbackAvatar =
-      (previousSeatsByUid && previousSeatsByUid.get(cleanUid)) ||
+      (prevMeta && prevMeta.avatar) ||
       (avatarCache && avatarCache.get(cleanUid)) ||
       '';
     const cleanAvatar = sanitizeAvatarValue(u.avatar, fallbackAvatar);
@@ -108,10 +116,21 @@ function sanitizeSeatItem(rawSeat, fallbackIdx, avatarCache = null, previousSeat
       }
       avatarCache.set(cleanUid, cleanAvatar);
     }
+    const rawName = String(u.displayName || '').trim();
+    const rawUsername = String(u.username || '').trim();
+    const prevName = prevMeta && prevMeta.displayName ? String(prevMeta.displayName).trim() : '';
+    const resolvedName = !isPlaceholderDisplayName(rawName)
+      ? rawName
+      : !isPlaceholderDisplayName(prevName)
+        ? prevName
+        : !isPlaceholderDisplayName(rawUsername)
+          ? rawUsername
+          : rawName || rawUsername || 'Guest';
     user = {
       id: cleanUid,
       uniqueId: String(u.uniqueId || u.id).slice(0, 64),
-      displayName: String(u.displayName || u.username || 'User').slice(0, 64),
+      username: String(rawUsername || resolvedName).slice(0, 64),
+      displayName: String(resolvedName).slice(0, 64),
       avatar: cleanAvatar,
       level: Number(u.level ?? 0) || 0,
       vipTier: Number(u.vipTier ?? 0) || 0,
@@ -136,8 +155,11 @@ function sanitizeSeatsArray(rawSeats, avatarCache = null, previousSeats = null) 
   if (Array.isArray(previousSeats) && previousSeats.length > 0) {
     previousSeatsByUid = new Map();
     for (const prevSeat of previousSeats) {
-      if (prevSeat?.user?.id && typeof prevSeat.user.avatar === 'string' && prevSeat.user.avatar.trim()) {
-        previousSeatsByUid.set(prevSeat.user.id, prevSeat.user.avatar);
+      if (prevSeat?.user?.id) {
+        previousSeatsByUid.set(prevSeat.user.id, {
+          avatar: typeof prevSeat.user.avatar === 'string' ? prevSeat.user.avatar.trim() : '',
+          displayName: typeof prevSeat.user.displayName === 'string' ? prevSeat.user.displayName.trim() : '',
+        });
       }
     }
   }
@@ -280,7 +302,80 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     }
   }
 
-  function schedulePartyHostAutoClose(roomId, hostUid, explicitHostLeftAtMs) {
+  function selectNextActingHost(roomId, roomData, excludeUid, preferredActingHostId = null, preferredActingHostName = null) {
+    const hostId = roomData?.host?.id || '';
+    const viewers = getRoomViewerList(`party:${roomId}`).filter(
+      (v) => v?.id && v.id !== hostId && v.id !== excludeUid
+    );
+    const roomState = rooms.get(`party:${roomId}`);
+    const seats = Array.isArray(roomState?.seats)
+      ? roomState.seats
+      : Array.isArray(roomData?.seats)
+        ? roomData.seats
+        : [];
+    const seatedUsers = seats
+      .map((s) => s?.user)
+      .filter((u) => u?.id && u.id !== hostId && u.id !== excludeUid);
+
+    const candidatesById = new Map();
+    for (const v of viewers) {
+      candidatesById.set(v.id, v);
+    }
+    for (const u of seatedUsers) {
+      if (!candidatesById.has(u.id)) {
+        candidatesById.set(u.id, u);
+      }
+    }
+
+    if (candidatesById.size === 0) return null;
+
+    if (preferredActingHostId && candidatesById.has(preferredActingHostId)) {
+      const chosen = candidatesById.get(preferredActingHostId);
+      return {
+        id: chosen.id,
+        displayName: String(preferredActingHostName || chosen.displayName || chosen.username || 'Co-Host').slice(0, 64),
+      };
+    }
+
+    // Priority 1: Online Room Moderator / Co-Host
+    const modIds = Array.isArray(roomData?.moderatorIds) ? roomData.moderatorIds : [];
+    for (const modId of modIds) {
+      if (candidatesById.has(modId)) {
+        const modUser = candidatesById.get(modId);
+        return {
+          id: modUser.id,
+          displayName: String(modUser.displayName || modUser.username || 'Co-Host').slice(0, 64),
+        };
+      }
+    }
+
+    // Priority 2: Seated guest (VIP 1 or normal seat)
+    if (seatedUsers.length > 0) {
+      const vipSeated = seats.find((s) => Number(s.seatIndex) === 100 && s?.user?.id && s.user.id !== hostId && s.user.id !== excludeUid)?.user;
+      const picked = vipSeated || seatedUsers[0];
+      return {
+        id: picked.id,
+        displayName: String(picked.displayName || picked.username || 'Guest').slice(0, 64),
+      };
+    }
+
+    // Priority 3: Earliest active viewer
+    const firstViewer = viewers[0];
+    return firstViewer
+      ? {
+          id: firstViewer.id,
+          displayName: String(firstViewer.displayName || firstViewer.username || 'Guest').slice(0, 64),
+        }
+      : null;
+  }
+
+  function schedulePartyHostAutoClose(
+    roomId,
+    hostUid,
+    explicitHostLeftAtMs,
+    preferredActingHostId = null,
+    preferredActingHostName = null
+  ) {
     const entry = activePartyRooms.get(roomId);
     if (!entry || !entry.data) return;
 
@@ -291,28 +386,74 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         : typeof entry.data.hostLeftAtMs === 'number' && entry.data.hostLeftAtMs > 0
           ? entry.data.hostLeftAtMs
           : now;
-    const autoCloseAtMs = hostLeftAtMs + HOST_LEFT_AUTO_CLOSE_MS;
+
+    const effectiveHostId = hostUid || entry.data.host?.id || '';
+    const remainingViewers = getRoomViewerList(`party:${roomId}`).filter(
+      (v) => v?.id && v.id !== effectiveHostId
+    );
+    const actingHost = selectNextActingHost(
+      roomId,
+      entry.data,
+      effectiveHostId,
+      preferredActingHostId || entry.data.actingHostId || null,
+      preferredActingHostName || entry.data.actingHostName || null
+    );
+
+    // PARTY ROOM CONTINUITY:
+    // If other viewers or seated guests are present, DO NOT auto-close the Party Room!
+    // Transfer temporary management authority to the Acting Owner and keep the room active
+    // until all participants leave or the Original Owner permanently closes it.
+    if (remainingViewers.length > 0 || actingHost) {
+      clearPartyHostLeftTimer(roomId);
+      const updated = {
+        ...entry.data,
+        isHostPresent: false,
+        ownerAway: true,
+        actingHostId: actingHost?.id || null,
+        actingHostName: actingHost?.displayName || null,
+        hostLeftAtMs,
+        autoCloseAtMs: null,
+        activeViewers: Math.max(remainingViewers.length, actingHost ? 1 : 0),
+        lastSeenAtMs: now,
+      };
+      activePartyRooms.set(roomId, { data: updated, updatedAtMs: now });
+      broadcastAll({ type: 'party:upsert', room: updated });
+      enqueueRoomBroadcast(`party:${roomId}`, {
+        type: 'room:signal',
+        roomType: 'party',
+        roomId,
+        senderId: effectiveHostId || 'system',
+        signal: {
+          type: 'party_ownership_transferred',
+          ownerAway: true,
+          actingHostId: actingHost?.id || null,
+          actingHostName: actingHost?.displayName || null,
+          hostLeftAtMs,
+        },
+        ts: now,
+      });
+      flushRoomBroadcastQueue(`party:${roomId}`);
+      return;
+    }
+
+    // Room is completely empty (0 other viewers & 0 seated guests): give a 45s grace period before cleanup
+    const EMPTY_ROOM_CLOSE_MS = 45_000;
+    const autoCloseAtMs = hostLeftAtMs + EMPTY_ROOM_CLOSE_MS;
     const remainingMs = Math.max(0, autoCloseAtMs - now);
 
-    const viewers = getRoomViewerList(`party:${roomId}`);
     const updated = {
       ...entry.data,
       isHostPresent: false,
+      ownerAway: true,
+      actingHostId: null,
+      actingHostName: null,
       hostLeftAtMs,
       autoCloseAtMs,
-      activeViewers: viewers.length,
+      activeViewers: 0,
       lastSeenAtMs: now,
     };
     activePartyRooms.set(roomId, { data: updated, updatedAtMs: now });
     broadcastAll({ type: 'party:upsert', room: updated });
-    enqueueRoomBroadcast(`party:${roomId}`, {
-      type: 'room:signal',
-      roomType: 'party',
-      roomId,
-      senderId: hostUid || updated.host?.id || 'system',
-      signal: { type: 'host_left', hostLeftAtMs, autoCloseAtMs },
-      ts: now,
-    });
 
     if (remainingMs <= 0) {
       closePartyRoomImmediately(roomId);
@@ -326,13 +467,14 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
       if (!currentEntry) return;
       const roomKey = `party:${roomId}`;
       const currentRoom = rooms.get(roomKey);
-      const effectiveHostId = hostUid || currentEntry.data?.host?.id || '';
-      const hostEntry = effectiveHostId ? currentRoom?.viewers?.get(effectiveHostId) : null;
+      const ownerId = effectiveHostId || currentEntry.data?.host?.id || '';
+      const hostEntry = ownerId ? currentRoom?.viewers?.get(ownerId) : null;
       const hostRejoined = Boolean(
-        effectiveHostId &&
+        ownerId &&
           ((hostEntry && hostEntry.sockets.size > 0) || currentEntry.data?.isHostPresent === true)
       );
-      if (!hostRejoined) {
+      const hasOtherParticipants = Boolean(currentRoom && currentRoom.viewers.size > 0);
+      if (!hostRejoined && !hasOtherParticipants) {
         closePartyRoomImmediately(roomId);
       }
     }, remainingMs);
@@ -829,6 +971,9 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
       ...(authoritativeSeatVersion > 0 ? { seatVersion: authoritativeSeatVersion } : {}),
       activeViewers: viewerCount,
       isHostPresent: true,
+      ownerAway: false,
+      actingHostId: null,
+      actingHostName: null,
       hostLeftAtMs: null,
       autoCloseAtMs: null,
       lastSeenAtMs: now,
@@ -918,19 +1063,19 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           (pendingUserDisconnectTimers.has(`party:${roomId}:${hostId}`) ||
             (typeof data.hostBackgroundGraceUntilMs === 'number' && now < data.hostBackgroundGraceUntilMs))
       );
-      // Never falsely prune an active party room while the host's WebSocket is connected
-      // OR while the host is protected in background grace (audio continues via foreground service)
+      const hasActiveParticipants = Boolean(partyRoomState && partyRoomState.viewers.size > 0);
+      // Never prune an active party room while the host is connected, in background grace,
+      // OR while other participants/viewers remain active in the room (Room Continuity).
       if ((isHostSocketAlive || isHostInBackgroundGrace) && data.isHostPresent !== false) {
         entry.updatedAtMs = now;
         continue;
       }
+      if (hasActiveParticipants) {
+        entry.updatedAtMs = now;
+        continue;
+      }
       const autoCloseExpired =
-        (typeof data.autoCloseAtMs === 'number' && data.autoCloseAtMs > 0 && now >= data.autoCloseAtMs) ||
-        (data.isHostPresent === false &&
-          typeof data.hostLeftAtMs === 'number' &&
-          data.hostLeftAtMs > 0 &&
-          now - data.hostLeftAtMs >= HOST_LEFT_AUTO_CLOSE_MS) ||
-        (data.isHostPresent === false && !data.hostLeftAtMs && !data.autoCloseAtMs);
+        typeof data.autoCloseAtMs === 'number' && data.autoCloseAtMs > 0 && now >= data.autoCloseAtMs;
       if (isLegacyErrorId(roomId) || autoCloseExpired || now - entry.updatedAtMs > PARTY_TTL_MS) {
         closePartyRoomImmediately(roomId);
       }
@@ -1434,11 +1579,33 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           broadcastAll({ type: 'party:upsert', room: normalized });
         } else if (existing.host?.id === uid) {
           if (room.isHostPresent === false) {
-            schedulePartyHostAutoClose(room.id, uid, room.hostLeftAtMs);
+            schedulePartyHostAutoClose(
+              room.id,
+              uid,
+              room.hostLeftAtMs,
+              room.actingHostId || null,
+              room.actingHostName || null
+            );
             break;
           }
+          const wasOwnerAway = existing.isHostPresent === false || existing.ownerAway === true;
           clearPartyHostLeftTimer(room.id);
           removeOtherPartyRoomsForHost(uid, room.id);
+          if (wasOwnerAway) {
+            enqueueRoomBroadcast(roomKey, {
+              type: 'room:signal',
+              roomType: 'party',
+              roomId: room.id,
+              senderId: uid,
+              signal: {
+                type: 'party_owner_returned',
+                hostId: uid,
+                hostName: existing.host?.displayName || room.host?.displayName || 'Host',
+              },
+              ts: now,
+            });
+            flushRoomBroadcastQueue(roomKey);
+          }
           const isNewHostSession = Boolean(
             typeof room.sessionId === 'string' &&
               room.sessionId.trim() &&
@@ -1476,6 +1643,9 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
             ...(finalSeatVersion > 0 ? { seatVersion: finalSeatVersion } : {}),
             isActive: true,
             isHostPresent: true,
+            ownerAway: false,
+            actingHostId: null,
+            actingHostName: null,
             hostLeftAtMs: null,
             autoCloseAtMs: null,
             activeViewers:
@@ -1489,13 +1659,64 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           activePartyRooms.set(room.id, { data: normalized, updatedAtMs: now });
           broadcastAll({ type: 'party:upsert', room: normalized });
         } else {
-          // Non-host participant may sync bounded fields ONLY while room is active and host is present,
-          // and NEVER overwrite seats with an older or unversioned snapshot!
-          if (existing.isHostPresent === false || (existing.autoCloseAtMs && now >= existing.autoCloseAtMs)) {
+          // Allow Acting Owner to manage room fields when the original host is temporarily away,
+          // and allow bounded monotonic seat/viewer sync from active participants.
+          if (existing.autoCloseAtMs && now >= existing.autoCloseAtMs) {
             break;
+          }
+          const isActingOwner = Boolean(
+            existing.isHostPresent === false &&
+              existing.actingHostId &&
+              existing.actingHostId === uid
+          );
+          if (existing.isHostPresent === false && !isActingOwner) {
+            // Regular guests may still sync monotonic seats while room stays open under an Acting Owner
+            if (!existing.ownerAway) {
+              break;
+            }
           }
           const partial = { ...existing };
           let changed = false;
+          if (isActingOwner) {
+            if (typeof room.title === 'string' && room.title.trim()) {
+              const nextTitle = room.title.trim().slice(0, 60);
+              if (nextTitle !== partial.title) {
+                partial.title = nextTitle;
+                changed = true;
+              }
+            }
+            if (typeof room.announcement === 'string') {
+              const nextAnn = room.announcement.slice(0, 240);
+              if (nextAnn !== partial.announcement) {
+                partial.announcement = nextAnn;
+                changed = true;
+              }
+            }
+            const managedKeys = [
+              'isMusicPlaying',
+              'musicTrack',
+              'musicTrackIndex',
+              'musicStartedAtMs',
+              'musicPositionSec',
+              'musicQueue',
+              'musicLoop',
+              'musicUpdatedBy',
+              'nowPlaying',
+              'backgroundTheme',
+              'customBackgroundUrl',
+              'seatTheme',
+              'allSeatsLocked',
+            ];
+            for (const key of managedKeys) {
+              if (room[key] !== undefined && room[key] !== partial[key]) {
+                partial[key] = room[key];
+                changed = true;
+              }
+            }
+            // Refresh heartbeat so room stays alive while Acting Owner is managing it
+            partial.lastSeenAtMs = now;
+            changed = true;
+          }
           if (incomingSeats && incomingSeatVersion > currentAuthSeatVersion) {
             partial.seats = incomingSeats;
             partial.seatVersion = incomingSeatVersion;
@@ -1513,8 +1734,10 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
             }
           }
           if (changed) {
-            const prevUpdatedAtMs = activePartyRooms.get(room.id)?.updatedAtMs || now;
-            activePartyRooms.set(room.id, { data: partial, updatedAtMs: prevUpdatedAtMs });
+            const nextUpdatedAtMs = isActingOwner
+              ? now
+              : activePartyRooms.get(room.id)?.updatedAtMs || now;
+            activePartyRooms.set(room.id, { data: partial, updatedAtMs: nextUpdatedAtMs });
             broadcastAll({ type: 'party:upsert', room: partial });
           }
         }

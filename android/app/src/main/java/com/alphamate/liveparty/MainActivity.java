@@ -7,11 +7,13 @@ import android.graphics.Rect;
 import android.media.AudioManager;
 import android.os.Build;
 import android.os.Bundle;
+import android.util.Log;
 import android.util.Rational;
 import android.view.View;
 import android.view.ViewTreeObserver;
 import android.view.Window;
 import android.view.WindowManager;
+import android.webkit.RenderProcessGoneDetail;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import androidx.core.graphics.Insets;
@@ -20,9 +22,10 @@ import androidx.core.view.WindowCompat;
 import androidx.core.view.WindowInsetsCompat;
 import androidx.core.view.WindowInsetsControllerCompat;
 import com.getcapacitor.BridgeActivity;
-import com.google.firebase.FirebaseApp;
+import com.getcapacitor.WebViewListener;
 
 public class MainActivity extends BridgeActivity {
+    private static final String TAG = "AlphaMateMain";
     private static final int ALPHA_MATE_DARK_BG = Color.parseColor("#09070F");
     private int lastPushedImeDp = -1;
     private int latestSysBottomPx = 0;
@@ -30,13 +33,9 @@ public class MainActivity extends BridgeActivity {
 
     @Override
     protected void onCreate(Bundle savedInstanceState) {
-        try {
-            if (FirebaseApp.getApps(this).isEmpty()) {
-                FirebaseApp.initializeApp(this);
-            }
-        } catch (Exception ignored) {
-            // FirebaseInitProvider handles default initialization when google-services.json resources exist
-        }
+        // Belt-and-suspenders: AlphaMateApplication already initializes FirebaseApp in Application.onCreate(),
+        // and we re-verify here before any Capacitor plugin can execute.
+        AlphaMateApplication.ensureFirebaseInitialized(getApplicationContext());
         registerPlugin(KeepScreenOnPlugin.class);
         registerPlugin(BatteryStatusPlugin.class);
         registerPlugin(NativeGoogleAuthPlugin.class);
@@ -44,6 +43,9 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SystemInsetsPlugin.class);
         registerPlugin(DeviceSecurityPlugin.class);
         registerPlugin(PartyPictureInPicturePlugin.class);
+        // Append SafePushNotificationsPlugin to initialPlugins so BridgeActivity.load() registers it
+        // AFTER capacitor.plugins.json and overrides stock PushNotificationsPlugin with crash-safe Firebase guards.
+        this.initialPlugins.add(SafePushNotificationsPlugin.class);
         super.onCreate(savedInstanceState);
         setVolumeControlStream(AudioManager.STREAM_MUSIC);
         configureSafeAreaSystemBars();
@@ -56,11 +58,35 @@ public class MainActivity extends BridgeActivity {
                 settings.setDomStorageEnabled(true);
                 settings.setDatabaseEnabled(true);
                 settings.setLoadsImagesAutomatically(true);
-                webView.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+                // CRITICAL MALI GPU FIX:
+                // Android WebView is ALREADY hardware-accelerated under LAYER_TYPE_NONE.
+                // Forcing View.LAYER_TYPE_HARDWARE allocates a redundant fullscreen HWUI offscreen FBO
+                // texture and triggers libhwui.so -> libGLES_mali.so glCopyTexSubImage2D SIGSEGV crashes
+                // on ARM Mali GPUs (e.g. Infinix HOT 11 / Mali-G52 on Android 11) during live video loading.
+                webView.setLayerType(View.LAYER_TYPE_NONE, null);
                 webView.setBackgroundColor(ALPHA_MATE_DARK_BG);
+
+                this.bridge.addWebViewListener(new WebViewListener() {
+                    @Override
+                    public boolean onRenderProcessGone(WebView view, RenderProcessGoneDetail detail) {
+                        boolean didCrash = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && detail != null && detail.didCrash();
+                        Log.e(TAG, "WebView render process gone (didCrash=" + didCrash + "); recovering Activity safely.");
+                        if (!isFinishing() && !isDestroyed()) {
+                            runOnUiThread(() -> {
+                                try {
+                                    recreate();
+                                } catch (Exception recreateErr) {
+                                    Log.e(TAG, "Activity recreate failed after render process exit", recreateErr);
+                                }
+                            });
+                            return true;
+                        }
+                        return false;
+                    }
+                });
             }
-        } catch (Exception ignored) {
-            // Keep default WebView behavior if initialization order differs
+        } catch (Exception e) {
+            Log.w(TAG, "WebView initialization warning: " + e.getMessage());
         }
     }
 
@@ -83,14 +109,14 @@ public class MainActivity extends BridgeActivity {
     @Override
     public void onPause() {
         super.onPause();
-        // CRITICAL: While a Party Room is active, NEVER let WebView timers pause so WebSocket
-        // heartbeats, seat sync, and room presence stay alive seamlessly in the background.
+        // CRITICAL: While a Party Room is active, keep JS timers running (resumeTimers()) so WebSocket
+        // heartbeats stay alive in background, but NEVER call webView.onResume() inside onPause().
+        // Resuming the WebView compositor during onPause causes Chromium/HWUI to draw GL textures onto
+        // a pausing/detaching Android window surface (triggering Mali glCopyTexSubImage2D SIGSEGV).
         if (PartyVoiceForegroundService.isRunning()) {
             try {
                 if (this.bridge != null && this.bridge.getWebView() != null) {
-                    WebView webView = this.bridge.getWebView();
-                    webView.onResume();
-                    webView.resumeTimers();
+                    this.bridge.getWebView().resumeTimers();
                 }
             } catch (Exception ignored) {
                 // ignore

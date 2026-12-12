@@ -34,8 +34,8 @@ const STORAGE_VOLUME_KEY = 'alphamate_party_music_volume';
 const STORAGE_MUTED_KEY = 'alphamate_party_music_muted';
 const STORAGE_DUCKING_KEY = 'alphamate_party_music_ducking';
 
-const DEFAULT_BACKGROUND_VOLUME = 0.28; // Balanced so Party Voice always stays dominant & clear
-const VOICE_DUCK_MULTIPLIER = 0.46; // Ducks background music smoothly while anyone speaks
+const DEFAULT_BACKGROUND_VOLUME = 0.58; // Clearly audible on mobile & web speakers while preserving voice clarity
+const VOICE_DUCK_MULTIPLIER = 0.52; // Gently ducks background music while anyone speaks without muting it
 const VOICE_DUCK_RELEASE_MS = 580;
 const MAX_SYNC_DRIFT_SEC = 2.2;
 
@@ -115,21 +115,15 @@ class PartyMusicPlayer {
   private pendingSyncSeekSec: number | null = null;
   private lastEmitMs = 0;
 
-  private ensureAudioElement(useCors: boolean): HTMLAudioElement {
-    if (this.audioEl && this.webAudioConnected && !useCors) {
-      // If an earlier MediaElementAudioSourceNode was bound with CORS, recreate element cleanly for non-CORS fallback
-      this.teardownAudioElement();
-    }
-
+  private ensureAudioElement(_useCors: boolean): HTMLAudioElement {
     if (!this.audioEl) {
       const el = document.createElement('audio');
       el.preload = 'auto';
       (el as any).playsInline = true;
       el.setAttribute('playsinline', 'true');
       el.setAttribute('webkit-playsinline', 'true');
-      if (useCors) {
-        el.crossOrigin = 'anonymous';
-      }
+      // Direct HTML5 audio playback (without AudioContext createMediaElementSource) prevents
+      // suspended-AudioContext silence on viewer devices and avoids Android WebView CORS/redirect drops.
       el.volume = this.computeTargetGain();
       this.bindElementEvents(el);
       this.audioEl = el;
@@ -243,6 +237,24 @@ class PartyMusicPlayer {
           }
         }
         this.pendingSyncSeekSec = null;
+      }
+      const shouldBePlaying = Boolean(
+        this.previewTrack || (this.activeRoomSync?.isPlaying && this.activeRoomSync?.track)
+      );
+      if (shouldBePlaying && el.paused && !this.isAutoplayBlocked) {
+        this.applyTargetGain(false);
+        el.play()
+          .then(() => {
+            this.isAutoplayBlocked = false;
+            this.errorMessage = null;
+            this.emit(true);
+          })
+          .catch((err) => {
+            if (err?.name === 'NotAllowedError') {
+              this.isAutoplayBlocked = true;
+              this.emit(true);
+            }
+          });
       }
       this.emit(true);
     });
@@ -389,16 +401,13 @@ class PartyMusicPlayer {
   }
 
   private loadAndPlayUrl(
-    track: PartyMusicTrack,
+    _track: PartyMusicTrack,
     url: string,
-    useCors: boolean,
+    _useCors: boolean,
     targetStartSec: number
   ): void {
     this.bindAutoplayUnlockListeners();
-    const el = this.ensureAudioElement(useCors);
-    if (useCors) {
-      this.tryAttachWebAudioGraph(el);
-    }
+    const el = this.ensureAudioElement(false);
 
     this.isLoading = true;
     this.errorMessage = null;
@@ -410,10 +419,6 @@ class PartyMusicPlayer {
       el.load();
     } catch {
       // ignore load exception
-    }
-
-    if (this.audioCtx && this.audioCtx.state === 'suspended') {
-      this.audioCtx.resume().catch(() => {});
     }
 
     this.applyTargetGain(false);
@@ -706,8 +711,10 @@ class PartyMusicPlayer {
       const avg = sum / Math.max(1, bins) / 255;
       return Math.min(1, avg * 1.45);
     }
-    // Gentle non-CORS fallback beat energy when audio is actively streaming
-    return Math.min(0.45, this.localVolume * 0.65);
+    // Smooth synthesized rhythmic energy while audio is actively streaming (zero CORS/AudioContext traps)
+    const t = Date.now() * 0.006;
+    const pulse = 0.55 + 0.35 * Math.sin(t) + 0.1 * Math.cos(t * 2.3);
+    return Math.min(0.85, Math.max(0.18, this.computeTargetGain() * pulse * 1.1));
   }
 
   public getSnapshot(): PartyMusicPlaybackSnapshot {

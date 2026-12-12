@@ -1,3 +1,5 @@
+import crypto from 'crypto';
+import express from 'express';
 import http from 'http';
 import https from 'https';
 import net from 'net';
@@ -26,6 +28,51 @@ const rateLimitBuckets = new Map();
 const RATE_WINDOW_MS = 60_000;
 const RATE_MAX_SEARCH = 45;
 const RATE_MAX_STREAM = 120;
+const RATE_MAX_UPLOAD = 15;
+
+// Bounded in-memory store for Host/DJ uploaded Party Room audio tracks (2-hour TTL, LRU eviction)
+const roomUploadedAudioStore = new Map();
+const ROOM_AUDIO_TTL_MS = 2 * 60 * 60 * 1000;
+const ROOM_AUDIO_MAX_FILE_BYTES = 15 * 1024 * 1024; // 15 MB per uploaded track
+const ROOM_AUDIO_MAX_TOTAL_BYTES = 100 * 1024 * 1024; // 100 MB total RAM ceiling
+const ROOM_AUDIO_MAX_TRACKS = 16;
+
+function pruneRoomUploadedAudioStore(extraBytesNeeded = 0) {
+  const now = Date.now();
+  for (const [k, item] of roomUploadedAudioStore.entries()) {
+    if (!item || now > item.expiresAt) {
+      roomUploadedAudioStore.delete(k);
+    }
+  }
+  const calcTotalBytes = () => {
+    let total = 0;
+    for (const item of roomUploadedAudioStore.values()) {
+      total += item.sizeBytes || 0;
+    }
+    return total;
+  };
+  while (
+    roomUploadedAudioStore.size >= ROOM_AUDIO_MAX_TRACKS ||
+    calcTotalBytes() + extraBytesNeeded > ROOM_AUDIO_MAX_TOTAL_BYTES
+  ) {
+    const oldestKey = roomUploadedAudioStore.keys().next().value;
+    if (oldestKey === undefined) break;
+    roomUploadedAudioStore.delete(oldestKey);
+  }
+}
+
+function normalizeUploadedAudioMime(rawMime) {
+  const lower = String(rawMime || '').split(';')[0].trim().toLowerCase();
+  if (lower === 'audio/mpeg' || lower === 'audio/mp3') return 'audio/mpeg';
+  if (lower === 'audio/mp4' || lower === 'audio/x-m4a' || lower === 'audio/m4a' || lower === 'video/mp4') return 'audio/mp4';
+  if (lower === 'audio/wav' || lower === 'audio/x-wav' || lower === 'audio/wave') return 'audio/wav';
+  if (lower === 'audio/ogg' || lower === 'audio/opus') return 'audio/ogg';
+  if (lower === 'audio/aac') return 'audio/aac';
+  if (lower === 'audio/flac') return 'audio/flac';
+  if (lower === 'audio/webm' || lower === 'video/webm') return 'audio/webm';
+  if (lower.startsWith('audio/')) return lower;
+  return 'audio/mpeg';
+}
 
 const ALLOWED_PROXY_HOST_PATTERNS = [
   /^audio-ssl\.itunes\.apple\.com$/i,
@@ -521,7 +568,11 @@ const TRENDING_CATEGORY_MAP = {
   full: { audiusGenre: '', query: 'bollywood remix lofi chill house' },
 };
 
-export function registerMusicRoutes(app) {
+export function registerMusicRoutes(app, options = {}) {
+  const requireFirebaseAuth =
+    typeof options.requireFirebaseAuth === 'function'
+      ? options.requireFirebaseAuth
+      : (_req, res) => res.status(503).json({ success: false, error: 'Auth middleware unavailable.' });
   // 1. Live Music Search (Audius Full Tracks + Deezer + iTunes + optional Jamendo)
   app.get('/api/music/search', async (req, res) => {
     if (!checkRateLimit(req, 'music-search', RATE_MAX_SEARCH)) {
@@ -695,5 +746,102 @@ export function registerMusicRoutes(app) {
       return res.status(403).json({ success: false, error: 'Audio URL is not on the approved music CDN allowlist.' });
     }
     pipeRemoteAudio(rawUrl, req, res, 0);
+  });
+
+  // 6. Authenticated Local/Gallery DJ Track Upload so ALL Viewers in the Party Room Hear the Track
+  app.post(
+    '/api/music/room-upload',
+    requireFirebaseAuth,
+    express.raw({
+      type: [
+        'audio/*',
+        'video/mp4',
+        'video/webm',
+        'application/octet-stream',
+      ],
+      limit: '16mb',
+    }),
+    (req, res) => {
+      if (!checkRateLimit(req, 'music-upload', RATE_MAX_UPLOAD)) {
+        return res.status(429).json({ success: false, error: 'Too many audio uploads. Please wait a moment.' });
+      }
+      const bodyBuffer = Buffer.isBuffer(req.body) ? req.body : null;
+      if (!bodyBuffer || bodyBuffer.length === 0) {
+        return res.status(400).json({ success: false, error: 'Audio file body is empty.' });
+      }
+      if (bodyBuffer.length > ROOM_AUDIO_MAX_FILE_BYTES) {
+        return res.status(413).json({
+          success: false,
+          error: 'Audio file exceeds 15 MB Party Room streaming limit.',
+        });
+      }
+
+      const contentType = normalizeUploadedAudioMime(req.headers['content-type']);
+      pruneRoomUploadedAudioStore(bodyBuffer.length);
+      const trackKey = crypto.randomBytes(12).toString('hex');
+      roomUploadedAudioStore.set(trackKey, {
+        buffer: bodyBuffer,
+        contentType,
+        sizeBytes: bodyBuffer.length,
+        uploadedBy: req.authUser?.uid || '',
+        expiresAt: Date.now() + ROOM_AUDIO_TTL_MS,
+      });
+
+      return res.json({
+        success: true,
+        trackKey,
+        streamUrl: `/api/music/room-stream/${trackKey}`,
+        sizeBytes: bodyBuffer.length,
+        contentType,
+      });
+    }
+  );
+
+  // 7. Range-Enabled Party Room Uploaded Audio Stream (CORS-clean for Web & Android WebView)
+  app.get('/api/music/room-stream/:trackKey', (req, res) => {
+    if (!checkRateLimit(req, 'music-stream', RATE_MAX_STREAM)) {
+      return res.status(429).json({ success: false, error: 'Too many stream requests.' });
+    }
+    const trackKey = String(req.params.trackKey || '').trim();
+    if (!/^[a-f0-9]{16,40}$/i.test(trackKey)) {
+      return res.status(400).json({ success: false, error: 'Invalid room track key.' });
+    }
+    const entry = roomUploadedAudioStore.get(trackKey);
+    if (!entry || Date.now() > entry.expiresAt) {
+      if (entry) roomUploadedAudioStore.delete(trackKey);
+      return res.status(404).json({ success: false, error: 'Room music track expired or not found.' });
+    }
+
+    const total = entry.buffer.length;
+    res.setHeader('Content-Type', entry.contentType || 'audio/mpeg');
+    res.setHeader('Accept-Ranges', 'bytes');
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Cache-Control', 'public, max-age=3600');
+    res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
+
+    const rawRange = typeof req.headers.range === 'string' ? req.headers.range.trim() : '';
+    if (rawRange && /^bytes=\d*-\d*$/i.test(rawRange)) {
+      const [startStr, endStr] = rawRange.replace(/^bytes=/i, '').split('-');
+      let start = startStr ? Number.parseInt(startStr, 10) : 0;
+      let end = endStr ? Number.parseInt(endStr, 10) : total - 1;
+      if (Number.isNaN(start)) start = 0;
+      if (Number.isNaN(end) || end >= total) end = total - 1;
+      if (start < 0 || start >= total || start > end) {
+        res.status(416);
+        res.setHeader('Content-Range', `bytes */${total}`);
+        return res.end();
+      }
+      const chunkLen = end - start + 1;
+      res.status(206);
+      res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+      res.setHeader('Content-Length', String(chunkLen));
+      if (req.method === 'HEAD') return res.end();
+      return res.end(entry.buffer.subarray(start, end + 1));
+    }
+
+    res.status(200);
+    res.setHeader('Content-Length', String(total));
+    if (req.method === 'HEAD') return res.end();
+    return res.end(entry.buffer);
   });
 }

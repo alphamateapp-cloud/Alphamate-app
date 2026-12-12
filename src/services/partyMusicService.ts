@@ -1,6 +1,8 @@
 import { Capacitor } from '@capacitor/core';
 import type { PartyMusicTrack } from '../types';
 import { smartFetchJson } from './httpClient';
+import { auth } from './firebase';
+import { getLocalMusicBlob } from './localMusicStore';
 
 export type PartyMusicSearchMode = 'all' | 'full' | 'popular';
 export type PartyMusicCategory = 'all' | 'urdu' | 'bollywood' | 'punjabi' | 'lofi' | 'pop' | 'full';
@@ -11,7 +13,9 @@ const AUDIUS_APP_NAME = 'AlphaMateLive';
 const ITUNES_PUBLIC_API = 'https://itunes.apple.com';
 
 const clientSearchCache = new Map<string, { tracks: PartyMusicTrack[]; expiresAt: number }>();
+const uploadedLocalStreamCache = new Map<string, string>();
 const CLIENT_CACHE_TTL_MS = 3 * 60 * 1000;
+const MAX_ROOM_UPLOAD_BYTES = 15 * 1024 * 1024;
 
 export function getMusicApiBase(): string {
   const envUrl = ((import.meta as any).env?.VITE_RAILWAY_API_URL || '').trim().replace(/\/$/, '');
@@ -70,9 +74,17 @@ export function sanitizePartyMusicTrackForFirestore(
 ): PartyMusicTrack | null {
   if (!track || !track.id || !track.title) return null;
   const isLocal = track.source === 'local';
-  const rawStream = String(track.streamUrl || '');
+  const rawStream = String(track.streamUrl || '').trim();
+  const isPlayableSharedStream =
+    rawStream.startsWith('/api/music/') || rawStream.startsWith('https://');
   const cleanStreamUrl =
-    isLocal || rawStream.startsWith('blob:') ? '' : rawStream.slice(0, 1400);
+    rawStream.startsWith('blob:')
+      ? ''
+      : isPlayableSharedStream
+        ? rawStream.slice(0, 1400)
+        : isLocal
+          ? ''
+          : rawStream.slice(0, 1400);
   const clean: PartyMusicTrack = {
     id: String(track.id).slice(0, 96),
     sourceTrackId: track.sourceTrackId ? String(track.sourceTrackId).slice(0, 64) : undefined,
@@ -104,6 +116,70 @@ export function sanitizePartyMusicTrackForFirestore(
     requestedBy: (requestedBy || track.requestedBy || '').slice(0, 64) || undefined,
   };
   return clean;
+}
+
+/**
+ * Uploads a local/gallery DJ audio track to the backend room-stream endpoint so ALL viewers
+ * inside the Party Room receive a streamable URL and hear the track in sync.
+ */
+export async function uploadLocalPartyMusicTrack(
+  track: PartyMusicTrack
+): Promise<PartyMusicTrack> {
+  if (!track || track.source !== 'local') return track;
+  const existingStream = String(track.streamUrl || '').trim();
+  if (existingStream.startsWith('/api/music/room-stream/') || existingStream.startsWith('https://')) {
+    return track;
+  }
+  const cachedUrl = uploadedLocalStreamCache.get(track.id);
+  if (cachedUrl) {
+    return { ...track, streamUrl: cachedUrl };
+  }
+
+  try {
+    const idToken = await auth.currentUser?.getIdToken().catch(() => null);
+    if (!idToken) return track;
+
+    let audioBlob: Blob | null = null;
+    let mimeType = 'audio/mpeg';
+
+    const stored = await getLocalMusicBlob(track.id);
+    if (stored?.blob) {
+      audioBlob = stored.blob;
+      mimeType = stored.mimeType || stored.blob.type || 'audio/mpeg';
+    } else if (existingStream.startsWith('blob:')) {
+      const resp = await fetch(existingStream);
+      if (resp.ok) {
+        audioBlob = await resp.blob();
+        mimeType = audioBlob.type || 'audio/mpeg';
+      }
+    }
+
+    if (!audioBlob || audioBlob.size <= 0 || audioBlob.size > MAX_ROOM_UPLOAD_BYTES) {
+      return track;
+    }
+
+    const apiBase = getMusicApiBase();
+    const res = await fetch(`${apiBase}/api/music/room-upload`, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${idToken}`,
+        'Content-Type': mimeType,
+      },
+      body: audioBlob,
+    });
+    if (!res.ok) return track;
+    const data = await res.json().catch(() => null);
+    if (data?.success && typeof data.streamUrl === 'string' && data.streamUrl.startsWith('/api/music/room-stream/')) {
+      uploadedLocalStreamCache.set(track.id, data.streamUrl);
+      return {
+        ...track,
+        streamUrl: data.streamUrl,
+      };
+    }
+  } catch (err) {
+    console.warn('[PartyMusic] Local track upload skipped:', err);
+  }
+  return track;
 }
 
 async function fetchJsonWithTimeout(url: string, timeoutMs = 7000): Promise<any> {

@@ -1298,3 +1298,15 @@ html.light :where(
   animation: msgJumpHighlight 1.6s ease-out forwards;
 }
 
+/* =========================================================================
+   ANDROID MALI GPU STABILITY FOR LIVE VIDEO SURFACES
+   Prevents Android WebView/HWUI from issuing per-frame glCopyTexSubImage2D
+   readbacks for stacked backdrop-filter overlays directly on top of live
+   WebRTC <video> surfaces (prevents libGLES_mali.so SIGSEGV on Android 11
+   Mali-G52 devices like Infinix HOT 11) while keeping hardware acceleration
+   and smooth compositing fully active.
+   ========================================================================= */
+.am-live-gpu-safe [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}

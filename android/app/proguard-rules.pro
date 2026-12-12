@@ -28,8 +28,11 @@
     @com.getcapacitor.annotation.PermissionCallback <methods>;
 }
 -keep class io.capawesome.capacitorjs.plugins.firebase.authentication.** { *; }
+-keep class com.capacitorjs.plugins.pushnotifications.** { *; }
+-keep class com.google.firebase.messaging.** { *; }
 -keep class com.alphamate.liveparty.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
 -keep class androidx.credentials.** { *; }
 -keep class io.agora.** { *; }
 -dontwarn io.agora.**
+

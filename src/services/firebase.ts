@@ -1942,7 +1942,8 @@ export async function updatePartyRoomSeat(
   seatIndex: number,
   user: any | null,
   currentUserId?: string,
-  initialMuted: boolean = false
+  initialMuted: boolean = false,
+  options?: { allowVipInvite?: boolean }
 ): Promise<{ success: boolean; seats?: any[]; seatVersion?: number; reason?: string }> {
   if (!roomId || !auth.currentUser?.uid) {
     return { success: false, reason: 'AUTH_REQUIRED' };
@@ -2010,7 +2011,8 @@ export async function updatePartyRoomSeat(
           return s;
         });
       } else {
-        if (targetSeat.isLocked) {
+        const allowVipUnlock = seatIndex === 100 && Boolean(options?.allowVipInvite);
+        if (targetSeat.isLocked && !allowVipUnlock) {
           return { success: false, reason: 'SEAT_LOCKED' };
         }
         if (targetSeat.user && targetSeat.user.id !== user.id) {
@@ -2039,14 +2041,25 @@ export async function updatePartyRoomSeat(
           roomParticipantCoins[user.id] = carriedCoins;
         }
 
+        const rawDisplayName = String(user.displayName || '').trim();
+        const rawUsername = String(user.username || '').trim();
+        const resolvedSeatName =
+          rawDisplayName && rawDisplayName !== 'U' && rawDisplayName.toLowerCase() !== 'user'
+            ? rawDisplayName
+            : rawUsername && rawUsername !== 'U' && rawUsername.toLowerCase() !== 'user'
+              ? rawUsername
+              : rawDisplayName || rawUsername || 'Guest';
+
         // Claim exact target seatIndex without disturbing any other guest, restoring their session gift coins
         seats[target] = {
           ...targetSeat,
           seatIndex,
+          ...(allowVipUnlock ? { isLocked: false, isVipGuest: true } : {}),
           user: {
             id: user.id,
             uniqueId: user.uniqueId || user.id,
-            displayName: user.displayName || user.username || 'User',
+            username: rawUsername || resolvedSeatName,
+            displayName: resolvedSeatName,
             avatar: sanitizeAvatarString(user.avatar),
             level: Number(user.level ?? 0),
             vipTier: Number(user.vipTier ?? 0),

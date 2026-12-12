@@ -3,6 +3,7 @@ import { User } from '../../types';
 import { VipAvatarFrame } from '../brand/VipAvatarFrame';
 import { LevelBadgeIcon } from '../brand/LevelBadgeIcon';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
+import { formatLeaderboardScore } from '../../utils/numberFormat';
 import {
   Trophy,
   Crown,
@@ -122,7 +123,7 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
           <div className="flex items-center gap-2">
             <div className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-500/40 text-amber-300 text-xs font-black flex items-center gap-1">
               <span>💰</span>
-              <span>{totalSessionCoins.toLocaleString()}</span>
+              <span>{formatLeaderboardScore(totalSessionCoins)}</span>
             </div>
             <button
               onClick={onClose}
@@ -229,7 +230,7 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
                       <LevelBadgeIcon level={top3[1].user.level ?? 0} size="xs" />
                     </div>
                     <span className="text-[10px] font-extrabold text-amber-400">
-                      {top3[1].totalCoins.toLocaleString()} 💰
+                      {formatLeaderboardScore(top3[1].totalCoins)} 💰
                     </span>
                     {/* 3D Silver Podium Box */}
                     <div className="w-full mt-2 h-16 rounded-t-xl bg-gradient-to-b from-slate-400/30 via-slate-600/30 to-slate-800/40 border-t-2 border-l border-r border-slate-300/50 flex flex-col items-center justify-center shadow-lg">
@@ -267,7 +268,7 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
                       <LevelBadgeIcon level={top3[0].user.level ?? 0} size="xs" />
                     </div>
                     <span className="text-[11px] font-black text-yellow-300">
-                      {top3[0].totalCoins.toLocaleString()} 💰
+                      {formatLeaderboardScore(top3[0].totalCoins)} 💰
                     </span>
                     {/* 3D Gold Podium Box */}
                     <div className="w-full mt-2 h-22 rounded-t-2xl bg-gradient-to-b from-amber-500/40 via-yellow-600/35 to-amber-900/40 border-t-2 border-l border-r border-amber-400/80 flex flex-col items-center justify-center shadow-[0_0_30px_rgba(251,191,36,0.35)]">
@@ -306,7 +307,7 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
                       <LevelBadgeIcon level={top3[2].user.level ?? 0} size="xs" />
                     </div>
                     <span className="text-[10px] font-extrabold text-amber-400">
-                      {top3[2].totalCoins.toLocaleString()} 💰
+                      {formatLeaderboardScore(top3[2].totalCoins)} 💰
                     </span>
                     {/* 3D Bronze Podium Box */}
                     <div className="w-full mt-2 h-13 rounded-t-xl bg-gradient-to-b from-amber-700/30 via-orange-800/30 to-amber-950/40 border-t-2 border-l border-r border-amber-700/50 flex flex-col items-center justify-center shadow-lg">
@@ -399,7 +400,7 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
 
                     <div className="text-right shrink-0">
                       <div className="text-xs font-black text-amber-400 tabular-nums">
-                        {entry.totalCoins.toLocaleString()} 💰
+                        {formatLeaderboardScore(entry.totalCoins)} 💰
                       </div>
                       <div className="text-[9px] text-zinc-500 font-semibold">
                         {activeTab === 'hosts' ? 'Earned' : activeTab === 'gifters' ? 'Gifted' : 'Total'}
@@ -442,7 +443,7 @@ export const PartyLeaderboardModal: React.FC<PartyLeaderboardModalProps> = ({
                 </div>
                 <div className="text-[10px] text-amber-300 font-bold truncate">
                   {currentUserEntry
-                    ? `${currentUserEntry.totalCoins.toLocaleString()} Coins Contributed`
+                    ? `${formatLeaderboardScore(currentUserEntry.totalCoins)} Coins Contributed`
                     : '0 Coins contributed this session'}
                 </div>
               </div>

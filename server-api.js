@@ -3995,8 +3995,8 @@ export function createApiApp() {
   // Server-side Gemini Chatbot & Live/Party Welcome Routes
   registerGeminiRoutes(app);
 
-  // Free-Tier Party Room Music Search & Voice-Safe Audio Streaming Proxy (Audius + Deezer + iTunes)
-  registerMusicRoutes(app);
+  // Free-Tier Party Room Music Search & Voice-Safe Audio Streaming Proxy (Audius + Deezer + iTunes + Room DJ Uploads)
+  registerMusicRoutes(app, { requireFirebaseAuth });
 
   // Party Room Private Password Protection & Synced Gallery Background Upload Routes
   registerPartyFeatureRoutes(app, { requireFirebaseAuth, fetchFirestoreDocument });

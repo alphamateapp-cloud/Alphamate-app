@@ -94,18 +94,57 @@ public class PartyVoiceForegroundService extends Service {
         acquireKeepAliveLocks();
 
         Notification notification = buildNotification();
+
+        // If already running in foreground and this is a metadata update that doesn't need to elevate to mic,
+        // update the existing notification directly via NotificationManager to avoid Android 14-16 re-promotion issues.
+        boolean needsMicElevation = activeHasMic && hasMicrophonePermission() && !runningWithMicType;
+        if (running && ACTION_UPDATE.equals(action) && !needsMicElevation) {
+            try {
+                NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                if (manager != null) {
+                    manager.notify(NOTIFICATION_ID, notification);
+                    return START_STICKY;
+                }
+            } catch (Throwable ignored) {
+            }
+        }
+
         boolean started = startForegroundWithSafeType(notification);
         if (started) {
             running = true;
             return START_STICKY;
         }
 
+        // Last-resort minimal foreground notification so Android never throws
+        // RemoteServiceException("Context.startForegroundService() did not then call Service.startForeground()").
+        try {
+            Notification minimal = new NotificationCompat.Builder(this, CHANNEL_ID)
+                .setContentTitle("Alpha Mate")
+                .setContentText("Party Room audio active")
+                .setSmallIcon(R.drawable.ic_stat_party_voice)
+                .setOngoing(true)
+                .setSilent(true)
+                .build();
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIFICATION_ID, minimal, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            } else {
+                startForeground(NOTIFICATION_ID, minimal);
+            }
+            running = true;
+            runningWithMicType = false;
+            return START_STICKY;
+        } catch (Throwable ignored) {
+        }
+
         // If OS blocks starting foreground service completely, clean up gracefully without crashing.
         running = false;
+        runningWithMicType = false;
         releaseKeepAliveLocks();
         stopSelf();
         return START_NOT_STICKY;
     }
+
+    private static volatile boolean runningWithMicType = false;
 
     private boolean hasMicrophonePermission() {
         return ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
@@ -121,9 +160,10 @@ public class PartyVoiceForegroundService extends Service {
                 : ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
             try {
                 startForeground(NOTIFICATION_ID, notification, primaryType);
+                runningWithMicType = includeMic;
                 return true;
-            } catch (SecurityException micSecEx) {
-                // On Android 14+, if microphone type is restricted (e.g. OS permission revoked in background),
+            } catch (Throwable micEx) {
+                // On Android 14–16, if microphone type is restricted (e.g. OS permission revoked or background start),
                 // gracefully fall back to mediaPlayback so ongoing Party Room audio reception stays alive.
                 try {
                     startForeground(
@@ -131,12 +171,11 @@ public class PartyVoiceForegroundService extends Service {
                         notification,
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
                     );
+                    runningWithMicType = false;
                     return true;
-                } catch (Exception ignored) {
+                } catch (Throwable ignored) {
                     return false;
                 }
-            } catch (Exception ignored) {
-                return false;
             }
         }
 
@@ -146,12 +185,14 @@ public class PartyVoiceForegroundService extends Service {
                 : ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK;
             try {
                 startForeground(NOTIFICATION_ID, notification, serviceType);
+                runningWithMicType = includeMic;
                 return true;
-            } catch (Exception fallbackEx) {
+            } catch (Throwable fallbackEx) {
                 try {
                     startForeground(NOTIFICATION_ID, notification);
+                    runningWithMicType = false;
                     return true;
-                } catch (Exception ignored) {
+                } catch (Throwable ignored) {
                     return false;
                 }
             }
@@ -159,8 +200,9 @@ public class PartyVoiceForegroundService extends Service {
 
         try {
             startForeground(NOTIFICATION_ID, notification);
+            runningWithMicType = includeMic;
             return true;
-        } catch (Exception ignored) {
+        } catch (Throwable ignored) {
             return false;
         }
     }
@@ -299,12 +341,12 @@ public class PartyVoiceForegroundService extends Service {
         return new NotificationCompat.Builder(this, CHANNEL_ID)
             .setContentTitle(title)
             .setContentText(statusText)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_stat_party_voice)
             .setOngoing(true)
             .setSilent(true)
             .setOnlyAlertOnce(true)
             .setPriority(NotificationCompat.PRIORITY_LOW)
-            .setCategory(NotificationCompat.CATEGORY_CALL)
+            .setCategory(NotificationCompat.CATEGORY_SERVICE)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
             .setContentIntent(contentIntent)

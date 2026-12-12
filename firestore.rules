@@ -705,7 +705,12 @@ service cloud.firestore {
       allow create: if isSignedIn()
         && isValidId(edgeId)
         && isValidFollowEdge(request.resource.data, edgeId);
-      allow update: if false;
+      allow update: if isSignedIn()
+        && isValidId(edgeId)
+        && resource.data.followerId == request.auth.uid
+        && request.resource.data.followerId == resource.data.followerId
+        && request.resource.data.targetId == resource.data.targetId
+        && isValidFollowEdge(request.resource.data, edgeId);
       allow delete: if isSignedIn()
         && isValidId(edgeId)
         && resource.data.followerId == request.auth.uid;
@@ -1425,6 +1430,16 @@ service cloud.firestore {
             && 'id' in request.resource.data.host
             && request.resource.data.host.id == request.auth.uid
             && isCurrentUserAllowedForParty()
+          )
+          || (
+            'actingHostId' in resource.data
+            && resource.data.actingHostId == request.auth.uid
+            && 'isHostPresent' in resource.data
+            && resource.data.isHostPresent == false
+            && isCurrentUserAllowedForParty()
+            && !request.resource.data.diff(resource.data).affectedKeys().hasAny([
+              'host', 'moderatorIds', 'isPrivate', 'passwordVersion', 'ownerAway', 'actingHostId', 'actingHostName', 'isHostPresent'
+            ])
           )
           || (
             'moderatorIds' in resource.data

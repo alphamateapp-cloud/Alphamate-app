@@ -27,6 +27,26 @@ export function formatGiftNumber(value: number | string | null | undefined): str
 }
 
 /**
+ * Leaderboard score formatter:
+ * Scores reaching 1,000,000+ always display with 1 decimal place in M format
+ * (e.g., 1,000,000 -> 1.0M, 1,500,000 -> 1.5M, 2,000,000 -> 2.0M).
+ */
+export function formatLeaderboardScore(value: number | string | null | undefined): string {
+  const num = Number(value ?? 0);
+  if (!Number.isFinite(num)) return '0';
+  const abs = Math.abs(num);
+  const sign = num < 0 ? '-' : '';
+
+  if (abs >= 1_000_000_000) {
+    return `${sign}${(abs / 1_000_000_000).toFixed(1)}B`;
+  }
+  if (abs >= 1_000_000) {
+    return `${sign}${(abs / 1_000_000).toFixed(1)}M`;
+  }
+  return Math.round(num).toLocaleString();
+}
+
+/**
  * Compact stat formatter (supports both K and M for dense UI badges/podiums).
  */
 export function formatCompactNumber(value: number | string | null | undefined): string {

@@ -3,6 +3,7 @@ import { User } from '../../types';
 import { VipAvatarFrame } from '../brand/VipAvatarFrame';
 import { LevelBadgeIcon } from '../brand/LevelBadgeIcon';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
+import { formatLeaderboardScore } from '../../utils/numberFormat';
 import {
   Trophy,
   Crown,
@@ -106,7 +107,9 @@ export const TopGiversLeaderboard: React.FC<TopGiversLeaderboardProps> = ({
                 Top
               </span>
               <span className="text-[8px] text-zinc-300 font-bold truncate">
-                {totalSessionCoins >= 1000
+                {totalSessionCoins >= 1_000_000
+                  ? formatLeaderboardScore(totalSessionCoins)
+                  : totalSessionCoins >= 1000
                   ? `${(totalSessionCoins / 1000).toFixed(1)}k`
                   : totalSessionCoins}
               </span>
@@ -144,7 +147,9 @@ export const TopGiversLeaderboard: React.FC<TopGiversLeaderboardProps> = ({
 
                   {/* Coins formatted */}
                   <span className="text-[8px] font-extrabold text-amber-300">
-                    {giver.totalCoins >= 1000
+                    {giver.totalCoins >= 1_000_000
+                      ? formatLeaderboardScore(giver.totalCoins)
+                      : giver.totalCoins >= 1000
                       ? `${(giver.totalCoins / 1000).toFixed(0)}k`
                       : giver.totalCoins}
                   </span>
@@ -193,7 +198,7 @@ export const TopGiversLeaderboard: React.FC<TopGiversLeaderboardProps> = ({
 
               <div className="flex items-center gap-2">
                 <div className="px-2.5 py-1 rounded-full bg-amber-500/20 border border-amber-500/30 text-amber-300 text-xs font-black">
-                  💰 {totalSessionCoins.toLocaleString()}
+                  💰 {formatLeaderboardScore(totalSessionCoins)}
                 </div>
                 <button
                   onClick={() => setShowFullModal(false)}
@@ -235,7 +240,7 @@ export const TopGiversLeaderboard: React.FC<TopGiversLeaderboardProps> = ({
                           <LevelBadgeIcon level={top3[1].user.level ?? 0} size="xs" />
                         </div>
                         <span className="text-[10px] font-extrabold text-amber-400">
-                          {top3[1].totalCoins.toLocaleString()} 💰
+                          {formatLeaderboardScore(top3[1].totalCoins)} 💰
                         </span>
                         {/* Podium Box */}
                         <div className="w-full mt-2 h-16 rounded-t-xl bg-gradient-to-b from-slate-400/25 to-slate-700/40 border-t border-l border-r border-slate-300/40 flex items-center justify-center">
@@ -273,7 +278,7 @@ export const TopGiversLeaderboard: React.FC<TopGiversLeaderboardProps> = ({
                           <LevelBadgeIcon level={top3[0].user.level ?? 0} size="xs" />
                         </div>
                         <span className="text-[11px] font-black text-yellow-300">
-                          {top3[0].totalCoins.toLocaleString()} 💰
+                          {formatLeaderboardScore(top3[0].totalCoins)} 💰
                         </span>
                         {/* Podium Box */}
                         <div className="w-full mt-2 h-22 rounded-t-2xl bg-gradient-to-b from-amber-500/35 to-yellow-700/40 border-t border-l border-r border-amber-400/60 flex flex-col items-center justify-center shadow-[0_0_25px_rgba(251,191,36,0.3)]">
@@ -308,7 +313,7 @@ export const TopGiversLeaderboard: React.FC<TopGiversLeaderboardProps> = ({
                           <LevelBadgeIcon level={top3[2].user.level ?? 0} size="xs" />
                         </div>
                         <span className="text-[10px] font-extrabold text-amber-400">
-                          {top3[2].totalCoins.toLocaleString()} 💰
+                          {formatLeaderboardScore(top3[2].totalCoins)} 💰
                         </span>
                         {/* Podium Box */}
                         <div className="w-full mt-2 h-12 rounded-t-xl bg-gradient-to-b from-amber-700/25 to-amber-900/40 border-t border-l border-r border-amber-700/40 flex items-center justify-center">
@@ -386,7 +391,7 @@ export const TopGiversLeaderboard: React.FC<TopGiversLeaderboardProps> = ({
 
                         <div className="text-right shrink-0">
                           <div className="text-xs font-black text-amber-400">
-                            +{giver.totalCoins.toLocaleString()} 💰
+                            +{formatLeaderboardScore(giver.totalCoins)} 💰
                           </div>
                           <div className="text-[9px] text-zinc-400">Session</div>
                         </div>
@@ -415,7 +420,7 @@ export const TopGiversLeaderboard: React.FC<TopGiversLeaderboardProps> = ({
                     </div>
                     <div className="text-[10px] text-amber-300 font-bold">
                       {currentUserStats
-                        ? `${currentUserStats.totalCoins.toLocaleString()} Coins Contributed`
+                        ? `${formatLeaderboardScore(currentUserStats.totalCoins)} Coins Contributed`
                         : '0 Coins Contributed this session'}
                     </div>
                   </div>

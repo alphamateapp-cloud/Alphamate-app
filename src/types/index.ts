@@ -378,6 +378,9 @@ export interface PartyRoom {
   level?: 1 | 2 | 3 | 4;
   isActive?: boolean;
   isHostPresent?: boolean;
+  ownerAway?: boolean;
+  actingHostId?: string | null;
+  actingHostName?: string | null;
   hostLeftAtMs?: number | null;
   autoCloseAtMs?: number | null;
   lastHeartbeat?: any;

@@ -11,6 +11,7 @@ import {
 } from '../../services/adminModerationService';
 import { VerificationTicks } from '../badges/VerificationTicks';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
+import { LinkedBioText } from '../../utils/bioLinkHelper';
 import {
   X,
   Gift,
@@ -58,6 +59,7 @@ export interface UserActionSheetModalProps {
   onVisitProfile: (targetUser: User) => void;
   // Follow state
   isFollowing?: boolean;
+  followsMe?: boolean;
   onToggleFollow?: (targetUser: User) => void;
   currentUserId?: string;
 }
@@ -83,6 +85,7 @@ export const UserActionSheetModal: React.FC<UserActionSheetModalProps> = ({
   onDirectMessage,
   onVisitProfile,
   isFollowing = false,
+  followsMe = false,
   onToggleFollow,
   currentUserId,
 }) => {
@@ -292,10 +295,10 @@ export const UserActionSheetModal: React.FC<UserActionSheetModalProps> = ({
             </div>
           </div>
 
-          {/* Bio statement */}
+          {/* Bio statement with clickable external links */}
           {displayUser.bio && (
-            <p className="text-xs text-zinc-300 italic px-1 line-clamp-2">
-              "{displayUser.bio}"
+            <p dir="auto" className="text-xs text-zinc-300 italic px-1 leading-relaxed break-words whitespace-pre-wrap">
+              "<LinkedBioText text={displayUser.bio} />"
             </p>
           )}
 
@@ -313,17 +316,24 @@ export const UserActionSheetModal: React.FC<UserActionSheetModalProps> = ({
               <span>Send Gift</span>
             </button>
 
-            {/* 2. Follow / Follow Back */}
+            {/* 2. Follow / Follow Back / Following / Friends */}
             {!isMe ? (
               <button
                 onClick={() => onToggleFollow && onToggleFollow(displayUser)}
                 className={`h-11 rounded-xl font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
-                  isFollowing
-                    ? 'bg-zinc-800 text-zinc-300 border border-white/10 hover:bg-zinc-700'
+                  isFollowing && followsMe
+                    ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40 hover:bg-emerald-500/30'
+                    : isFollowing
+                    ? 'bg-zinc-800 text-zinc-200 border border-white/15 hover:bg-zinc-700'
                     : 'bg-emerald-600 hover:bg-emerald-500 text-white shadow-md shadow-emerald-600/30 active:scale-95'
                 }`}
               >
-                {isFollowing ? (
+                {isFollowing && followsMe ? (
+                  <>
+                    <UserCheck className="w-4 h-4 text-emerald-300" />
+                    <span>Friends</span>
+                  </>
+                ) : isFollowing ? (
                   <>
                     <UserCheck className="w-4 h-4 text-emerald-400" />
                     <span>Following</span>
@@ -331,7 +341,7 @@ export const UserActionSheetModal: React.FC<UserActionSheetModalProps> = ({
                 ) : (
                   <>
                     <UserPlus className="w-4 h-4" />
-                    <span>Follow Back</span>
+                    <span>{followsMe ? 'Follow Back' : 'Follow'}</span>
                   </>
                 )}
               </button>
