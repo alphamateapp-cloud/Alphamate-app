@@ -5,6 +5,7 @@ const RECONNECT_BASE_MS = 600;
 const RECONNECT_MAX_MS = 8000;
 const HEARTBEAT_MS = 4000;
 const ZOMBIE_SOCKET_TIMEOUT_MS = 10000;
+const BACKGROUND_ZOMBIE_SOCKET_TIMEOUT_MS = 45000;
 const CONNECT_HANDSHAKE_TIMEOUT_MS = 10000;
 const OUTBOX_TTL_MS = 60000;
 
@@ -203,6 +204,7 @@ class RealtimeSocketService {
     roomSessionId?: string;
     accessToken?: string;
   } | null = null;
+  private activeRoomPresenceState: 'foreground' | 'background' = 'foreground';
 
   private lastRoomSeqByKey = new Map<string, number>();
   private pendingOutbox: Array<{ payload: Record<string, any>; queuedAtMs: number }> = [];
@@ -234,15 +236,32 @@ class RealtimeSocketService {
     const recoverNow = () => {
       if (this.manuallyDisconnected || !auth.currentUser) return;
       if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const zombieLimitMs =
+        this.activeRoomPresenceState === 'background'
+          ? BACKGROUND_ZOMBIE_SOCKET_TIMEOUT_MS
+          : ZOMBIE_SOCKET_TIMEOUT_MS;
       const isZombie =
         this.ws &&
         this.ws.readyState === WebSocket.OPEN &&
         this.lastServerActivityAt > 0 &&
-        Date.now() - this.lastServerActivityAt > ZOMBIE_SOCKET_TIMEOUT_MS;
+        Date.now() - this.lastServerActivityAt > zombieLimitMs;
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.isAuthed || isZombie) {
         void this.forceReconnect();
       } else {
         this.sendRaw({ type: 'ping' });
+        // Re-sync room sequence/seats after foreground return if inside an active Party Room
+        if (this.activeJoinedRoom?.roomType === 'party') {
+          const roomKey = `party:${this.activeJoinedRoom.roomId}`;
+          const lastSeq = this.lastRoomSeqByKey.get(roomKey) ?? 0;
+          this.requestRoomSync(
+            'party',
+            this.activeJoinedRoom.roomId,
+            Math.max(1, lastSeq + 1),
+            Math.max(1, lastSeq + 60),
+            lastSeq,
+            this.activeJoinedRoom.roomSessionId
+          );
+        }
       }
     };
 
@@ -250,6 +269,23 @@ class RealtimeSocketService {
       if (!this.activeJoinedRoom) return;
       if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isAuthed) {
         try {
+          // CRITICAL: For Party Rooms, pagehide/beforeunload occurs on Android app-switch/minimize!
+          // NEVER send explicit room:leave on backgrounding — instead signal presenceState='background'
+          // so seats, audio, and host ownership stay 100% protected while minimized.
+          if (this.activeJoinedRoom.roomType === 'party') {
+            this.activeRoomPresenceState = 'background';
+            this.ws.send(
+              JSON.stringify({
+                type: 'room:presence_state',
+                roomType: 'party',
+                roomId: this.activeJoinedRoom.roomId,
+                state: 'background',
+                isHost: Boolean(this.activeJoinedRoom.profile?.isHost),
+              })
+            );
+            return;
+          }
+          // Preserve existing Solo Live behavior
           this.ws.send(
             JSON.stringify({
               type: 'room:leave',
@@ -258,7 +294,7 @@ class RealtimeSocketService {
             })
           );
         } catch {
-          // ignore — server heartbeat + 5s grace window handles ungraceful termination
+          // ignore
         }
       }
     };
@@ -274,9 +310,60 @@ class RealtimeSocketService {
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {
+          if (this.activeJoinedRoom?.roomType === 'party') {
+            this.setRoomPresenceState('party', this.activeJoinedRoom.roomId, 'foreground', {
+              isHost: Boolean(this.activeJoinedRoom.profile?.isHost),
+            });
+          }
           recoverNow();
+        } else if (document.visibilityState === 'hidden' && this.activeJoinedRoom?.roomType === 'party') {
+          this.setRoomPresenceState('party', this.activeJoinedRoom.roomId, 'background', {
+            isHost: Boolean(this.activeJoinedRoom.profile?.isHost),
+          });
         }
       });
+    }
+  }
+
+  public setRoomPresenceState(
+    roomType: 'live' | 'party',
+    roomId: string,
+    state: 'foreground' | 'background',
+    meta?: { isHost?: boolean; isSeated?: boolean }
+  ): void {
+    if (!roomId) return;
+    this.activeRoomPresenceState = state;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isAuthed) {
+      this.sendRaw({
+        type: 'room:presence_state',
+        roomType,
+        roomId,
+        state,
+        ...(typeof meta?.isHost === 'boolean' ? { isHost: meta.isHost } : {}),
+        ...(typeof meta?.isSeated === 'boolean' ? { isSeated: meta.isSeated } : {}),
+      });
+    }
+  }
+
+  public verifyAndRecoverConnection(): void {
+    if (this.manuallyDisconnected || !auth.currentUser) return;
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+    if (!this.ws || this.ws.readyState !== WebSocket.OPEN || !this.isAuthed) {
+      void this.forceReconnect();
+      return;
+    }
+    this.sendRaw({ type: 'ping' });
+    if (this.activeJoinedRoom?.roomType === 'party') {
+      const roomKey = `party:${this.activeJoinedRoom.roomId}`;
+      const lastSeq = this.lastRoomSeqByKey.get(roomKey) ?? 0;
+      this.requestRoomSync(
+        'party',
+        this.activeJoinedRoom.roomId,
+        Math.max(1, lastSeq + 1),
+        Math.max(1, lastSeq + 60),
+        lastSeq,
+        this.activeJoinedRoom.roomSessionId
+      );
     }
   }
 
@@ -463,10 +550,14 @@ class RealtimeSocketService {
     if (this.pingTimer) clearInterval(this.pingTimer);
     this.pingTimer = setInterval(() => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
-      // Detect zombie half-open cellular TCP sockets where readyState stays OPEN but server is unreachable
+      // Detect zombie half-open cellular TCP sockets while tolerating Android background timer jitter
+      const zombieLimitMs =
+        this.activeRoomPresenceState === 'background'
+          ? BACKGROUND_ZOMBIE_SOCKET_TIMEOUT_MS
+          : ZOMBIE_SOCKET_TIMEOUT_MS;
       if (
         this.lastServerActivityAt > 0 &&
-        Date.now() - this.lastServerActivityAt > ZOMBIE_SOCKET_TIMEOUT_MS
+        Date.now() - this.lastServerActivityAt > zombieLimitMs
       ) {
         void this.forceReconnect();
         return;
@@ -586,6 +677,7 @@ class RealtimeSocketService {
         roomType: this.activeJoinedRoom.roomType,
         roomId: this.activeJoinedRoom.roomId,
         profile: this.activeJoinedRoom.profile,
+        presenceState: this.activeRoomPresenceState,
         ...(typeof this.activeJoinedRoom.initialHeartCount === 'number'
           ? { initialHeartCount: this.activeJoinedRoom.initialHeartCount }
           : {}),
@@ -831,12 +923,15 @@ class RealtimeSocketService {
   ): void {
     if (!roomId) return;
     this.activeJoinedRoom = { roomType, roomId, profile, initialHeartCount, roomSessionId, accessToken };
+    this.activeRoomPresenceState =
+      typeof document !== 'undefined' && document.visibilityState === 'hidden' ? 'background' : 'foreground';
     this.lastRoomSeqByKey.delete(`${roomType}:${roomId}`);
     this.sendAuthed({
       type: 'room:join',
       roomType,
       roomId,
       profile,
+      presenceState: this.activeRoomPresenceState,
       ...(typeof initialHeartCount === 'number' ? { initialHeartCount } : {}),
       ...(roomSessionId ? { roomSessionId } : {}),
       ...(accessToken ? { accessToken } : {}),
@@ -848,6 +943,7 @@ class RealtimeSocketService {
     this.lastRoomSeqByKey.delete(`${roomType}:${roomId}`);
     if (this.activeJoinedRoom?.roomType === roomType && this.activeJoinedRoom?.roomId === roomId) {
       this.activeJoinedRoom = null;
+      this.activeRoomPresenceState = 'foreground';
     }
     if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isAuthed) {
       this.sendRaw({ type: 'room:leave', roomType, roomId });

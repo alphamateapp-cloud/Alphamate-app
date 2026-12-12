@@ -467,35 +467,64 @@ export function createCompressionMiddleware(options = {}) {
 /**
  * Lightweight response latency header (Server-Timing) & API metrics collector.
  */
+const STREAMING_OR_UPLOAD_PATH_RE =
+  /^\/api\/(?:music\/(?:proxy|audius\/|deezer\/)|gifts\/media-proxy|reels\/upload(?:$|-))/i;
+
+const LATENCY_RING_CAPACITY = 250;
+const recentApiLatenciesMs = [];
+
 const apiLatencyStats = {
   totalRequests: 0,
   slowRequests: 0,
   avgMs: 0,
+  p50Ms: 0,
+  p95Ms: 0,
   maxMs: 0,
+  streamingOrUploadRequests: 0,
 };
+
+function computePercentile(sortedValues, percentile) {
+  if (!sortedValues.length) return 0;
+  const idx = Math.min(
+    sortedValues.length - 1,
+    Math.max(0, Math.ceil((percentile / 100) * sortedValues.length) - 1)
+  );
+  return Math.round(sortedValues[idx] * 10) / 10;
+}
 
 export function createPerformanceMetricsMiddleware() {
   return function performanceMetricsMiddleware(req, res, next) {
     const start = process.hrtime.bigint();
     const originalWriteHead = res.writeHead.bind(res);
+    let recorded = false;
     res.writeHead = function patchedWriteHead(...args) {
-      const elapsedMs = Number(process.hrtime.bigint() - start) / 1_000_000;
-      const rounded = Math.round(elapsedMs * 10) / 10;
-      if (!res.headersSent) {
-        try {
-          res.setHeader('Server-Timing', `app;dur=${rounded}`);
-        } catch {
-          // ignore
+      if (!recorded) {
+        recorded = true;
+        const elapsedMs = Number(process.hrtime.bigint() - start) / 1_000_000;
+        const rounded = Math.round(elapsedMs * 10) / 10;
+        if (!res.headersSent) {
+          try {
+            res.setHeader('Server-Timing', `app;dur=${rounded}`);
+          } catch {
+            // ignore
+          }
         }
-      }
-      if (req.path?.startsWith('/api/')) {
-        apiLatencyStats.totalRequests += 1;
-        apiLatencyStats.avgMs =
-          apiLatencyStats.totalRequests === 1
-            ? rounded
-            : Math.round((apiLatencyStats.avgMs * 0.92 + rounded * 0.08) * 10) / 10;
-        if (rounded > apiLatencyStats.maxMs) apiLatencyStats.maxMs = rounded;
-        if (rounded > 800) apiLatencyStats.slowRequests += 1;
+        const path = req.path || '';
+        if (path.startsWith('/api/')) {
+          if (STREAMING_OR_UPLOAD_PATH_RE.test(path)) {
+            apiLatencyStats.streamingOrUploadRequests += 1;
+          } else {
+            apiLatencyStats.totalRequests += 1;
+            recentApiLatenciesMs.push(rounded);
+            if (recentApiLatenciesMs.length > LATENCY_RING_CAPACITY) {
+              recentApiLatenciesMs.shift();
+            }
+            const sum = recentApiLatenciesMs.reduce((acc, v) => acc + v, 0);
+            apiLatencyStats.avgMs = Math.round((sum / recentApiLatenciesMs.length) * 10) / 10;
+            if (rounded > apiLatencyStats.maxMs) apiLatencyStats.maxMs = rounded;
+            if (rounded > 800) apiLatencyStats.slowRequests += 1;
+          }
+        }
       }
       return originalWriteHead(...args);
     };
@@ -505,9 +534,15 @@ export function createPerformanceMetricsMiddleware() {
 
 export function getBackendPerformanceSnapshot() {
   const mem = process.memoryUsage();
+  const sorted = recentApiLatenciesMs.length ? [...recentApiLatenciesMs].sort((a, b) => a - b) : [];
   return {
     cache: serverCache.getMetrics(),
-    apiLatency: { ...apiLatencyStats },
+    apiLatency: {
+      ...apiLatencyStats,
+      p50Ms: computePercentile(sorted, 50),
+      p95Ms: computePercentile(sorted, 95),
+      sampleWindow: sorted.length,
+    },
     memoryMb: {
       rss: Math.round((mem.rss / (1024 * 1024)) * 10) / 10,
       heapUsed: Math.round((mem.heapUsed / (1024 * 1024)) * 10) / 10,

@@ -71,6 +71,7 @@ class AgoraPartyEngine {
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
   private inflightTokenRefresh: Promise<string | null> | null = null;
+  private tokenExpiresAtMs = 0;
   private activeVoicePreset: VoiceFilterPresetId = 'normal';
   private networkStats = {
     txQuality: 0,
@@ -262,6 +263,8 @@ class AgoraPartyEngine {
               uid: number;
               token: string;
               canPublish: boolean;
+              ttlSeconds?: number;
+              expiresAt?: number;
             };
           }
 
@@ -491,6 +494,10 @@ class AgoraPartyEngine {
         try {
           const payload = await this.fetchPartyToken(roomId, this.canPublish && !this.listenOnly, true);
           if (this.manualStop || this.roomId !== roomId) return null;
+          this.tokenExpiresAtMs =
+            typeof payload.expiresAt === 'number' && payload.expiresAt > Date.now()
+              ? payload.expiresAt
+              : Date.now() + Math.max(300, Number(payload.ttlSeconds) || 3600) * 1000;
           if (agoraPartyNative.isAvailable()) {
             await agoraPartyNative.renewToken(payload.token);
           } else if (this.webClient && this.webJoined) {
@@ -591,6 +598,32 @@ class AgoraPartyEngine {
     options: StartOptions,
     isReconnect: boolean
   ): Promise<void> {
+    // Prevent duplicate engine/channel teardown when already connected to the exact same Party Room
+    // (for example on Android foreground resume or component state refresh).
+    const alreadyInSameRoom =
+      !isReconnect &&
+      !this.manualStop &&
+      this.roomId === roomId &&
+      this.userId === userId &&
+      (this.networkStats.connectionState === 'connected' ||
+        this.networkStats.connectionState === 'connecting' ||
+        (!agoraPartyNative.isAvailable() && this.webJoined && this.webClient !== null));
+
+    if (alreadyInSameRoom) {
+      this.callbacks = options;
+      this.currentOptions = options;
+      if (options.roomParticipants) {
+        this.syncRoomParticipants(roomId, options.roomParticipants);
+      }
+      if (this.listenOnly !== listenOnly) {
+        await this.setPartySpeakingModeInternal(roomId, userId, !listenOnly, isMuted, options.profile);
+      } else if (this.muted !== (isMuted || !this.canPublish)) {
+        await this.toggleMicrophone(!(isMuted || !this.canPublish));
+      }
+      this.resumeAudioPlayback();
+      return;
+    }
+
     await this.stopPartyVoiceInternal(undefined, true, false);
     if (this.manualStop) return;
 
@@ -615,6 +648,10 @@ class AgoraPartyEngine {
     const payload = await this.fetchPartyToken(roomId, !listenOnly, isReconnect);
     if (this.manualStop || this.roomId !== roomId) return;
 
+    this.tokenExpiresAtMs =
+      typeof payload.expiresAt === 'number' && payload.expiresAt > Date.now()
+        ? payload.expiresAt
+        : Date.now() + Math.max(300, Number(payload.ttlSeconds) || 3600) * 1000;
     this.canPublish = Boolean(payload.canPublish) && !listenOnly;
     this.muted = isMuted || !this.canPublish;
 
@@ -1104,8 +1141,18 @@ class AgoraPartyEngine {
     this.callbacks.onConnectionStateChange?.('connected');
   }
 
+  public updateSessionMeta(meta: { roomTitle?: string; isHost?: boolean; active?: boolean }) {
+    if (!agoraPartyNative.isAvailable()) return;
+    agoraPartyNative.updateSessionMeta(meta).catch(() => {});
+  }
+
   public resumeAudioPlayback() {
-    if (agoraPartyNative.isAvailable()) return;
+    if (agoraPartyNative.isAvailable()) {
+      if (!this.manualStop && this.roomId) {
+        agoraPartyNative.ensureBackgroundAudioAlive().catch(() => {});
+      }
+      return;
+    }
     this.webRemoteAudioTracks.forEach((track) => {
       try {
         track.setVolume(this.speakerEnabled ? 100 : 0);
@@ -1114,6 +1161,39 @@ class AgoraPartyEngine {
         // ignore autoplay errors until next gesture
       }
     });
+  }
+
+  /**
+   * Called when returning from background or regaining network connectivity.
+   * Preserves healthy active Agora sessions, proactively renews near-expiring tokens,
+   * re-asserts native audio routing/focus, and only reconnects if truly disconnected.
+   */
+  public async handleForegroundResume(roomId: string, reason = 'Returned to foreground') {
+    if (this.manualStop || !roomId || this.roomId !== roomId || !this.userId) return;
+
+    this.resumeAudioPlayback();
+
+    // Proactively renew token if within 3 minutes of expiry after a long background session
+    if (this.tokenExpiresAtMs > 0 && Date.now() >= this.tokenExpiresAtMs - 180_000) {
+      void this.renewSessionToken(roomId, false);
+    }
+
+    if (agoraPartyNative.isAvailable()) {
+      try {
+        const status = await agoraPartyNative.getEngineStatus();
+        if (this.manualStop || this.roomId !== roomId) return;
+        if (!status.inChannel && !this.reconnectTimer && this.networkStats.connectionState !== 'connecting') {
+          this.reconnectAttempt = 0;
+          this.scheduleReconnect(`${reason} — native channel dropped`);
+          return;
+        }
+        await agoraPartyNative.ensureBackgroundAudioAlive().catch(() => {});
+      } catch {
+        // Fall through to standard state check
+      }
+    }
+
+    this.recoverConnectionIfNeeded(roomId, reason);
   }
 
   /**
@@ -1469,6 +1549,7 @@ class AgoraPartyEngine {
       this.userId = null;
       this.canPublish = false;
       this.muted = true;
+      this.tokenExpiresAtMs = 0;
       this.networkStats = {
         txQuality: 0,
         rxQuality: 0,

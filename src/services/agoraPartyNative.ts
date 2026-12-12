@@ -14,6 +14,16 @@ export type AgoraPartyNativeEventName =
   | 'networkQuality'
   | 'error';
 
+export interface AgoraPartyNativeStatus {
+  initialized: boolean;
+  inChannel: boolean;
+  channel: string;
+  uid: number;
+  isPublishing: boolean;
+  userMuted: boolean;
+  foregroundServiceRunning: boolean;
+}
+
 export interface AgoraPartyNativePlugin {
   initialize(options: { appId: string }): Promise<{ initialized: boolean }>;
   join(options: { channel: string; token: string; uid: number; publish: boolean }): Promise<{ accepted: boolean; channel: string; uid: number }>;
@@ -22,6 +32,13 @@ export interface AgoraPartyNativePlugin {
   renewToken(options: { token: string }): Promise<{ renewed: boolean }>;
   setSpeaker(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
   setVoiceEffect(options: { preset: string }): Promise<{ preset: string }>;
+  updateSessionMeta(options: {
+    roomTitle?: string;
+    isHost?: boolean;
+    active?: boolean;
+  }): Promise<{ updated: boolean; foregroundServiceRunning: boolean }>;
+  ensureBackgroundAudioAlive(): Promise<{ active: boolean; foregroundServiceRunning: boolean }>;
+  getEngineStatus(): Promise<AgoraPartyNativeStatus>;
   leave(): Promise<{ left: boolean }>;
   destroy(): Promise<{ destroyed: boolean }>;
   addListener(eventName: AgoraPartyNativeEventName, listenerFunc: (event: any) => void): Promise<PluginListenerHandle>;
@@ -39,6 +56,10 @@ export const agoraPartyNative = {
   renewToken: (token: string) => NativeAgoraParty.renewToken({ token }),
   setSpeaker: (enabled: boolean) => NativeAgoraParty.setSpeaker({ enabled }),
   setVoiceEffect: (preset: string) => NativeAgoraParty.setVoiceEffect({ preset }),
+  updateSessionMeta: (options: { roomTitle?: string; isHost?: boolean; active?: boolean }) =>
+    NativeAgoraParty.updateSessionMeta(options),
+  ensureBackgroundAudioAlive: () => NativeAgoraParty.ensureBackgroundAudioAlive(),
+  getEngineStatus: () => NativeAgoraParty.getEngineStatus(),
   leave: () => NativeAgoraParty.leave(),
   destroy: () => NativeAgoraParty.destroy(),
   addListener: NativeAgoraParty.addListener.bind(NativeAgoraParty),

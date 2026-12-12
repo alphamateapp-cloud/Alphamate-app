@@ -68,6 +68,77 @@ public class MainActivity extends BridgeActivity {
     public void onResume() {
         super.onResume();
         configureSafeAreaSystemBars();
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                WebView webView = this.bridge.getWebView();
+                webView.onResume();
+                webView.resumeTimers();
+            }
+        } catch (Exception ignored) {
+            // ignore
+        }
+        dispatchAppLifecycleToWeb("foreground");
+    }
+
+    @Override
+    public void onPause() {
+        super.onPause();
+        // CRITICAL: While a Party Room is active, NEVER let WebView timers pause so WebSocket
+        // heartbeats, seat sync, and room presence stay alive seamlessly in the background.
+        if (PartyVoiceForegroundService.isRunning()) {
+            try {
+                if (this.bridge != null && this.bridge.getWebView() != null) {
+                    WebView webView = this.bridge.getWebView();
+                    webView.onResume();
+                    webView.resumeTimers();
+                }
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+    }
+
+    @Override
+    public void onStop() {
+        boolean partyRunning = PartyVoiceForegroundService.isRunning();
+        dispatchAppLifecycleToWeb("background");
+        super.onStop();
+        if (partyRunning) {
+            try {
+                if (this.bridge != null && this.bridge.getWebView() != null) {
+                    this.bridge.getWebView().resumeTimers();
+                }
+            } catch (Exception ignored) {
+                // ignore
+            }
+        }
+    }
+
+    private void dispatchAppLifecycleToWeb(String state) {
+        try {
+            if (this.bridge != null && this.bridge.getWebView() != null) {
+                final WebView webView = this.bridge.getWebView();
+                final boolean partyActive = PartyVoiceForegroundService.isRunning();
+                final String safeState = "foreground".equals(state) ? "foreground" : "background";
+                final String js =
+                    "(function(){try{window.dispatchEvent(new CustomEvent('alphamate:lifecycle',{detail:{state:'" +
+                    safeState +
+                    "',partyActive:" +
+                    (partyActive ? "true" : "false") +
+                    ",ts:" +
+                    System.currentTimeMillis() +
+                    "}}));}catch(e){}})();";
+                webView.post(() -> {
+                    try {
+                        webView.evaluateJavascript(js, null);
+                    } catch (Exception ignored) {
+                        // ignore transient WebView lifecycle state
+                    }
+                });
+            }
+        } catch (Exception ignored) {
+            // ignore
+        }
     }
 
     @Override
@@ -80,6 +151,15 @@ public class MainActivity extends BridgeActivity {
             }
         } catch (Exception ignored) {
             // ignore
+        }
+        // Only stop Party foreground service if the Activity is genuinely finishing (explicit app close),
+        // NEVER during configuration changes or background transitions.
+        if (isFinishing() && PartyVoiceForegroundService.isRunning()) {
+            try {
+                stopService(new android.content.Intent(this, PartyVoiceForegroundService.class));
+            } catch (Exception ignored) {
+                // ignore
+            }
         }
         super.onDestroy();
     }

@@ -64,6 +64,7 @@ import { clearPartyRoomCommentHistory, sendPartyRoomMessage, subscribeToPartyRoo
 import { enterPartyPictureInPicture, setPartyPictureInPictureEnabled } from '../services/partyPictureInPicture';
 import { realtimeSocket, RealtimeViewerProfile } from '../services/realtimeSocket';
 import { partyRoomDataService } from '../services/partyRoomDataService';
+import { partyBackgroundLifecycle } from '../services/partyBackgroundLifecycle';
 import { partyMusicPlayer } from '../services/partyMusicPlayer';
 import { sanitizePartyMusicTrackForFirestore } from '../services/partyMusicService';
 import { DEFAULT_AVATAR_URL, getHdImageUrl, isValidAvatarUrl, safeImageSrc } from '../utils/imageHd';
@@ -2238,6 +2239,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     const roomId = activePartyRoom?.id;
     if (!roomId || !isHost) return;
 
+    const lastHostFsHeartbeatAtRef = { current: Date.now() };
     updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
 
     const wsHeartbeat = setInterval(() => {
@@ -2254,8 +2256,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }, 6_000);
 
     const fsHeartbeat = setInterval(() => {
+      // Avoid redundant Firestore writes while backgrounded; WS background presence keeps room alive,
+      // and foreground resume immediately refreshes Firestore if stale.
+      if (partyBackgroundLifecycle.isCurrentlyBackgrounded()) return;
+      const now = Date.now();
+      if (now - lastHostFsHeartbeatAtRef.current < 14_000) return;
+      lastHostFsHeartbeatAtRef.current = now;
       updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
-    }, 10_000);
+    }, 15_000);
 
     return () => {
       clearInterval(wsHeartbeat);
@@ -4033,50 +4041,48 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       }
     });
 
-    const handlePageHide = () => {
-      if (activePartyRoom.host?.id === effectiveUserId) {
-        const leftAtMs = Date.now();
-        const closeAtMs = leftAtMs + HOST_LEFT_AUTO_CLOSE_MS;
-        realtimeSocket.sendRoomSignal('party', roomId, {
-          type: 'host_left',
-          hostLeftAtMs: leftAtMs,
-          autoCloseAtMs: closeAtMs,
-        });
-        realtimeSocket.announcePartyRoom({
-          id: roomId,
-          ...(roomSessionId ? { sessionId: roomSessionId } : {}),
-          isHostPresent: false,
-          hostLeftAtMs: leftAtMs,
-          autoCloseAtMs: closeAtMs,
-          lastSeenAtMs: leftAtMs,
-        });
-        updatePartyRoomFields(roomId, {
-          isHostPresent: false,
-          hostLeftAtMs: leftAtMs,
-          autoCloseAtMs: closeAtMs,
-          lastSeenAtMs: leftAtMs,
-        }).catch(() => {});
-      }
-      partyRoomDataService.leavePartyRoom(roomId);
-      agoraPartyEngine.stopPartyVoice(roomId, true).catch(() => {});
-    };
+    // Register Party Room with the centralized Background Lifecycle Manager:
+    // Minimizing the app, switching apps, or locking the screen NEVER leaves the room,
+    // NEVER stops Agora voice, NEVER releases seats, and NEVER triggers host auto-close!
+    partyBackgroundLifecycle.activatePartyRoom({
+      roomId,
+      roomSessionId,
+      roomTitle: activePartyRoom.title || 'Alpha Mate Party Room',
+      isHost: isUserHost,
+      isSeated: isUserHost || userSeatIndexRef.current !== null,
+      isMuted: isUserHost ? isHostMicMutedRef.current : isMicMutedRef.current,
+      onForegroundResume: () => {
+        if (cancelled) return;
+        unlockAllRemoteAudioPlayback().catch(() => {});
+        if (isSpeakerOnRef.current) {
+          agoraPartyEngine.setSpeaker(true).catch(() => {});
+        }
+        if (isUserHost) {
+          realtimeSocket.announcePartyRoom({
+            id: roomId,
+            ...(roomSessionId ? { sessionId: roomSessionId } : {}),
+            isActive: true,
+            isHostPresent: true,
+            hostLeftAtMs: null,
+            autoCloseAtMs: null,
+            activeViewers: Math.max(1, activeViewersRef.current),
+            lastSeenAtMs: Date.now(),
+          });
+          updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
+        }
+      },
+    });
+
     const handleNetworkOnline = () => {
       if (cancelled) return;
-      agoraPartyEngine.recoverConnectionIfNeeded(roomId, 'Network restored');
+      void agoraPartyEngine.handleForegroundResume(roomId, 'Network restored');
       unlockAllRemoteAudioPlayback().catch(() => {});
     };
-    const handleVisibilityChange = () => {
-      if (cancelled || document.visibilityState !== 'visible') return;
-      agoraPartyEngine.recoverConnectionIfNeeded(roomId, 'Returned to foreground');
-      unlockAllRemoteAudioPlayback().catch(() => {});
-    };
-    window.addEventListener('pagehide', handlePageHide);
-    window.addEventListener('beforeunload', handlePageHide);
     window.addEventListener('online', handleNetworkOnline);
-    document.addEventListener('visibilitychange', handleVisibilityChange);
 
     return () => {
       cancelled = true;
+      partyBackgroundLifecycle.deactivatePartyRoom(roomId);
       unsubWsPartyRoom();
       partyRoomDataService.leavePartyRoom(roomId);
       if (startupRetryTimerRef.current) {
@@ -4091,13 +4097,22 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         clearTimeout(joinNotificationTimerRef.current);
         joinNotificationTimerRef.current = null;
       }
-      window.removeEventListener('pagehide', handlePageHide);
-      window.removeEventListener('beforeunload', handlePageHide);
       window.removeEventListener('online', handleNetworkOnline);
-      document.removeEventListener('visibilitychange', handleVisibilityChange);
       agoraPartyEngine.stopPartyVoice(roomId).catch(() => {});
     };
   }, [activePartyRoom?.id, activePartyRoom?.sessionId, effectiveUserId, partyVoiceRetryToken]);
+
+  // Keep Android foreground notification metadata synced whenever seat/mute/title changes
+  useEffect(() => {
+    const roomId = activePartyRoom?.id;
+    if (!roomId) return;
+    partyBackgroundLifecycle.updatePartyRoomMeta(roomId, {
+      roomTitle: activePartyRoom.title || 'Alpha Mate Party Room',
+      isHost,
+      isSeated: isHost || userSeatIndex !== null,
+      isMuted: isHost ? isHostMicMuted : isMicMuted,
+    });
+  }, [activePartyRoom?.id, activePartyRoom?.title, isHost, userSeatIndex, isHostMicMuted, isMicMuted]);
 
   // 1b. Auto-resume room audio whenever returning from Keep mode / Profile / Settings / Wallet
   const prevMinimizedRef = useRef<boolean>(isPartyMinimized);

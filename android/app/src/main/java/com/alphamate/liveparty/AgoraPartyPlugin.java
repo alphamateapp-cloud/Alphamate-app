@@ -44,6 +44,8 @@ public class AgoraPartyPlugin extends Plugin {
     private volatile boolean mutedForAudioFocus = false;
     private volatile boolean desiredSpeakerphone = true;
     private volatile int lastMeasuredRttMs = -1;
+    private volatile String activeRoomTitle = "Alpha Mate Party Room";
+    private volatile boolean activeIsHost = false;
     private final AtomicBoolean joining = new AtomicBoolean(false);
 
     private AudioFocusRequest audioFocusRequest = null;
@@ -381,9 +383,20 @@ public class AgoraPartyPlugin extends Plugin {
         if (ctx == null) return;
         try {
             Intent intent = new Intent(ctx, PartyVoiceForegroundService.class);
-            if (shouldRun && hasMicrophonePermission()) {
+            if (shouldRun) {
+                boolean hasMic = isPublishing && hasMicrophonePermission();
+                intent.setAction(
+                    PartyVoiceForegroundService.isRunning()
+                        ? PartyVoiceForegroundService.ACTION_UPDATE
+                        : PartyVoiceForegroundService.ACTION_START
+                );
+                intent.putExtra(PartyVoiceForegroundService.EXTRA_ROOM_TITLE, activeRoomTitle);
+                intent.putExtra(PartyVoiceForegroundService.EXTRA_IS_HOST, activeIsHost);
+                intent.putExtra(PartyVoiceForegroundService.EXTRA_HAS_MIC, hasMic);
+                intent.putExtra(PartyVoiceForegroundService.EXTRA_IS_MUTED, userMuted || !hasMic);
                 ContextCompat.startForegroundService(ctx, intent);
             } else {
+                intent.setAction(PartyVoiceForegroundService.ACTION_STOP);
                 ctx.stopService(intent);
             }
         } catch (Exception ignored) {
@@ -520,7 +533,9 @@ public class AgoraPartyPlugin extends Plugin {
                 call.reject("Agora joinChannel failed: " + result, "AGORA_JOIN_FAILED");
                 return;
             }
-            updateForegroundService(publish);
+            // Start/refresh foreground service for ALL active Party Room participants
+            // (hosts, seated guests, AND audience listeners) while the app is in the foreground.
+            updateForegroundService(true);
             applyOptimalAudioRoute(currentEngine);
             JSObject out = new JSObject();
             out.put("accepted", true);
@@ -583,6 +598,9 @@ public class AgoraPartyPlugin extends Plugin {
         }
         if (!muted) {
             applyOptimalAudioRoute(currentEngine);
+        }
+        if (currentChannel != null) {
+            updateForegroundService(true);
         }
         JSObject out = new JSObject();
         out.put("muted", muted);
@@ -649,9 +667,76 @@ public class AgoraPartyPlugin extends Plugin {
             userMuted = true;
             currentEngine.muteLocalAudioStream(true);
         }
-        updateForegroundService(enabled);
+        // Keep foreground service alive when stepping down from a seat to audience (never stop on seat vacate!).
+        if (currentChannel != null) {
+            updateForegroundService(true);
+        }
         JSObject out = new JSObject();
         out.put("enabled", enabled);
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void updateSessionMeta(PluginCall call) {
+        String roomTitle = call.getString("roomTitle", null);
+        if (roomTitle != null && !roomTitle.trim().isEmpty()) {
+            activeRoomTitle = roomTitle.trim();
+        }
+        if (call.hasOption("isHost")) {
+            activeIsHost = call.getBoolean("isHost", activeIsHost);
+        }
+        boolean keepServiceActive = call.getBoolean("active", currentChannel != null);
+        if (keepServiceActive) {
+            updateForegroundService(true);
+        }
+        JSObject out = new JSObject();
+        out.put("updated", true);
+        out.put("foregroundServiceRunning", PartyVoiceForegroundService.isRunning());
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void ensureBackgroundAudioAlive(PluginCall call) {
+        RtcEngine currentEngine;
+        String ch;
+        synchronized (engineLock) {
+            currentEngine = engine;
+            ch = currentChannel;
+        }
+        if (currentEngine != null && ch != null) {
+            try {
+                requestPartyAudioFocus();
+                applyOptimalAudioRoute(currentEngine);
+                if (isPublishing && !userMuted && !mutedForAudioFocus) {
+                    currentEngine.muteLocalAudioStream(false);
+                }
+                updateForegroundService(true);
+            } catch (Exception ignored) {}
+        }
+        JSObject out = new JSObject();
+        out.put("active", currentEngine != null && ch != null);
+        out.put("foregroundServiceRunning", PartyVoiceForegroundService.isRunning());
+        call.resolve(out);
+    }
+
+    @PluginMethod
+    public void getEngineStatus(PluginCall call) {
+        boolean initialized;
+        String ch;
+        int uid;
+        synchronized (engineLock) {
+            initialized = engine != null;
+            ch = currentChannel;
+            uid = localUid;
+        }
+        JSObject out = new JSObject();
+        out.put("initialized", initialized);
+        out.put("inChannel", ch != null && !ch.isEmpty());
+        out.put("channel", ch != null ? ch : "");
+        out.put("uid", uid);
+        out.put("isPublishing", isPublishing);
+        out.put("userMuted", userMuted);
+        out.put("foregroundServiceRunning", PartyVoiceForegroundService.isRunning());
         call.resolve(out);
     }
 

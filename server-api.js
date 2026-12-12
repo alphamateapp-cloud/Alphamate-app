@@ -370,6 +370,76 @@ export function createApiApp() {
   let healthCache = null;
   let healthCacheExpiresAt = 0;
   let healthRefreshInFlight = null;
+  let lastSfuRuntimeSuccessAtMs = 0;
+  const SFU_RUNTIME_TRUST_WINDOW_MS = 15 * 60 * 1000;
+
+  async function probeCloudflareSfuHealth() {
+    if (!REALTIME_SFU_APP_ID || !REALTIME_SFU_BEARER_TOKEN) {
+      return { configured: false, valid: false, reason: 'REALTIME_SFU_APP_ID or REALTIME_SFU_BEARER_TOKEN missing' };
+    }
+    const endpoint = `${CLOUDFLARE_SFU_BASE}/apps/${encodeURIComponent(REALTIME_SFU_APP_ID)}/sessions/new`;
+    let lastError = null;
+    for (let attempt = 1; attempt <= 2; attempt += 1) {
+      const startedAt = Date.now();
+      try {
+        const resp = await fetchWithTimeout(
+          endpoint,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${REALTIME_SFU_BEARER_TOKEN}`,
+              'Content-Type': 'application/json',
+              Accept: 'application/json',
+            },
+            body: '{}',
+          },
+          5500
+        );
+        const latencyMs = Date.now() - startedAt;
+        // 401/403 means invalid App ID / Bearer token; 200/201/400 means credentials authenticated against Cloudflare SFU edge
+        const authOk = resp.status !== 401 && resp.status !== 403 && resp.status < 500;
+        if (resp.status === 200 || resp.status === 201) {
+          lastSfuRuntimeSuccessAtMs = Date.now();
+          // Best-effort cleanup of empty probe session without blocking health response
+          const probeBody = await resp.json().catch(() => null);
+          if (probeBody?.sessionId) {
+            void closeSfuSessionById(probeBody.sessionId).catch(() => {});
+          }
+        }
+        return {
+          configured: true,
+          valid: authOk,
+          latencyMs,
+          ...(!authOk ? { reason: `Cloudflare SFU auth check returned HTTP ${resp.status}` } : {}),
+        };
+      } catch (err) {
+        lastError = err;
+        if (attempt === 1) {
+          await new Promise((r) => setTimeout(r, 250));
+        }
+      }
+    }
+
+    const recentRuntimeOk =
+      lastSfuRuntimeSuccessAtMs > 0 && Date.now() - lastSfuRuntimeSuccessAtMs < SFU_RUNTIME_TRUST_WINDOW_MS;
+    if (recentRuntimeOk) {
+      return {
+        configured: true,
+        valid: true,
+        verifiedVia: 'recent-runtime-session',
+        note: 'SFU edge probe timed out transiently, but recent live SFU sessions succeeded.',
+      };
+    }
+
+    return {
+      configured: true,
+      valid: false,
+      reason:
+        lastError?.name === 'AbortError'
+          ? 'Cloudflare SFU API timed out after retry (5500ms)'
+          : 'Cloudflare SFU API unreachable (network error)',
+    };
+  }
 
   async function runHealthChecks() {
     const now = Date.now();
@@ -391,7 +461,7 @@ export function createApiApp() {
               headers: { 'Content-Type': 'application/json' },
               body: JSON.stringify({ idToken: 'health-probe' }),
             },
-            2500
+            3000
           );
           const payload = await resp.json().catch(() => ({}));
           const msg = payload?.error?.message || '';
@@ -406,33 +476,7 @@ export function createApiApp() {
           return { configured: false, valid: false, reason: 'Identity Toolkit unreachable' };
         }
       })(),
-      (async () => {
-        if (!sfuEnvPresent) {
-          return { configured: false, valid: false, reason: 'REALTIME_SFU_APP_ID or REALTIME_SFU_BEARER_TOKEN missing' };
-        }
-        try {
-          const resp = await fetchWithTimeout(
-            `${CLOUDFLARE_SFU_BASE}/apps/${encodeURIComponent(REALTIME_SFU_APP_ID)}/sessions/health-probe`,
-            {
-              method: 'GET',
-              headers: {
-                Authorization: `Bearer ${REALTIME_SFU_BEARER_TOKEN}`,
-                Accept: 'application/json',
-              },
-            },
-            2000
-          );
-          // 401/403 means invalid App ID / Bearer token; 404/400/200 means credentials authenticated against Cloudflare SFU
-          const authOk = resp.status !== 401 && resp.status !== 403 && resp.status < 500;
-          return {
-            configured: true,
-            valid: authOk,
-            ...(!authOk ? { reason: `Cloudflare SFU auth check returned HTTP ${resp.status}` } : {}),
-          };
-        } catch {
-          return { configured: true, valid: false, reason: 'Cloudflare SFU API unreachable (timeout/network)' };
-        }
-      })(),
+      probeCloudflareSfuHealth(),
       (async () => {
         if (!turnEnvPresent) {
           return { configured: false, valid: false, reason: 'CLOUDFLARE_TURN_TOKEN_ID or CLOUDFLARE_TURN_API_TOKEN missing' };
@@ -440,7 +484,7 @@ export function createApiApp() {
         try {
           await Promise.race([
             generateTurnIceServers(300),
-            new Promise((_, reject) => setTimeout(() => reject(new Error('TURN health probe timed out')), 2500)),
+            new Promise((_, reject) => setTimeout(() => reject(new Error('TURN health probe timed out')), 3500)),
           ]);
           return { configured: true, valid: true };
         } catch (err) {
@@ -458,14 +502,13 @@ export function createApiApp() {
       service: 'alpha-mate-backend',
       status: 'online',
       firebaseConfigured: firebaseCheck.valid,
-      turnConfigured: Boolean(firebaseCheck.valid && turnCheck.valid),
+      turnConfigured: Boolean(turnCheck.valid),
       // "configured" means the required server-side credentials are present.
-      // Credential validity is reported separately: transient Cloudflare probe
-      // failures must not be misreported to the client as missing Railway vars.
+      // "valid" reflects the actual upstream check for each service independently.
       sfuConfigured: Boolean(sfuEnvPresent),
-      sfuValid: Boolean(firebaseCheck.valid && sfuCheck.valid),
+      sfuValid: Boolean(sfuCheck.valid),
       agoraConfigured: Boolean(agoraEnvPresent),
-      agoraValid: Boolean(firebaseCheck.valid && agoraEnvPresent),
+      agoraValid: Boolean(agoraEnvPresent),
       emailOtpConfigured: Boolean(
         (process.env.RESEND_API_KEY || '').trim() &&
           (process.env.RESEND_API_KEY || '').trim() !== 'YOUR_RESEND_API_KEY' &&
@@ -489,8 +532,14 @@ export function createApiApp() {
       checkedAt: new Date(now).toISOString(),
     };
 
+    const allHealthy = Boolean(
+      firebaseCheck.valid &&
+        (!sfuEnvPresent || sfuCheck.valid) &&
+        (!turnEnvPresent || turnCheck.valid)
+    );
     healthCache = result;
-    healthCacheExpiresAt = now + 60_000;
+    // Retry degraded upstream checks faster (15s) while caching healthy results for 60s
+    healthCacheExpiresAt = now + (allHealthy ? 60_000 : 15_000);
     return result;
   }
 
@@ -694,6 +743,81 @@ export function createApiApp() {
     return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
   }
 
+  const inFlightPartyRoomFetches = new Map();
+  const inFlightLiveStreamFetches = new Map();
+
+  app.locals.invalidatePartyRoomCache = (roomId) => {
+    if (!roomId) return;
+    serverCache.delete?.(`party_room_doc:${roomId}`);
+  };
+
+  async function getCachedOrFreshPartyRoomDoc(roomId, idToken, forceFresh = false) {
+    const cacheKey = `party_room_doc:${roomId}`;
+    if (!forceFresh) {
+      const cached = serverCache.getSync(cacheKey);
+      if (cached) return cached;
+      // Fast-path: active in-memory realtimeRegistry avoids 200-400ms Firestore round-trip
+      const liveReg = app.locals.realtimeRegistry?.getPartyRoom?.(roomId);
+      if (liveReg && liveReg.isActive !== false && liveReg.host?.id) {
+        serverCache.setSync(cacheKey, liveReg, 2500);
+        return liveReg;
+      }
+    }
+
+    const inflightKey = forceFresh ? `${cacheKey}:fresh` : cacheKey;
+    const pending = inFlightPartyRoomFetches.get(inflightKey);
+    if (pending) return pending;
+
+    const promise = (async () => {
+      const doc =
+        (await fetchFirestoreDocument(`partyRooms/${encodeURIComponent(roomId)}`, idToken).catch(() => null)) ||
+        app.locals.realtimeRegistry?.getPartyRoom?.(roomId) ||
+        null;
+      if (doc && doc.isActive !== false) {
+        serverCache.setSync(cacheKey, doc, 3000);
+      }
+      return doc;
+    })().finally(() => {
+      inFlightPartyRoomFetches.delete(inflightKey);
+    });
+
+    inFlightPartyRoomFetches.set(inflightKey, promise);
+    return promise;
+  }
+
+  async function getCachedOrFreshLiveStreamDoc(streamId, idToken, forceFresh = false) {
+    const cacheKey = `live_stream_doc:${streamId}`;
+    if (!forceFresh) {
+      const cached = serverCache.getSync(cacheKey);
+      if (cached) return cached;
+      const liveReg = app.locals.realtimeRegistry?.getLiveStream?.(streamId);
+      if (liveReg && liveReg.isActive !== false && liveReg.sfuSessionId) {
+        serverCache.setSync(cacheKey, liveReg, 2500);
+        return liveReg;
+      }
+    }
+
+    const inflightKey = forceFresh ? `${cacheKey}:fresh` : cacheKey;
+    const pending = inFlightLiveStreamFetches.get(inflightKey);
+    if (pending) return pending;
+
+    const promise = (async () => {
+      const doc =
+        (await fetchFirestoreDocument(`liveStreams/${encodeURIComponent(streamId)}`, idToken).catch(() => null)) ||
+        app.locals.realtimeRegistry?.getLiveStream?.(streamId) ||
+        null;
+      if (doc && doc.isActive !== false) {
+        serverCache.setSync(cacheKey, doc, 2500);
+      }
+      return doc;
+    })().finally(() => {
+      inFlightLiveStreamFetches.delete(inflightKey);
+    });
+
+    inFlightLiveStreamFetches.set(inflightKey, promise);
+    return promise;
+  }
+
   async function authorizeRemoteTrackSubscriptions(req, tracks) {
     const remoteTracks = tracks.filter((t) => t.location === 'remote');
     if (!remoteTracks.length) return { ok: true };
@@ -712,10 +836,7 @@ export function createApiApp() {
     const idToken = req.firebaseIdToken;
 
     if (contextType === 'live') {
-      const streamDoc =
-        (await fetchFirestoreDocument(`liveStreams/${encodeURIComponent(contextId)}`, idToken).catch(() => null)) ||
-        app.locals.realtimeRegistry?.getLiveStream?.(contextId) ||
-        null;
+      const streamDoc = await getCachedOrFreshLiveStreamDoc(contextId, idToken, false);
       if (!streamDoc || streamDoc.isActive === false) {
         return { ok: false, status: 404, error: 'Live stream is not active or no longer exists.' };
       }
@@ -734,10 +855,7 @@ export function createApiApp() {
     }
 
     if (contextType === 'party') {
-      const roomDoc =
-        (await fetchFirestoreDocument(`partyRooms/${encodeURIComponent(contextId)}`, idToken).catch(() => null)) ||
-        app.locals.realtimeRegistry?.getPartyRoom?.(contextId) ||
-        null;
+      const roomDoc = await getCachedOrFreshPartyRoomDoc(contextId, idToken, false);
       if (!roomDoc || roomDoc.isActive === false) {
         return { ok: false, status: 404, error: 'Party room is closed or no longer exists.' };
       }
@@ -796,6 +914,7 @@ export function createApiApp() {
       throw err;
     }
 
+    lastSfuRuntimeSuccessAtMs = Date.now();
     return data;
   }
 
@@ -1413,10 +1532,7 @@ export function createApiApp() {
 
       const uid = req.firebaseUser.uid;
       const idToken = req.firebaseIdToken;
-      const roomDoc =
-        (await fetchFirestoreDocument(`partyRooms/${encodeURIComponent(roomId)}`, idToken).catch(() => null)) ||
-        app.locals.realtimeRegistry?.getPartyRoom?.(roomId) ||
-        null;
+      const roomDoc = await getCachedOrFreshPartyRoomDoc(roomId, idToken, false);
 
       if (!roomDoc || roomDoc.isActive === false) {
         return res.status(404).json({ success: false, error: 'Party room is closed or does not exist.' });
@@ -1518,46 +1634,7 @@ export function createApiApp() {
     return `am_party_${sanitized}`;
   }
 
-  const inFlightPartyRoomFetches = new Map();
-
-  app.locals.invalidatePartyRoomCache = (roomId) => {
-    if (!roomId) return;
-    serverCache.delete?.(`party_room_doc:${roomId}`);
-  };
-
-  async function getCachedOrFreshPartyRoomDoc(roomId, idToken, forceFresh = false) {
-    const cacheKey = `party_room_doc:${roomId}`;
-    if (!forceFresh) {
-      const cached = serverCache.getSync(cacheKey);
-      if (cached) return cached;
-      // Check live in-memory realtimeRegistry when room is actively tracked and has authoritative seats
-      const liveReg = app.locals.realtimeRegistry?.getPartyRoom?.(roomId);
-      if (liveReg && liveReg.isActive !== false && liveReg.host?.id) {
-        serverCache.setSync(cacheKey, liveReg, 2500);
-        return liveReg;
-      }
-    }
-
-    const inflightKey = forceFresh ? `${cacheKey}:fresh` : cacheKey;
-    const pending = inFlightPartyRoomFetches.get(inflightKey);
-    if (pending) return pending;
-
-    const promise = (async () => {
-      const doc =
-        (await fetchFirestoreDocument(`partyRooms/${encodeURIComponent(roomId)}`, idToken).catch(() => null)) ||
-        app.locals.realtimeRegistry?.getPartyRoom?.(roomId) ||
-        null;
-      if (doc && doc.isActive !== false) {
-        serverCache.setSync(cacheKey, doc, 3000);
-      }
-      return doc;
-    })().finally(() => {
-      inFlightPartyRoomFetches.delete(inflightKey);
-    });
-
-    inFlightPartyRoomFetches.set(inflightKey, promise);
-    return promise;
-  }
+  // (getCachedOrFreshPartyRoomDoc is hoisted above authorizeRemoteTrackSubscriptions so all SFU & Agora routes share it.)
 
   app.post('/api/agora/party/rooms/:roomId/token', requireFirebaseAuth, async (req, res) => {
     try {
@@ -3914,6 +3991,31 @@ export function createApiApp() {
 
   // Party Room Private Password Protection & Synced Gallery Background Upload Routes
   registerPartyFeatureRoutes(app, { requireFirebaseAuth, fetchFirestoreDocument });
+
+  // Periodic bounded memory cleanup for OTP & upload tracking maps (prevents long-uptime Railway RAM creep)
+  const memoryMaintenanceTimer = setInterval(() => {
+    try {
+      pruneOtpMaps();
+      pruneReelUploadJobs();
+      const trimMap = (map, maxSize = 2000) => {
+        if (map.size <= maxSize) return;
+        let overflow = map.size - maxSize;
+        for (const key of map.keys()) {
+          map.delete(key);
+          overflow -= 1;
+          if (overflow <= 0) break;
+        }
+      };
+      trimMap(otpCooldownMap);
+      trimMap(otpAttemptMap);
+      trimMap(otpActiveNonceMap);
+      trimMap(otpConsumedNonceMap);
+      trimMap(reelUploadJobs, 500);
+    } catch {
+      // non-fatal maintenance sweep
+    }
+  }, 5 * 60 * 1000);
+  memoryMaintenanceTimer.unref?.();
 
   // Ensure unmatched /api/* endpoints return JSON 404 instead of falling through to SPA HTML
   app.use('/api', (_req, res) => {
