@@ -2,7 +2,7 @@ import { WebSocketServer } from 'ws';
 
 const LIVE_TTL_MS = 28_000;
 const PARTY_TTL_MS = 30_000;
-const HEARTBEAT_INTERVAL_MS = 25_000;
+const HEARTBEAT_INTERVAL_MS = 3_500;
 const DISCOVERY_PRUNE_INTERVAL_MS = 2_000;
 const HOST_LEFT_AUTO_CLOSE_MS = 5_000;
 const ROOM_BATCH_WINDOW_MS = 55;
@@ -12,14 +12,17 @@ const MAX_HEART_BATCH_COUNT = 25;
 const ROOM_REPLAY_BUFFER_SIZE = 120;
 const ROOM_REPLAY_MAX_AGE_MS = 60_000;
 const ROOM_RECONNECT_REPLAY_AGE_MS = 20_000;
+const RECONNECT_GRACE_MS = 5_000;
 const MAX_SYNC_RESPONSE_EVENTS = 60;
-const RECONNECT_GRACE_MS = 10_000;
 const MAX_VIEWER_PROFILES_SNAPSHOT = 80;
 const VIEWERS_THROTTLE_SMALL_MS = 250;
 const VIEWERS_THROTTLE_LARGE_MS = 1_500;
 const DISCOVERY_PRESENCE_THROTTLE_MS = 1_500;
-const MAX_SOCKET_BUFFERED_BYTES = 512 * 1024;
-const KILL_SOCKET_BUFFERED_BYTES = 2 * 1024 * 1024;
+const MAX_SOCKET_BUFFERED_BYTES = 1024 * 1024;
+const KILL_SOCKET_BUFFERED_BYTES = 4 * 1024 * 1024;
+const MAX_AVATAR_DATA_URI_LENGTH = 65_536;
+const MAX_AVATAR_URL_LENGTH = 2_048;
+const MAX_KNOWN_AVATAR_CACHE = 4_000;
 
 function isValidId(value) {
   return typeof value === 'string' && /^[a-zA-Z0-9_-]{1,128}$/.test(value);
@@ -56,18 +59,55 @@ function safeJsonSend(ws, payload, isCritical = true) {
   return safeRawSend(ws, JSON.stringify(payload), isCritical);
 }
 
-function sanitizeSeatItem(rawSeat, fallbackIdx) {
+function sanitizeAvatarValue(rawAvatar, fallbackAvatar = '') {
+  if (typeof rawAvatar === 'string') {
+    const trimmed = rawAvatar.trim();
+    if (trimmed) {
+      if (trimmed.startsWith('data:image/')) {
+        const commaIdx = trimmed.indexOf(',');
+        const bodyLen = commaIdx > 0 ? trimmed.length - commaIdx - 1 : 0;
+        // Preserve full valid compressed base64 data URIs (NEVER truncate at 1024 chars!)
+        const looksLegacyTruncated = trimmed.length === 1024 && trimmed.includes(';base64,');
+        if (!looksLegacyTruncated && commaIdx >= 10 && bodyLen >= 32 && trimmed.length <= MAX_AVATAR_DATA_URI_LENGTH) {
+          return trimmed;
+        }
+      } else if (
+        trimmed.startsWith('https://') ||
+        trimmed.startsWith('http://') ||
+        trimmed.startsWith('/')
+      ) {
+        return trimmed.slice(0, MAX_AVATAR_URL_LENGTH);
+      }
+    }
+  }
+  return typeof fallbackAvatar === 'string' ? fallbackAvatar : '';
+}
+
+function sanitizeSeatItem(rawSeat, fallbackIdx, avatarCache = null, previousSeatsByUid = null) {
   if (!rawSeat || typeof rawSeat !== 'object') return null;
   const seatIndex = Number.isFinite(Number(rawSeat.seatIndex)) ? Math.floor(Number(rawSeat.seatIndex)) : fallbackIdx;
   if (seatIndex < 0 || seatIndex > 200) return null;
   let user = null;
   if (rawSeat.user && typeof rawSeat.user === 'object' && typeof rawSeat.user.id === 'string' && rawSeat.user.id.trim()) {
     const u = rawSeat.user;
+    const cleanUid = String(u.id).slice(0, 128);
+    const fallbackAvatar =
+      (previousSeatsByUid && previousSeatsByUid.get(cleanUid)) ||
+      (avatarCache && avatarCache.get(cleanUid)) ||
+      '';
+    const cleanAvatar = sanitizeAvatarValue(u.avatar, fallbackAvatar);
+    if (cleanAvatar && avatarCache) {
+      if (avatarCache.size >= MAX_KNOWN_AVATAR_CACHE && !avatarCache.has(cleanUid)) {
+        const oldestKey = avatarCache.keys().next().value;
+        if (oldestKey) avatarCache.delete(oldestKey);
+      }
+      avatarCache.set(cleanUid, cleanAvatar);
+    }
     user = {
-      id: String(u.id).slice(0, 128),
+      id: cleanUid,
       uniqueId: String(u.uniqueId || u.id).slice(0, 64),
       displayName: String(u.displayName || u.username || 'User').slice(0, 64),
-      avatar: typeof u.avatar === 'string' ? u.avatar.slice(0, 1024) : '',
+      avatar: cleanAvatar,
       level: Number(u.level ?? 0) || 0,
       vipTier: Number(u.vipTier ?? 0) || 0,
       isVerified: Boolean(u.isVerified),
@@ -85,12 +125,21 @@ function sanitizeSeatItem(rawSeat, fallbackIdx) {
   };
 }
 
-function sanitizeSeatsArray(rawSeats) {
+function sanitizeSeatsArray(rawSeats, avatarCache = null, previousSeats = null) {
   if (!Array.isArray(rawSeats)) return null;
+  let previousSeatsByUid = null;
+  if (Array.isArray(previousSeats) && previousSeats.length > 0) {
+    previousSeatsByUid = new Map();
+    for (const prevSeat of previousSeats) {
+      if (prevSeat?.user?.id && typeof prevSeat.user.avatar === 'string' && prevSeat.user.avatar.trim()) {
+        previousSeatsByUid.set(prevSeat.user.id, prevSeat.user.avatar);
+      }
+    }
+  }
   const byIndex = new Map();
   const capped = rawSeats.slice(0, 24);
   for (let i = 0; i < capped.length; i += 1) {
-    const clean = sanitizeSeatItem(capped[i], i);
+    const clean = sanitizeSeatItem(capped[i], i, avatarCache, previousSeatsByUid);
     if (clean) {
       byIndex.set(clean.seatIndex, clean);
     }
@@ -98,7 +147,16 @@ function sanitizeSeatsArray(rawSeats) {
   return Array.from(byIndex.values()).sort((a, b) => a.seatIndex - b.seatIndex);
 }
 
-function sanitizeViewerProfile(uid, profile = {}) {
+function sanitizeViewerProfile(uid, profile = {}, avatarCache = null) {
+  const fallbackAvatar = (avatarCache && avatarCache.get(uid)) || '';
+  const cleanAvatar = sanitizeAvatarValue(profile.avatar, fallbackAvatar);
+  if (cleanAvatar && avatarCache) {
+    if (avatarCache.size >= MAX_KNOWN_AVATAR_CACHE && !avatarCache.has(uid)) {
+      const oldestKey = avatarCache.keys().next().value;
+      if (oldestKey) avatarCache.delete(oldestKey);
+    }
+    avatarCache.set(uid, cleanAvatar);
+  }
   return {
     id: uid,
     uniqueId: String(profile.uniqueId || uid).slice(0, 64),
@@ -106,7 +164,7 @@ function sanitizeViewerProfile(uid, profile = {}) {
       .replace(/\s+/g, '_')
       .slice(0, 64),
     displayName: String(profile.displayName || 'Alpha User').slice(0, 64),
-    avatar: typeof profile.avatar === 'string' ? profile.avatar.slice(0, 1024) : '',
+    avatar: cleanAvatar,
     level: Number(profile.level) || 1,
     vipTier: Number(profile.vipTier) || 0,
     countryFlag: typeof profile.countryFlag === 'string' ? profile.countryFlag.slice(0, 16) : undefined,
@@ -117,7 +175,8 @@ function sanitizeViewerProfile(uid, profile = {}) {
 }
 
 export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseIdToken }) {
-  const wss = new WebSocketServer({ noServer: true, maxPayload: 256 * 1024 });
+  // 2MB maxPayload accommodates 16 seated users with compressed base64 avatars safely
+  const wss = new WebSocketServer({ noServer: true, maxPayload: 2 * 1024 * 1024 });
 
   // Server-authoritative state stores
   const activeLiveStreams = new Map(); // streamId -> { data, updatedAtMs }
@@ -125,9 +184,11 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
   // `${roomType}:${roomId}` -> { viewers, sockets, recentLeaves, heartCount, sessionId, seq, eventLog, seats, seatVersion, viewersThrottleTimer, lastViewersBroadcastMs }
   const rooms = new Map();
   const authenticatedClients = new Set();
+  const knownUserAvatars = new Map(); // uid -> last valid avatar string
   const pendingLiveHostDisconnectTimers = new Map(); // streamId -> Timeout
   const pendingPartyHostLeftTimers = new Map(); // roomId -> Timeout
   const pendingDiscoveryPresenceTimers = new Map(); // roomId -> Timeout
+  const pendingUserDisconnectTimers = new Map(); // `${roomKey}:${uid}` -> Timeout
   // Per-room broadcast batching queues: roomKey -> { timer: Timeout | null, items: Array<{ event, excludeWs }> }
   const roomBroadcastQueues = new Map();
 
@@ -165,11 +226,31 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     }
   }
 
+  function clearPendingUserDisconnectTimer(roomKey, uid) {
+    const key = `${roomKey}:${uid}`;
+    const t = pendingUserDisconnectTimers.get(key);
+    if (t) {
+      clearTimeout(t);
+      pendingUserDisconnectTimers.delete(key);
+    }
+  }
+
+  function clearAllRoomDisconnectTimers(roomKey) {
+    const prefix = `${roomKey}:`;
+    for (const [key, timer] of Array.from(pendingUserDisconnectTimers.entries())) {
+      if (key.startsWith(prefix)) {
+        clearTimeout(timer);
+        pendingUserDisconnectTimers.delete(key);
+      }
+    }
+  }
+
   function closePartyRoomImmediately(roomId) {
     clearPartyHostLeftTimer(roomId);
     clearDiscoveryPresenceTimer(roomId);
     const hadEntry = activePartyRooms.delete(roomId);
     const roomKey = `party:${roomId}`;
+    clearAllRoomDisconnectTimers(roomKey);
     clearRoomBroadcastQueue(roomKey);
     const roomObj = rooms.get(roomKey);
     if (roomObj?.viewersThrottleTimer) {
@@ -186,6 +267,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     clearHostDisconnectTimer(streamId);
     const hadEntry = activeLiveStreams.delete(streamId);
     const roomKey = `live:${streamId}`;
+    clearAllRoomDisconnectTimers(roomKey);
     clearRoomBroadcastQueue(roomKey);
     rooms.delete(roomKey);
     if (hadEntry) {
@@ -240,9 +322,10 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
       const roomKey = `party:${roomId}`;
       const currentRoom = rooms.get(roomKey);
       const effectiveHostId = hostUid || currentEntry.data?.host?.id || '';
+      const hostEntry = effectiveHostId ? currentRoom?.viewers?.get(effectiveHostId) : null;
       const hostRejoined = Boolean(
         effectiveHostId &&
-          (currentRoom?.viewers?.has(effectiveHostId) || currentEntry.data?.isHostPresent === true)
+          ((hostEntry && hostEntry.sockets.size > 0) || currentEntry.data?.isHostPresent === true)
       );
       if (!hostRejoined) {
         closePartyRoomImmediately(roomId);
@@ -298,9 +381,10 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
       const roomKey = `live:${streamId}`;
       const currentRoom = rooms.get(roomKey);
       const effectiveHostId = hostUid || currentEntry.data?.host?.id || '';
+      const hostEntry = effectiveHostId ? currentRoom?.viewers?.get(effectiveHostId) : null;
       const hostRejoined = Boolean(
         effectiveHostId &&
-          (currentRoom?.viewers?.has(effectiveHostId) || currentEntry.data?.isHostPresent === true)
+          ((hostEntry && hostEntry.sockets.size > 0) || currentEntry.data?.isHostPresent === true)
       );
       if (!hostRejoined) {
         closeLiveStreamImmediately(streamId);
@@ -756,9 +840,11 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     for (const [roomId, entry] of Array.from(activePartyRooms.entries())) {
       const data = entry.data || {};
       const hostId = data.host?.id || '';
-      const hostConnected = Boolean(hostId && rooms.get(`party:${roomId}`)?.viewers?.has(hostId));
+      const partyRoomState = rooms.get(`party:${roomId}`);
+      const hostViewerEntry = hostId ? partyRoomState?.viewers?.get(hostId) : null;
+      const isHostSocketAlive = Boolean(hostViewerEntry && hostViewerEntry.sockets.size > 0);
       // Never falsely prune an active party room while the host's WebSocket is still connected inside the room
-      if (hostConnected && data.isHostPresent !== false) {
+      if (isHostSocketAlive && data.isHostPresent !== false) {
         entry.updatedAtMs = now;
         continue;
       }
@@ -793,6 +879,141 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     };
   }
 
+  function releaseUserSeatInPartyRoom(roomId, uid) {
+    if (!roomId || !uid) return false;
+    const roomKey = `party:${roomId}`;
+    const room = rooms.get(roomKey);
+    const activeEntry = activePartyRooms.get(roomId);
+    const sourceSeats =
+      room && Array.isArray(room.seats) && room.seats.length > 0
+        ? room.seats
+        : Array.isArray(activeEntry?.data?.seats)
+          ? activeEntry.data.seats
+          : null;
+    if (!sourceSeats) return false;
+
+    let seatReleased = false;
+    const updatedSeats = sourceSeats.map((s) => {
+      if (s?.user?.id === uid) {
+        seatReleased = true;
+        return {
+          ...s,
+          user: null,
+          isMuted: false,
+          isHostMuted: false,
+          isSpeaking: false,
+        };
+      }
+      return s;
+    });
+    if (!seatReleased) return false;
+
+    const now = Date.now();
+    const currentVer = Math.max(Number(room?.seatVersion) || 0, Number(activeEntry?.data?.seatVersion) || 0);
+    const nextVersion = currentVer + 1;
+    if (room) {
+      room.seats = updatedSeats;
+      room.seatVersion = nextVersion;
+    }
+    if (activeEntry && activeEntry.data) {
+      const updatedRoom = {
+        ...activeEntry.data,
+        seats: updatedSeats,
+        seatVersion: nextVersion,
+        lastSeenAtMs: now,
+      };
+      activePartyRooms.set(roomId, { data: updatedRoom, updatedAtMs: activeEntry.updatedAtMs });
+    }
+    if (app?.locals?.invalidatePartyRoomCache) {
+      app.locals.invalidatePartyRoomCache(roomId);
+    }
+    if (room) {
+      enqueueRoomBroadcast(roomKey, {
+        type: 'room:seat_update',
+        roomType: 'party',
+        roomId,
+        ...(room.sessionId ? { roomSessionId: room.sessionId } : {}),
+        seats: updatedSeats,
+        seatVersion: nextVersion,
+        updatedBy: 'server',
+        ts: now,
+      });
+      flushRoomBroadcastQueue(roomKey);
+    }
+    return true;
+  }
+
+  function finalizeUserDepartureFromRoom(roomKey, uid, departedProfile, departedJoinSessionId, isExplicitLeave) {
+    clearPendingUserDisconnectTimer(roomKey, uid);
+    const room = rooms.get(roomKey);
+    if (!room) return;
+
+    // If user reconnected before grace timer fired, abort departure cleanly
+    const currentEntry = room.viewers.get(uid);
+    if (!isExplicitLeave && currentEntry && currentEntry.sockets.size > 0) {
+      return;
+    }
+
+    room.viewers.delete(uid);
+    // Clear recentLeaves on confirmed departure (explicit leave OR grace-expired disconnect)
+    // so if they rejoin later, they get a fresh joinSessionId and play VIP entry animation once again.
+    room.recentLeaves.delete(uid);
+
+    const sepIdx = roomKey.indexOf(':');
+    const roomType = sepIdx > 0 ? roomKey.slice(0, sepIdx) : 'party';
+    const roomId = sepIdx > 0 ? roomKey.slice(sepIdx + 1) : roomKey;
+
+    const seatReleased = roomType === 'party' ? releaseUserSeatInPartyRoom(roomId, uid) : false;
+    const count = room.viewers.size;
+    const now = Date.now();
+
+    enqueueRoomBroadcast(roomKey, {
+      type: 'room:user_left',
+      roomType,
+      roomId,
+      userId: uid,
+      displayName: departedProfile?.displayName || 'Guest',
+      avatar: departedProfile?.avatar || '',
+      vipTier: Number(departedProfile?.vipTier || 0),
+      level: Number(departedProfile?.level || 0),
+      isHost: Boolean(departedProfile?.isHost),
+      joinSessionId: departedJoinSessionId,
+      explicit: Boolean(isExplicitLeave),
+      confirmedLeave: true,
+      reason: isExplicitLeave ? 'leave' : 'disconnect',
+      seatReleased,
+      count,
+      ts: now,
+    });
+    flushRoomBroadcastQueue(roomKey);
+
+    scheduleThrottledViewersBroadcast(roomKey);
+
+    if (roomType === 'party') {
+      syncPartyDiscoveryPresence(roomId, false);
+    } else if (roomType === 'live') {
+      const liveEntry = activeLiveStreams.get(roomId);
+      if (liveEntry && liveEntry.data?.host?.id === uid) {
+        if (isExplicitLeave) {
+          closeLiveStreamImmediately(roomId);
+        } else {
+          scheduleLiveHostAutoClose(roomId, uid);
+        }
+      } else if (liveEntry) {
+        syncLiveDiscoveryPresence(roomId);
+      }
+    }
+
+    if (room.viewers.size === 0 && room.heartCount === 0 && room.recentLeaves.size === 0 && !room.seats) {
+      clearRoomBroadcastQueue(roomKey);
+      if (room.viewersThrottleTimer) {
+        clearTimeout(room.viewersThrottleTimer);
+        room.viewersThrottleTimer = null;
+      }
+      rooms.delete(roomKey);
+    }
+  }
+
   function removeSocketFromRoom(ws, roomKey, isExplicitLeave = false) {
     if (!ws.joinedRooms?.has(roomKey)) return;
     ws.joinedRooms.delete(roomKey);
@@ -806,63 +1027,45 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
       entry.sockets.delete(ws);
       if (entry.sockets.size === 0) {
         const departedJoinSessionId = entry.joinSessionId;
-        room.viewers.delete(uid);
+        const departedProfile = entry.profile;
 
         if (isExplicitLeave) {
-          // Explicit leave clears reconnect grace so rejoining later plays entry animation once again
-          room.recentLeaves.delete(uid);
+          finalizeUserDepartureFromRoom(roomKey, uid, departedProfile, departedJoinSessionId, true);
         } else {
-          // Unintentional disconnect keeps grace window so brief network drops reuse the same joinSessionId
+          // Brief reconnection grace window (5s): keep user & seat reserved during short network hiccups.
+          // If they fail to reconnect before grace expires, automatically remove presence, release seat,
+          // and broadcast confirmed room:user_left to all participants.
+          const now = Date.now();
+          entry.disconnectedAtMs = now;
           room.recentLeaves.set(uid, {
             joinSessionId: departedJoinSessionId,
-            leftAtMs: Date.now(),
+            leftAtMs: now,
           });
-        }
+          clearPendingUserDisconnectTimer(roomKey, uid);
+          const timerKey = `${roomKey}:${uid}`;
+          const graceTimer = setTimeout(() => {
+            pendingUserDisconnectTimers.delete(timerKey);
+            finalizeUserDepartureFromRoom(roomKey, uid, departedProfile, departedJoinSessionId, false);
+          }, RECONNECT_GRACE_MS);
+          pendingUserDisconnectTimers.set(timerKey, graceTimer);
 
-        const sepIdx = roomKey.indexOf(':');
-        const roomType = sepIdx > 0 ? roomKey.slice(0, sepIdx) : 'party';
-        const roomId = sepIdx > 0 ? roomKey.slice(sepIdx + 1) : roomKey;
-        const count = room.viewers.size;
-
-        // Broadcast lightweight delta (~180 bytes instead of 150KB full viewer array)
-        enqueueRoomBroadcast(roomKey, {
-          type: 'room:user_left',
-          roomType,
-          roomId,
-          userId: uid,
-          joinSessionId: departedJoinSessionId,
-          explicit: Boolean(isExplicitLeave),
-          count,
-          ts: Date.now(),
-        });
-
-        // Throttled compatibility roster snapshot for legacy viewers
-        scheduleThrottledViewersBroadcast(roomKey);
-
-        if (roomType === 'party') {
-          syncPartyDiscoveryPresence(roomId, false);
-        } else if (roomType === 'live') {
-          const liveEntry = activeLiveStreams.get(roomId);
-          if (liveEntry && liveEntry.data?.host?.id === uid) {
-            if (isExplicitLeave) {
-              closeLiveStreamImmediately(roomId);
-            } else {
+          // For live host disconnect, start host auto-close window immediately as before
+          const sepIdx = roomKey.indexOf(':');
+          const roomType = sepIdx > 0 ? roomKey.slice(0, sepIdx) : 'party';
+          const roomId = sepIdx > 0 ? roomKey.slice(sepIdx + 1) : roomKey;
+          if (roomType === 'live') {
+            const liveEntry = activeLiveStreams.get(roomId);
+            if (liveEntry && liveEntry.data?.host?.id === uid) {
               scheduleLiveHostAutoClose(roomId, uid);
             }
-          } else if (liveEntry) {
-            syncLiveDiscoveryPresence(roomId);
+          } else if (roomType === 'party') {
+            const partyEntry = activePartyRooms.get(roomId);
+            if (partyEntry && partyEntry.data?.host?.id === uid) {
+              schedulePartyHostAutoClose(roomId, uid);
+            }
           }
         }
       }
-    }
-
-    if (room.viewers.size === 0 && room.heartCount === 0 && room.recentLeaves.size === 0 && !room.seats) {
-      clearRoomBroadcastQueue(roomKey);
-      if (room.viewersThrottleTimer) {
-        clearTimeout(room.viewersThrottleTimer);
-        room.viewersThrottleTimer = null;
-      }
-      rooms.delete(roomKey);
     }
   }
 
@@ -916,7 +1119,11 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
       const roomState = rooms.get(`party:${room.id}`);
       const existingVer = Math.max(Number(existing?.seatVersion) || 0, Number(roomState?.seatVersion) || 0);
       const incomingVer = Number(room.seatVersion) || 0;
-      const incomingSeats = sanitizeSeatsArray(room.seats);
+      const incomingSeats = sanitizeSeatsArray(
+        room.seats,
+        knownUserAvatars,
+        roomState?.seats || existing?.seats || null
+      );
       const useIncomingSeats =
         Boolean(incomingSeats) && (existingVer === 0 || incomingVer >= existingVer);
       const finalSeats = useIncomingSeats
@@ -1066,8 +1273,6 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           }
           targetRoom.sessionId = incomingSessionId;
         }
-        const incomingSeats = sanitizeSeatsArray(room.seats);
-        const incomingSeatVersion = Math.max(0, Math.floor(Number(room.seatVersion) || 0));
         const currentAuthSeatVersion = Math.max(
           Number(existing?.seatVersion) || 0,
           Number(roomState?.seatVersion) || 0
@@ -1076,6 +1281,8 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           roomState?.seats && (Number(roomState.seatVersion) || 0) >= (Number(existing?.seatVersion) || 0)
             ? roomState.seats
             : existing?.seats || [];
+        const incomingSeats = sanitizeSeatsArray(room.seats, knownUserAvatars, currentAuthSeats);
+        const incomingSeatVersion = Math.max(0, Math.floor(Number(room.seatVersion) || 0));
 
         if (!existing) {
           if (room.host?.id !== uid) return;
@@ -1181,11 +1388,12 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         const roomType = msg.roomType === 'party' ? 'party' : null;
         const roomId = msg.roomId;
         if (!roomType || !isValidId(roomId)) return;
-        const cleanSeats = sanitizeSeatsArray(msg.seats);
-        if (!cleanSeats) return;
-        const incomingVersion = Math.max(0, Math.floor(Number(msg.seatVersion) || 0));
         const roomKey = `party:${roomId}`;
         const room = getOrCreateRoom(roomKey);
+        const existingPartySeats = room.seats || activePartyRooms.get(roomId)?.data?.seats || null;
+        const cleanSeats = sanitizeSeatsArray(msg.seats, knownUserAvatars, existingPartySeats);
+        if (!cleanSeats) return;
+        const incomingVersion = Math.max(0, Math.floor(Number(msg.seatVersion) || 0));
 
         // Enforce strict monotonic seatVersion to eliminate race overwrites & disappearing users
         if (room.seatVersion > 0 && incomingVersion > 0 && incomingVersion < room.seatVersion) {
@@ -1302,8 +1510,10 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
 
         ws.joinedRooms.add(roomKey);
         room.sockets.add(ws);
+        // Cancel any pending unintentional disconnect grace timer for this user in this room
+        clearPendingUserDisconnectTimer(roomKey, uid);
         const now = Date.now();
-        const profile = sanitizeViewerProfile(uid, msg.profile || {});
+        const profile = sanitizeViewerProfile(uid, msg.profile || {}, knownUserAvatars);
         let viewerEntry = room.viewers.get(uid);
         let isGenuineNewJoin = false;
         let joinSessionId = '';
@@ -1325,17 +1535,25 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
             sockets: new Set([ws]),
             joinSessionId,
             joinedAtMs: now,
+            disconnectedAtMs: null,
           };
           room.viewers.set(uid, viewerEntry);
         } else {
           joinSessionId = viewerEntry.joinSessionId;
+          room.recentLeaves.delete(uid);
           viewerEntry.profile = { ...viewerEntry.profile, ...profile, joinSessionId };
           viewerEntry.sockets.add(ws);
+          viewerEntry.disconnectedAtMs = null;
           isGenuineNewJoin = false;
         }
 
         if (roomType === 'live') {
           clearHostDisconnectTimer(roomId);
+        } else if (roomType === 'party') {
+          const activeParty = activePartyRooms.get(roomId)?.data;
+          if (activeParty && activeParty.host?.id === uid) {
+            clearPartyHostLeftTimer(roomId);
+          }
         }
 
         const count = room.viewers.size;
@@ -1590,6 +1808,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     }
     if (!msg || typeof msg.type !== 'string') return;
 
+    ws.isAlive = true;
     if (msg.type === 'ping') {
       safeJsonSend(ws, { type: 'pong', ts: Date.now() });
       return;
@@ -1650,7 +1869,8 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         for (const [roomId, entry] of Array.from(activePartyRooms.entries())) {
           if (entry.data?.host?.id === disconnectedUid) {
             const roomState = rooms.get(`party:${roomId}`);
-            if (!roomState?.viewers?.has(disconnectedUid)) {
+            const hostEntry = roomState?.viewers?.get(disconnectedUid);
+            if (!hostEntry || hostEntry.sockets.size === 0) {
               schedulePartyHostAutoClose(roomId, disconnectedUid);
             }
           }
@@ -1658,7 +1878,8 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         for (const [streamId, entry] of Array.from(activeLiveStreams.entries())) {
           if (entry.data?.host?.id === disconnectedUid) {
             const roomState = rooms.get(`live:${streamId}`);
-            if (!roomState?.viewers?.has(disconnectedUid)) {
+            const hostEntry = roomState?.viewers?.get(disconnectedUid);
+            if (!hostEntry || hostEntry.sockets.size === 0) {
               scheduleLiveHostAutoClose(streamId, disconnectedUid);
             }
           }
@@ -1746,6 +1967,10 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
       clearTimeout(timer);
     }
     pendingDiscoveryPresenceTimers.clear();
+    for (const timer of pendingUserDisconnectTimers.values()) {
+      clearTimeout(timer);
+    }
+    pendingUserDisconnectTimers.clear();
     for (const roomObj of rooms.values()) {
       if (roomObj.viewersThrottleTimer) {
         clearTimeout(roomObj.viewersThrottleTimer);

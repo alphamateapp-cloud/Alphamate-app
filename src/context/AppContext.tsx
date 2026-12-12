@@ -7312,13 +7312,39 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   /**
    * Applies authoritative real-time WebSocket seat updates (`room:seat_update` / `room:state_init`)
-   * with strict monotonic seatVersion protection so seated users never vanish or shift across clients.
+   * with strict monotonic seatVersion protection and avatar preservation so seated users & DPs
+   * never vanish, corrupt, or shift across clients.
    */
   const applyAuthoritativePartySeats = React.useCallback(
     (roomId: string, seats: any[], seatVersion: number) => {
       if (!roomId || !Array.isArray(seats)) return;
       const incomingVer = Math.max(0, Math.floor(Number(seatVersion) || 0));
       const nowMs = Date.now();
+
+      const mergePreservingAvatars = (existingSeats: any[] | undefined, incomingSeats: any[]) => {
+        const prevAvatarByUid = new Map<string, string>();
+        if (Array.isArray(existingSeats)) {
+          for (const prevSeat of existingSeats) {
+            const uid = prevSeat?.user?.id;
+            const av = typeof prevSeat?.user?.avatar === 'string' ? prevSeat.user.avatar.trim() : '';
+            if (uid && av && !(av.startsWith('data:') && av.length === 1024)) {
+              prevAvatarByUid.set(uid, av);
+            }
+          }
+        }
+        return incomingSeats.map((s) => {
+          if (!s?.user?.id) return s;
+          const rawAv = typeof s.user.avatar === 'string' ? s.user.avatar.trim() : '';
+          const isBroken = !rawAv || (rawAv.startsWith('data:') && rawAv.length === 1024);
+          if (isBroken) {
+            const preserved = prevAvatarByUid.get(s.user.id);
+            if (preserved) {
+              return { ...s, user: { ...s.user, avatar: preserved } };
+            }
+          }
+          return s;
+        });
+      };
 
       setActivePartyRoom((currentActive) => {
         if (!currentActive || currentActive.id !== roomId) return currentActive;
@@ -7329,9 +7355,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (currentVer > 0 && incomingVer > 0 && incomingVer < currentVer) {
           return currentActive;
         }
+        const safeSeats = mergePreservingAvatars(currentActive.seats, seats);
         return {
           ...currentActive,
-          seats,
+          seats: safeSeats,
           seatVersion: Math.max(currentVer, incomingVer),
           lastSeenAtMs: Math.max(Number(currentActive.lastSeenAtMs || 0), nowMs),
         } as PartyRoom;
@@ -7344,9 +7371,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (currentVer > 0 && incomingVer > 0 && incomingVer < currentVer) {
             return item;
           }
+          const safeSeats = mergePreservingAvatars(item.seats, seats);
           return {
             ...item,
-            seats,
+            seats: safeSeats,
             seatVersion: Math.max(currentVer, incomingVer),
             lastSeenAtMs: Math.max(Number(item.lastSeenAtMs || 0), nowMs),
           } as PartyRoom;

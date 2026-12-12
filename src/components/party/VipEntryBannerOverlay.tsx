@@ -2,8 +2,8 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { VipAvatarFrame, VIP_TIER_CONFIGS } from '../brand/VipAvatarFrame';
 import { audioManager } from '../../services/audioManager';
 
-/** Minimum VIP tier required to trigger the grand Party Room VIP Entry Animation */
-export const VIP_ENTRY_MIN_TIER = 3;
+/** Minimum VIP tier required to trigger the Party Room VIP Entry Animation (VIP 1, 2, 3, and all higher tiers) */
+export const VIP_ENTRY_MIN_TIER = 1;
 
 export interface VipEntryEvent {
   id: string;
@@ -33,9 +33,9 @@ export interface VipEntryStyleProfile {
 }
 
 export function getVipEntryStyleProfile(vipTier: number): VipEntryStyleProfile {
-  const clampedTier = Math.max(1, Math.min(12, Math.floor(Number(vipTier) || 3)));
+  const clampedTier = Math.max(1, Math.min(12, Math.floor(Number(vipTier) || 1)));
   const config =
-    VIP_TIER_CONFIGS.find((c) => c.tier === clampedTier) || VIP_TIER_CONFIGS[2];
+    VIP_TIER_CONFIGS.find((c) => c.tier === clampedTier) || VIP_TIER_CONFIGS[0];
 
   if (clampedTier >= 9) {
     // Sovereign Emperor Class (VIP 9–12)
@@ -110,6 +110,29 @@ export function getVipEntryStyleProfile(vipTier: number): VipEntryStyleProfile {
           : 'linear-gradient(105deg, rgba(22, 10, 42, 0.95) 0%, rgba(44, 18, 76, 0.92) 55%, rgba(18, 10, 34, 0.95) 100%)',
       sheenGradient: `linear-gradient(90deg, transparent 0%, ${accentHex}38 50%, transparent 100%)`,
       durationMs: 4700,
+    };
+  }
+
+  if (clampedTier === 1 || clampedTier === 2) {
+    // Prestige Noble Class (VIP 1 Bronze-Amber & VIP 2 Silver-Azure)
+    const accentHex = clampedTier === 1 ? '#F59E0B' : '#E2E8F0';
+    const secondaryHex = clampedTier === 1 ? '#FCD34D' : '#38BDF8';
+    return {
+      prestigeClass: 'royal',
+      tierName: config.name,
+      tierLabel: `VIP ${clampedTier}`,
+      accentHex,
+      secondaryHex,
+      borderRgba:
+        clampedTier === 1
+          ? 'rgba(245, 158, 11, 0.48)'
+          : 'rgba(226, 232, 240, 0.5)',
+      surfaceGradient:
+        clampedTier === 1
+          ? 'linear-gradient(105deg, rgba(28, 16, 10, 0.94) 0%, rgba(52, 28, 14, 0.9) 55%, rgba(22, 12, 10, 0.94) 100%)'
+          : 'linear-gradient(105deg, rgba(14, 20, 36, 0.94) 0%, rgba(26, 40, 68, 0.9) 55%, rgba(12, 18, 32, 0.94) 100%)',
+      sheenGradient: `linear-gradient(90deg, transparent 0%, ${accentHex}34 50%, transparent 100%)`,
+      durationMs: 4000,
     };
   }
 

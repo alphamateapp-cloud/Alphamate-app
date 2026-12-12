@@ -2096,6 +2096,31 @@ export async function updatePartySeatMuteAtomic(
 }
 
 /**
+ * Atomically vacate any seat held by a confirmed disconnected user without touching other guests.
+ */
+export async function releaseDisconnectedPartyUserSeatAtomic(
+  roomId: string,
+  targetUserId: string
+): Promise<{ success: boolean; seats?: any[]; seatVersion?: number }> {
+  if (!roomId || !targetUserId) return { success: false };
+  return mutatePartySeatsAtomic(roomId, (seats) => {
+    let changed = false;
+    const nextSeats = seats.map((s) => {
+      if (s?.user?.id !== targetUserId) return s;
+      changed = true;
+      return {
+        ...s,
+        user: null,
+        isMuted: false,
+        isHostMuted: false,
+        isSpeaking: false,
+      };
+    });
+    return changed ? { seats: nextSeats } : null;
+  });
+}
+
+/**
  * Atomically increment receivedCoins on a seated guest without overwriting any other guest's seat.
  */
 export async function incrementPartySeatCoinsAtomic(

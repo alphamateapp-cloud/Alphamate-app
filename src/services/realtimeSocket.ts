@@ -1,11 +1,11 @@
 import { auth, registerPartySeatSyncPublisher } from './firebase';
 
 const PRODUCTION_API_URL = 'https://api.alphamate.app';
-const RECONNECT_BASE_MS = 800;
-const RECONNECT_MAX_MS = 12000;
-const HEARTBEAT_MS = 15000;
-const ZOMBIE_SOCKET_TIMEOUT_MS = 38000;
-const CONNECT_HANDSHAKE_TIMEOUT_MS = 12000;
+const RECONNECT_BASE_MS = 600;
+const RECONNECT_MAX_MS = 8000;
+const HEARTBEAT_MS = 4000;
+const ZOMBIE_SOCKET_TIMEOUT_MS = 10000;
+const CONNECT_HANDSHAKE_TIMEOUT_MS = 10000;
 const OUTBOX_TTL_MS = 60000;
 
 export interface RealtimeViewerProfile {
@@ -73,8 +73,16 @@ export type RoomSocketEvent =
       roomSessionId?: string;
       seq?: number;
       userId: string;
+      displayName?: string;
+      avatar?: string;
+      vipTier?: number;
+      level?: number;
+      isHost?: boolean;
       joinSessionId?: string;
       explicit?: boolean;
+      confirmedLeave?: boolean;
+      reason?: 'leave' | 'disconnect';
+      seatReleased?: boolean;
       count: number;
       ts: number;
     }
@@ -238,8 +246,31 @@ class RealtimeSocketService {
       }
     };
 
+    const notifyGracefulPageExit = () => {
+      if (!this.activeJoinedRoom) return;
+      if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isAuthed) {
+        try {
+          this.ws.send(
+            JSON.stringify({
+              type: 'room:leave',
+              roomType: this.activeJoinedRoom.roomType,
+              roomId: this.activeJoinedRoom.roomId,
+            })
+          );
+        } catch {
+          // ignore — server heartbeat + 5s grace window handles ungraceful termination
+        }
+      }
+    };
+
     window.addEventListener('online', recoverNow);
     window.addEventListener('pageshow', recoverNow);
+    window.addEventListener('beforeunload', notifyGracefulPageExit);
+    window.addEventListener('pagehide', (e) => {
+      if (!e.persisted) {
+        notifyGracefulPageExit();
+      }
+    });
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', () => {
         if (document.visibilityState === 'visible') {

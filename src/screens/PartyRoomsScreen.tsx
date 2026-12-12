@@ -14,6 +14,7 @@ import {
   setAllPartySeatsLockInFirestore,
   mutatePartySeatsAtomic,
   updatePartySeatMuteAtomic,
+  releaseDisconnectedPartyUserSeatAtomic,
   incrementPartySeatCoinsAtomic,
   saveHostPartySettingsToFirestore,
   getCanonicalPartyRoomId,
@@ -65,14 +66,14 @@ import { realtimeSocket, RealtimeViewerProfile } from '../services/realtimeSocke
 import { partyRoomDataService } from '../services/partyRoomDataService';
 import { partyMusicPlayer } from '../services/partyMusicPlayer';
 import { sanitizePartyMusicTrackForFirestore } from '../services/partyMusicService';
-import { DEFAULT_AVATAR_URL, getHdImageUrl, safeImageSrc } from '../utils/imageHd';
+import { DEFAULT_AVATAR_URL, getHdImageUrl, isValidAvatarUrl, safeImageSrc } from '../utils/imageHd';
 import { audioManager } from '../services/audioManager';
 import {
   audioFilter,
   VoiceFilterPresetId,
 } from '../services/audioFilter';
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
-import { FastGiftDrawer, FastGiftSendOptions, GiftPlaybackMode } from '../components/live/FastGiftDrawer';
+import { FastGiftDrawer, FastGiftRecipient, FastGiftSendOptions } from '../components/live/FastGiftDrawer';
 import { downloadGiftToLocalCache, hydrateGiftMediaCacheIndex } from '../services/giftMediaCache';
 import { resolveGiftWithOfficialCatalog } from '../services/giftAnimationEngine';
 import {
@@ -187,6 +188,7 @@ interface ChatItem {
   };
   text: string;
   type: 'room' | 'host' | 'system' | 'gift';
+  systemEvent?: 'join' | 'leave';
   giftName?: string;
   giftIcon?: string;
   giftCoins?: number;
@@ -386,6 +388,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     setSelectedGift((current) => publishedCatalogGifts.find((gift) => gift.id === current.id) || publishedCatalogGifts[0]);
   }, [publishedCatalogGifts]);
   const [giftRecipientUser, setGiftRecipientUser] = useState<User | null>(null);
+  const [selectedGiftRecipientIds, setSelectedGiftRecipientIds] = useState<string[]>([]);
   const [showMoreModal, setShowMoreModal] = useState(false);
   const [showSeatActionModal, setShowSeatActionModal] = useState<number | null>(null);
   const [showShareModal, setShowShareModal] = useState(false);
@@ -672,21 +675,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     audioFilter.getPreset()
   );
   const [partyGivers, setPartyGivers] = useState<PartyLeaderboardEntry[]>([]);
-  const [giftPlaybackMode, setGiftPlaybackMode] = useState<GiftPlaybackMode>(() => {
-    try {
-      return localStorage.getItem('alphamate_party_gift_playback_mode') === 'all'
-        ? 'all'
-        : 'sequential';
-    } catch {
-      return 'sequential';
-    }
-  });
-  const giftPlaybackModeRef = useRef<GiftPlaybackMode>(giftPlaybackMode);
-  giftPlaybackModeRef.current = giftPlaybackMode;
-  const getMaxConcurrentPartyGifts = useCallback(
-    () => (giftPlaybackModeRef.current === 'all' ? 3 : 1),
-    []
-  );
+  const getMaxConcurrentPartyGifts = useCallback(() => 1, []);
   const [activePartyGiftAnimations, setActivePartyGiftAnimations] = useState<ActiveGiftEvent[]>([]);
   const partyGiftQueueRef = useRef<ActiveGiftEvent[]>([]);
   const seenPartyGiftEventIdsRef = useRef<Set<string>>(new Set());
@@ -700,11 +689,109 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   // Permanent session-level entry deduplication (NEVER time-based TTL!)
   const seenJoinSessionIdsRef = useRef<Set<string>>(new Set());
   const activePresentUserIdsRef = useRef<Set<string>>(new Set());
+  const seenPresenceCommentKeysRef = useRef<Set<string>>(new Set());
   const selfEntryPlayedRoomRef = useRef<string>('');
   const wsViewersSeededRef = useRef<boolean>(false);
   const lastHostViewerPersistAtRef = useRef<number>(0);
   const partyJoinedAtRef = useRef<number>(Date.now());
   const seenPartyBannerIdsRef = useRef<Set<string>>(new Set());
+
+  // Persistent per-user avatar & profile cache so guest DPs NEVER disappear or break after 10+ minutes,
+  // seat switches, reconnects, or real-time updates
+  const knownAvatarByUserIdRef = useRef<Map<string, string>>(new Map());
+  const knownProfileByUserIdRef = useRef<
+    Map<string, { displayName: string; avatar: string; vipTier?: number; level?: number; isHost?: boolean }>
+  >(new Map());
+
+  const cacheKnownUserProfile = useCallback(
+    (u?: { id?: string; displayName?: string; avatar?: string; vipTier?: number; level?: number; isHost?: boolean } | null) => {
+      if (!u?.id) return;
+      const validAv = isValidAvatarUrl(u.avatar) ? String(u.avatar).trim() : '';
+      if (validAv) {
+        knownAvatarByUserIdRef.current.set(u.id, validAv);
+      }
+      const prev = knownProfileByUserIdRef.current.get(u.id);
+      knownProfileByUserIdRef.current.set(u.id, {
+        displayName: u.displayName || prev?.displayName || 'Guest',
+        avatar: validAv || prev?.avatar || knownAvatarByUserIdRef.current.get(u.id) || '',
+        vipTier: typeof u.vipTier === 'number' ? u.vipTier : prev?.vipTier,
+        level: typeof u.level === 'number' ? u.level : prev?.level,
+        isHost: typeof u.isHost === 'boolean' ? u.isHost : prev?.isHost,
+      });
+    },
+    []
+  );
+
+  const resolveStableUserAvatar = useCallback(
+    (userId?: string | null, rawAvatar?: string | null): string => {
+      if (isValidAvatarUrl(rawAvatar)) {
+        const clean = String(rawAvatar).trim();
+        if (userId) knownAvatarByUserIdRef.current.set(userId, clean);
+        return clean;
+      }
+      if (userId) {
+        const cached = knownAvatarByUserIdRef.current.get(userId);
+        if (isValidAvatarUrl(cached)) return cached!;
+        const fromDirectory = realUsers.find((u) => u.id === userId)?.avatar;
+        if (isValidAvatarUrl(fromDirectory)) {
+          const clean = String(fromDirectory).trim();
+          knownAvatarByUserIdRef.current.set(userId, clean);
+          return clean;
+        }
+        const fromViewers = wsPartyViewers.find((v) => v.id === userId)?.avatar;
+        if (isValidAvatarUrl(fromViewers)) {
+          const clean = String(fromViewers).trim();
+          knownAvatarByUserIdRef.current.set(userId, clean);
+          return clean;
+        }
+      }
+      return DEFAULT_AVATAR_URL;
+    },
+    [realUsers, wsPartyViewers]
+  );
+
+  const handleAvatarImgError = useCallback(
+    (userId?: string | null) => (e: React.SyntheticEvent<HTMLImageElement>) => {
+      const img = e.currentTarget;
+      const attempt = Number(img.dataset.avatarRetry || '0');
+      if (attempt === 0 && userId) {
+        const fallbackCandidate =
+          knownAvatarByUserIdRef.current.get(userId) ||
+          realUsers.find((u) => u.id === userId)?.avatar ||
+          wsPartyViewers.find((v) => v.id === userId)?.avatar ||
+          '';
+        if (isValidAvatarUrl(fallbackCandidate) && fallbackCandidate !== img.src) {
+          img.dataset.avatarRetry = '1';
+          img.src = fallbackCandidate;
+          return;
+        }
+      }
+      if (img.dataset.avatarFallback === '1') return;
+      img.dataset.avatarFallback = '1';
+      img.src = DEFAULT_AVATAR_URL;
+    },
+    [realUsers, wsPartyViewers]
+  );
+
+  // Passively keep avatar/profile cache hydrated from room host, seats, viewers, comments, and realUsers
+  useEffect(() => {
+    if (activePartyRoom?.host?.id) {
+      cacheKnownUserProfile({ ...activePartyRoom.host, isHost: true });
+    }
+    if (Array.isArray(activePartyRoom?.seats)) {
+      activePartyRoom.seats.forEach((s) => {
+        if (s?.user?.id) cacheKnownUserProfile(s.user);
+      });
+    }
+    wsPartyViewers.forEach((v) => {
+      if (v?.id) cacheKnownUserProfile(v);
+    });
+    realUsers.forEach((u) => {
+      if (u?.id && isValidAvatarUrl(u.avatar)) {
+        knownAvatarByUserIdRef.current.set(u.id, String(u.avatar).trim());
+      }
+    });
+  }, [activePartyRoom?.host, activePartyRoom?.seats, wsPartyViewers, realUsers, cacheKnownUserProfile]);
 
   const enqueueVipEntry = useCallback(
     (incoming: VipEntryEvent, options?: { bypassCooldown?: boolean; joinSessionId?: string }) => {
@@ -748,32 +835,6 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       if (current && current.id !== completedId) return current;
       return vipEntryQueueRef.current.shift() || null;
     });
-  }, []);
-
-  const handleChangeGiftPlaybackMode = useCallback((nextMode: GiftPlaybackMode) => {
-    giftPlaybackModeRef.current = nextMode;
-    setGiftPlaybackMode(nextMode);
-    try {
-      localStorage.setItem('alphamate_party_gift_playback_mode', nextMode);
-    } catch {
-      // ignore storage errors
-    }
-    if (nextMode === 'all') {
-      // Immediately release queued gifts up to 3 simultaneous lanes
-      setActivePartyGiftAnimations((current) => {
-        const next = [...current];
-        while (next.length < 3 && partyGiftQueueRef.current.length > 0) {
-          const queued = partyGiftQueueRef.current.shift();
-          if (queued && !next.some((item) => item.id === queued.id)) {
-            const now = Date.now();
-            partyGiftStartedAtRef.current.set(queued.id, now);
-            partyGiftHeartbeatsRef.current.set(queued.id, now);
-            next.push(queued);
-          }
-        }
-        return next;
-      });
-    }
   }, []);
 
   const enqueuePartyGiftAnimation = useCallback((incoming: ActiveGiftEvent) => {
@@ -927,6 +988,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     vipEntryQueueRef.current = [];
     seenJoinSessionIdsRef.current.clear();
     activePresentUserIdsRef.current.clear();
+    seenPresenceCommentKeysRef.current.clear();
+    setSelectedGiftRecipientIds([]);
+    setGiftRecipientUser(null);
     if (!nextRoomId) {
       selfEntryPlayedRoomRef.current = '';
       setWsPartyViewerCount(0);
@@ -3030,6 +3094,93 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     remoteSpeakingPeerIds,
   ]);
 
+  // Real-time list of all currently seated users in the Party Room for the Gift Drawer multi-recipient selector
+  const seatedGiftRecipients: FastGiftRecipient[] = useMemo(() => {
+    if (!activePartyRoom?.id) return [];
+    const seenIds = new Set<string>();
+    const allSeated: FastGiftRecipient[] = [];
+
+    // 1. Host (when present on Host throne)
+    if (activePartyRoom.isHostPresent !== false && activePartyRoom.host?.id) {
+      const host = activePartyRoom.host;
+      seenIds.add(host.id);
+      allSeated.push({
+        id: host.id,
+        displayName: host.displayName || 'Host',
+        avatar: resolveStableUserAvatar(host.id, host.avatar),
+        seatLabel: 'Host',
+        isHost: true,
+        vipTier: host.vipTier,
+      });
+    }
+
+    // 2. VIP 1 Seat occupant
+    if (vipGuestSeat.user?.id && !seenIds.has(vipGuestSeat.user.id)) {
+      const vipUser = vipGuestSeat.user;
+      seenIds.add(vipUser.id);
+      allSeated.push({
+        id: vipUser.id,
+        displayName: vipUser.displayName || 'VIP Guest',
+        avatar: resolveStableUserAvatar(vipUser.id, vipUser.avatar),
+        seatLabel: 'VIP 1',
+        vipTier: vipUser.vipTier,
+      });
+    }
+
+    // 3. All occupied normal guest seats
+    for (const seat of activeGuestSeats) {
+      if (seat.user?.id && !seenIds.has(seat.user.id)) {
+        seenIds.add(seat.user.id);
+        allSeated.push({
+          id: seat.user.id,
+          displayName: seat.user.displayName || `Guest ${seat.seatIndex + 1}`,
+          avatar: resolveStableUserAvatar(seat.user.id, seat.user.avatar),
+          seatLabel: `Seat ${seat.seatIndex + 1}`,
+          vipTier: seat.user.vipTier,
+        });
+      }
+    }
+
+    // Exclude self whenever there is at least one other seated participant so "Select All" never charges self
+    const otherSeated = allSeated.filter((r) => r.id !== effectiveUserId);
+    return otherSeated.length > 0 ? otherSeated : allSeated;
+  }, [
+    activePartyRoom?.id,
+    activePartyRoom?.isHostPresent,
+    activePartyRoom?.host,
+    vipGuestSeat.user,
+    activeGuestSeats,
+    effectiveUserId,
+    resolveStableUserAvatar,
+  ]);
+
+  // Automatically prune any user who leaves their seat or disconnects from selected gift recipients in real time
+  useEffect(() => {
+    const validIds = new Set(seatedGiftRecipients.map((r) => r.id));
+    setSelectedGiftRecipientIds((prev) => {
+      const next = prev.filter((id) => validIds.has(id));
+      return next.length === prev.length ? prev : next;
+    });
+  }, [seatedGiftRecipients]);
+
+  const handleToggleGiftRecipient = useCallback((userId: string) => {
+    if (!userId) return;
+    setGiftRecipientUser(null);
+    setSelectedGiftRecipientIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  }, []);
+
+  const handleToggleSelectAllGiftRecipients = useCallback(() => {
+    setGiftRecipientUser(null);
+    setSelectedGiftRecipientIds((prev) => {
+      const allIds = seatedGiftRecipients.map((r) => r.id);
+      if (allIds.length === 0) return [];
+      const allSelected = allIds.every((id) => prev.includes(id));
+      return allSelected ? [] : allIds;
+    });
+  }, [seatedGiftRecipients]);
+
   // Track previous seat occupancy per room so we trigger a subtle Web Audio 'pop-in'
   // whenever any empty seat becomes occupied (without bursting on initial room load or double-playing)
   const prevSeatOccupantsRef = useRef<{ roomId: string | null; occupants: Map<number, string | null> }>({
@@ -3179,6 +3330,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       notifiedJoinTimestampsRef.current.clear();
       seenJoinSessionIdsRef.current.clear();
       activePresentUserIdsRef.current.clear();
+      seenPresenceCommentKeysRef.current.clear();
       selfEntryPlayedRoomRef.current = '';
       lastSyncedViewerCountRef.current = -1;
       lastSelfSpeakingSyncedRef.current = false;
@@ -3473,6 +3625,54 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       // that could replay on retries or reconnects.
     }
 
+    const resolveCachedAvatarLive = (uid?: string | null, rawAvatar?: string | null): string => {
+      if (isValidAvatarUrl(rawAvatar)) {
+        const clean = String(rawAvatar).trim();
+        if (uid) knownAvatarByUserIdRef.current.set(uid, clean);
+        return clean;
+      }
+      if (uid) {
+        const cached = knownAvatarByUserIdRef.current.get(uid);
+        if (isValidAvatarUrl(cached)) return cached!;
+      }
+      return DEFAULT_AVATAR_URL;
+    };
+
+    const appendRoomPresenceComment = (
+      kind: 'join' | 'leave',
+      userInfo: { id: string; displayName: string; avatar?: string; vipTier?: number; level?: number; isHost?: boolean },
+      dedupKey: string
+    ) => {
+      if (!userInfo?.id || !dedupKey) return;
+      if (seenPresenceCommentKeysRef.current.has(dedupKey)) return;
+      seenPresenceCommentKeysRef.current.add(dedupKey);
+      if (seenPresenceCommentKeysRef.current.size > 600) {
+        const oldestKey = seenPresenceCommentKeysRef.current.values().next().value;
+        if (oldestKey) seenPresenceCommentKeysRef.current.delete(oldestKey);
+      }
+      const nowMs = Date.now();
+      const resolvedAvatar = resolveCachedAvatarLive(userInfo.id, userInfo.avatar);
+      setChatItems((prev) => [
+        ...prev.slice(-149),
+        {
+          id: `presence_${kind}_${userInfo.id}_${nowMs}_${Math.random().toString(36).slice(2, 6)}`,
+          sender: {
+            id: userInfo.id,
+            displayName: userInfo.displayName || 'Guest',
+            avatar: resolvedAvatar,
+            vipTier: Number(userInfo.vipTier || 0),
+            level: Number(userInfo.level || 0),
+            isHost: Boolean(userInfo.isHost),
+          },
+          text: kind === 'join' ? 'joined the room.' : 'left the room.',
+          type: 'system',
+          systemEvent: kind,
+          timestamp: new Date(nowMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+          createdAtMs: nowMs,
+        },
+      ]);
+    };
+
     const unsubWsPartyRoom = partyRoomDataService.subscribeRoomBatch(roomId, (events) => {
       if (cancelled) return;
       let latestViewers: RealtimeViewerProfile[] | null = null;
@@ -3509,6 +3709,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             latestViewerCount = ev.count;
           }
           if (joinedUser?.id) {
+            cacheKnownUserProfile(joinedUser);
             setWsPartyViewers((prev) => {
               const filtered = prev.filter((v) => v.id !== joinedUser.id);
               return [joinedUser, ...filtered].slice(0, 80);
@@ -3529,6 +3730,19 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                 seenPartyWelcomeIdsRef.current.add(joinedUser.id);
                 postPartyAiWelcome(joinedUser.displayName || 'Guest', joinedUser.id, false, joinedVipTier);
               }
+              // Post matching "<Username> joined the room." notice in comment stream
+              appendRoomPresenceComment(
+                'join',
+                {
+                  id: joinedUser.id,
+                  displayName: joinedUser.displayName || 'Guest',
+                  avatar: joinedUser.avatar,
+                  vipTier: joinedVipTier,
+                  level: Number(joinedUser.level || 0),
+                  isHost: Boolean(joinedUser.isHost),
+                },
+                `join:${joinSessionId || `${joinedUser.id}:${nowMs}`}`
+              );
               if (joinedVipTier >= VIP_ENTRY_MIN_TIER) {
                 enqueueVipEntry(
                   {
@@ -3536,7 +3750,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                     roomId,
                     userId: joinedUser.id,
                     displayName: joinedUser.displayName || 'VIP Guest',
-                    avatar: safeImageSrc(joinedUser.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
+                    avatar: resolveCachedAvatarLive(joinedUser.id, joinedUser.avatar),
                     vipTier: joinedVipTier,
                     level: Number(joinedUser.level || 0),
                     isHost: Boolean(joinedUser.isHost),
@@ -3564,11 +3778,40 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             latestViewerCount = ev.count;
           }
           if (ev.userId) {
+            const isConfirmedDeparture = Boolean(ev.explicit || ev.confirmedLeave);
             setWsPartyViewers((prev) => prev.filter((v) => v.id !== ev.userId));
-            // Only clear presence on explicit leave so a genuine leave + rejoin plays entry animation once again,
-            // while brief network drops keep them marked present so reconnect never replays!
-            if (ev.explicit) {
+            // Only clear presence & emit leave notification on confirmed departure (explicit leave
+            // OR grace-expired disconnect) so brief network hiccups NEVER spam leave notices or replay VIP entry,
+            // while a genuine leave/disconnect + rejoin plays VIP entry once again!
+            if (isConfirmedDeparture) {
               activePresentUserIdsRef.current.delete(ev.userId);
+              seenPartyWelcomeIdsRef.current.delete(ev.userId);
+              if (ev.userId !== effectiveUserId) {
+                const cachedProfile = knownProfileByUserIdRef.current.get(ev.userId);
+                const resolvedName =
+                  (typeof ev.displayName === 'string' && ev.displayName.trim()) ||
+                  cachedProfile?.displayName ||
+                  'Guest';
+                const leaveKey = ev.joinSessionId
+                  ? `leave:${ev.userId}:${ev.joinSessionId}`
+                  : `leave:${ev.userId}:${Math.floor((ev.ts || Date.now()) / 2000)}`;
+                appendRoomPresenceComment(
+                  'leave',
+                  {
+                    id: ev.userId,
+                    displayName: resolvedName,
+                    avatar: ev.avatar || cachedProfile?.avatar || '',
+                    vipTier: typeof ev.vipTier === 'number' ? ev.vipTier : cachedProfile?.vipTier,
+                    level: typeof ev.level === 'number' ? ev.level : cachedProfile?.level,
+                    isHost: typeof ev.isHost === 'boolean' ? ev.isHost : cachedProfile?.isHost,
+                  },
+                  leaveKey
+                );
+              }
+              // Sync server-released seat to Firestore atomically so stale Firestore snapshots never restore ghost seats
+              if (ev.seatReleased && isUserHost) {
+                releaseDisconnectedPartyUserSeatAtomic(roomId, ev.userId).catch(() => {});
+              }
             }
           }
         } else if (
@@ -4530,13 +4773,35 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }
   };
 
-  // Send Virtual Gift (strictly validated, atomic seat coin increment, supports continuous Combo)
+  // Send Virtual Gift to 1, multiple, or ALL selected seated users (validated upfront, accurate per-recipient settlement)
   const handleSendSelectedGift = (options?: FastGiftSendOptions) => {
     if (!activePartyRoom?.id) return;
     const giftCost = selectedGift.costInCoins ?? selectedGift.coins;
-    if (coins < giftCost) {
+
+    // Resolve target recipients from multi-select seated bar, or direct Action Sheet target
+    const validSelectedTargets = seatedGiftRecipients.filter((r) =>
+      selectedGiftRecipientIds.includes(r.id)
+    );
+    const targets: Array<{ id: string; displayName: string }> =
+      validSelectedTargets.length > 0
+        ? validSelectedTargets.map((r) => ({ id: r.id, displayName: r.displayName }))
+        : giftRecipientUser
+          ? [{ id: giftRecipientUser.id, displayName: giftRecipientUser.displayName }]
+          : seatedGiftRecipients.length === 1
+            ? [{ id: seatedGiftRecipients[0].id, displayName: seatedGiftRecipients[0].displayName }]
+            : [];
+
+    if (targets.length === 0) {
+      showToast('Select at least one seated user to send a gift 🎁');
+      return;
+    }
+
+    const totalRequiredCoins = giftCost * targets.length;
+    if (coins < totalRequiredCoins) {
       showToast(
-        `Insufficient coins! You need ${giftCost.toLocaleString()} coins for ${selectedGift.name}. Recharge in Wallet 💰`
+        targets.length > 1
+          ? `Insufficient coins! You need ${totalRequiredCoins.toLocaleString()} coins (${targets.length} × ${giftCost.toLocaleString()}) for ${selectedGift.name}. Recharge in Wallet 💰`
+          : `Insufficient coins! You need ${totalRequiredCoins.toLocaleString()} coins for ${selectedGift.name}. Recharge in Wallet 💰`
       );
       return;
     }
@@ -4544,19 +4809,29 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     const comboNum = Math.max(1, Number(options?.comboCount || 1));
     const keepDrawerOpen = Boolean(options?.keepDrawerOpen);
 
-    const recipient = giftRecipientUser
-      ? giftRecipientUser.displayName
-      : activePartyRoom.host.displayName || 'Host';
-    const recipientId = giftRecipientUser
-      ? giftRecipientUser.id
-      : activePartyRoom.host.id || currentUser.id;
+    // Execute accurate coin deduction & recipient credit for each selected recipient (zero double-charging)
+    const succeededTargets: Array<{ id: string; displayName: string }> = [];
+    for (const target of targets) {
+      const sentOk = sendLiveGift(selectedGift, target.id, 1, target.displayName, {
+        context: 'party',
+        roomId: activePartyRoom.id,
+      });
+      if (!sentOk) break;
+      succeededTargets.push(target);
+    }
 
-    const sentOk = sendLiveGift(selectedGift, recipientId, 1, recipient, {
-      context: 'party',
-      roomId: activePartyRoom.id,
-    });
-    if (!sentOk) return;
+    if (succeededTargets.length === 0) return;
     clearActiveGiftBanner();
+
+    const totalChargedCoins = giftCost * succeededTargets.length;
+    const recipientSummary =
+      succeededTargets.length === 1
+        ? succeededTargets[0].displayName
+        : succeededTargets.length === 2
+          ? `${succeededTargets[0].displayName} & ${succeededTargets[1].displayName}`
+          : seatedGiftRecipients.length > 2 && succeededTargets.length === seatedGiftRecipients.length
+            ? `All Seated (${succeededTargets.length})`
+            : `${succeededTargets[0].displayName}, ${succeededTargets[1].displayName} +${succeededTargets.length - 2}`;
 
     const now = Date.now();
     const giftEventId = `gift_${now}_${Math.random().toString(36).slice(2, 7)}`;
@@ -4575,9 +4850,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       senderName: currentUser.displayName,
       senderAvatar: currentUser.avatar,
       senderVipTier: currentUser.vipTier ?? 0,
-      recipientName: recipient,
+      recipientName: recipientSummary,
       comboCount: comboNum,
-      quantity: 1,
+      quantity: succeededTargets.length,
       timestamp: now,
     });
 
@@ -4588,15 +4863,16 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       senderName: currentUser.displayName,
       senderAvatar: currentUser.avatar,
       senderVipTier: currentUser.vipTier ?? 0,
-      recipientName: recipient,
+      recipientName: recipientSummary,
       comboCount: comboNum,
-      quantity: 1,
+      quantity: succeededTargets.length,
       timestamp: now,
       roomId: activePartyRoom.id,
     });
 
     const giftMsgId = giftEventId;
     const comboSuffix = comboNum > 1 ? ` (Combo x${comboNum})` : '';
+    const multiPrefix = succeededTargets.length > 1 ? `${succeededTargets.length}× ` : '';
     const giftMsg: ChatItem = {
       id: giftMsgId,
       sender: {
@@ -4606,11 +4882,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         vipTier: currentUser.vipTier ?? 0,
         level: currentUser.level ?? 0,
       },
-      text: `sent ${selectedGift.name} to ${recipient}${comboSuffix}`,
+      text: `sent ${multiPrefix}${selectedGift.name} to ${recipientSummary}${comboSuffix}`,
       type: 'gift',
       giftName: selectedGift.name,
       giftIcon: selectedGift.icon,
-      giftCoins: giftCost,
+      giftCoins: totalChargedCoins,
       timestamp: 'Just now',
     };
 
@@ -4632,23 +4908,27 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         giftId: selectedGift.id,
         giftName: selectedGift.name,
         giftIcon: selectedGift.icon,
-        giftCoins: giftCost,
-        quantity: 1,
-        recipientId,
-        recipientName: recipient,
+        giftCoins: totalChargedCoins,
+        quantity: succeededTargets.length,
+        recipientId: succeededTargets[0].id,
+        recipientName: recipientSummary,
       },
       activePartyRoom.sessionId
     ).catch(() => {});
 
-    // Atomically increment receivedCoins on targeted seated guest without touching any other seat
-    const isRecipientSeated = (activePartyRoom.seats || []).some(
-      (s) => s.user && s.user.id === recipientId
+    // Atomically increment receivedCoins on every targeted seated guest without touching other seats
+    const seatedUserIds = new Set(
+      (activePartyRoom.seats || [])
+        .map((s) => s.user?.id)
+        .filter((id): id is string => Boolean(id))
     );
-    if (isRecipientSeated) {
-      incrementPartySeatCoinsAtomic(activePartyRoom.id, recipientId, giftCost).catch(() => {});
+    for (const target of succeededTargets) {
+      if (seatedUserIds.has(target.id)) {
+        incrementPartySeatCoinsAtomic(activePartyRoom.id, target.id, giftCost).catch(() => {});
+      }
     }
 
-    // Dynamically update Party Room Leaderboard
+    // Dynamically update Party Room Leaderboard with exact total gift coins & count
     setPartyGivers((prev) => {
       const mySenderId = auth.currentUser?.uid || currentUser.id;
       const existingIdx = prev.findIndex((g) => g.user.id === mySenderId || g.user.id === currentUser.id);
@@ -4658,8 +4938,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           idx === existingIdx
             ? {
                 ...g,
-                totalCoins: g.totalCoins + giftCost,
-                giftCount: (g.giftCount || 0) + 1,
+                totalCoins: g.totalCoins + totalChargedCoins,
+                giftCount: (g.giftCount || 0) + succeededTargets.length,
                 lastGiftName: selectedGift.name,
                 lastGiftIcon: selectedGift.icon,
               }
@@ -4670,8 +4950,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           ...prev,
           {
             user: { ...currentUser, id: mySenderId },
-            totalCoins: giftCost,
-            giftCount: 1,
+            totalCoins: totalChargedCoins,
+            giftCount: succeededTargets.length,
             lastGiftName: selectedGift.name,
             lastGiftIcon: selectedGift.icon,
           },
@@ -4681,15 +4961,19 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     });
 
     if (isRoomPKActive) {
-      setLeftRoomPKScore((prev) => prev + giftCost);
+      setLeftRoomPKScore((prev) => prev + totalChargedCoins);
     }
 
     if (!keepDrawerOpen) {
       setShowGiftDrawer(false);
       setGiftRecipientUser(null);
-      showToast(`Sent ${selectedGift.name} to ${recipient}! 🎁`);
+      showToast(
+        succeededTargets.length > 1
+          ? `Sent ${selectedGift.name} to ${recipientSummary} (${totalChargedCoins.toLocaleString()} 💰)! 🎁`
+          : `Sent ${selectedGift.name} to ${recipientSummary}! 🎁`
+      );
     } else if (comboNum === 1 || comboNum % 5 === 0) {
-      showToast(`🔥 Combo x${comboNum} ${selectedGift.name} → ${recipient}!`);
+      showToast(`🔥 Combo x${comboNum} ${selectedGift.name} → ${recipientSummary}!`);
     }
   };
 
@@ -5236,9 +5520,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                       >
                         <div className="w-full h-full rounded-full overflow-hidden bg-[#120826] transition-transform group-hover:scale-[1.03]">
                           <img
-                            src={safeImageSrc(activePartyRoom.host.avatar, DEFAULT_AVATAR_URL)}
+                            src={resolveStableUserAvatar(activePartyRoom.host.id, activePartyRoom.host.avatar)}
                             alt={activePartyRoom.host.displayName}
                             referrerPolicy="no-referrer"
+                            loading="eager"
+                            decoding="async"
+                            onError={handleAvatarImgError(activePartyRoom.host.id)}
                             className="w-full h-full object-cover"
                           />
                         </div>
@@ -5355,9 +5642,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                     {vipGuestSeat.user ? (
                       <div className="w-full h-full rounded-full overflow-hidden bg-[#120826] transition-transform group-hover:scale-[1.03]">
                         <img
-                          src={safeImageSrc(vipGuestSeat.user.avatar, DEFAULT_AVATAR_URL)}
+                          src={resolveStableUserAvatar(vipGuestSeat.user.id, vipGuestSeat.user.avatar)}
                           alt={vipGuestSeat.user.displayName}
                           referrerPolicy="no-referrer"
+                          loading="eager"
+                          decoding="async"
+                          onError={handleAvatarImgError(vipGuestSeat.user.id)}
                           className="w-full h-full object-cover"
                         />
                       </div>
@@ -5666,14 +5956,23 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                           className={`flex items-start gap-1.5 text-xs leading-snug animate-fadeIn px-2.5 py-1.5 rounded-2xl backdrop-blur-[2px] border transition-all w-fit max-w-full ${
                             item.isAiBot
                               ? 'bg-indigo-950/60 border-indigo-400/35 text-indigo-50 cursor-default'
+                              : item.systemEvent === 'leave'
+                              ? 'bg-black/38 border-rose-400/25 text-rose-100/90 cursor-pointer hover:bg-black/55'
+                              : item.systemEvent === 'join'
+                              ? 'bg-black/38 border-emerald-400/25 text-emerald-100/95 cursor-pointer hover:bg-black/55'
                               : 'text-zinc-100 cursor-pointer hover:bg-black/55 bg-black/38 border-white/10'
                           } ${isHighlighted ? 'animate-msg-jump-highlight border-amber-400/70' : ''}`}
                           title={item.isAiBot ? 'Alpha AI Party Assistant' : 'Swipe right to reply • Tap for profile'}
                         >
                           <img
-                            src={item.isAiBot ? GEMINI_ASSISTANT_AVATAR : safeImageSrc(item.sender.avatar, DEFAULT_AVATAR_URL)}
+                            src={
+                              item.isAiBot
+                                ? GEMINI_ASSISTANT_AVATAR
+                                : resolveStableUserAvatar(item.sender.id, item.sender.avatar)
+                            }
                             alt={item.sender.displayName}
                             referrerPolicy="no-referrer"
+                            onError={handleAvatarImgError(item.sender.id)}
                             className="w-5 h-5 rounded-full object-cover shrink-0 mt-0.5 border border-white/20"
                           />
 
@@ -5712,10 +6011,16 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                               {!item.isAiBot && <LevelBadgeIcon level={item.sender.level ?? 0} size="xs" />}
                               <span
                                 className={`font-bold text-[13px] shrink-0 ${
-                                  item.isAiBot ? 'text-indigo-200' : 'text-amber-200'
+                                  item.isAiBot
+                                    ? 'text-indigo-200'
+                                    : item.systemEvent === 'leave'
+                                    ? 'text-rose-200'
+                                    : item.systemEvent === 'join'
+                                    ? 'text-emerald-200'
+                                    : 'text-amber-200'
                                 }`}
                               >
-                                {item.sender.displayName}:
+                                {item.systemEvent ? item.sender.displayName : `${item.sender.displayName}:`}
                               </span>
 
                               {item.isAiBot ? (
@@ -5729,7 +6034,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                                   </span>
                                 </span>
                               ) : item.type === 'system' ? (
-                                <span className="text-emerald-200 font-medium text-[12.5px]">
+                                <span
+                                  className={`font-medium text-[12.5px] ${
+                                    item.systemEvent === 'leave' ? 'text-rose-200/90' : 'text-emerald-200'
+                                  }`}
+                                >
                                   {item.text}
                                 </span>
                               ) : item.type === 'host' ? (
@@ -5963,7 +6272,15 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   {/* 4. Gift Box Button */}
                   <button
                     type="button"
-                    onClick={() => setShowGiftDrawer(true)}
+                    onClick={() => {
+                      setGiftRecipientUser(null);
+                      setSelectedGiftRecipientIds((prev) => {
+                        const valid = prev.filter((id) => seatedGiftRecipients.some((r) => r.id === id));
+                        if (valid.length > 0) return valid;
+                        return seatedGiftRecipients.length > 0 ? [seatedGiftRecipients[0].id] : [];
+                      });
+                      setShowGiftDrawer(true);
+                    }}
                     className="w-10 h-10 rounded-full bg-gradient-to-tr from-[#9333EA] via-[#EC4899] to-[#FBBF24] flex items-center justify-center text-white shadow-lg shadow-pink-500/35 cursor-pointer active:scale-90 transition-all shrink-0"
                     title="Send Virtual Gift"
                     aria-label="Send Virtual Gift"
@@ -6051,7 +6368,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           roomTitle={activePartyRoom.title}
         />
 
-        {/* Ultra-Fast Isolated Virtual Gifts Drawer Modal (Play All / Play One by One + Continuous Combo) */}
+        {/* Ultra-Fast Isolated Virtual Gifts Drawer Modal (Multi-Recipient Seated DP Selector + Continuous Combo) */}
         <FastGiftDrawer
           isOpen={showGiftDrawer}
           mode="party"
@@ -6061,8 +6378,10 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           recipientLabel={
             giftRecipientUser ? `To ${giftRecipientUser.displayName}` : undefined
           }
-          playbackMode={giftPlaybackMode}
-          onChangePlaybackMode={handleChangeGiftPlaybackMode}
+          seatedRecipients={seatedGiftRecipients}
+          selectedRecipientIds={selectedGiftRecipientIds}
+          onToggleRecipient={handleToggleGiftRecipient}
+          onToggleSelectAll={handleToggleSelectAllGiftRecipients}
           onSelectGift={setSelectedGift}
           onSend={handleSendSelectedGift}
           onClose={() => setShowGiftDrawer(false)}
@@ -6106,6 +6425,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             onRemoveFromSeat={handleRemoveGuestFromSeat}
             onSendGift={(target) => {
               setGiftRecipientUser(target);
+              if (seatedGiftRecipients.some((r) => r.id === target.id)) {
+                setSelectedGiftRecipientIds([target.id]);
+              } else {
+                setSelectedGiftRecipientIds([]);
+              }
               setShowGiftDrawer(true);
             }}
             onDirectMessage={(target) => {
@@ -7611,8 +7935,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             {isOccupied ? (
               <div className="w-full h-full rounded-full overflow-hidden bg-[#120826]">
                 <img
-                  src={safeImageSrc(seat.user!.avatar, DEFAULT_AVATAR_URL)}
+                  src={resolveStableUserAvatar(seat.user!.id, seat.user!.avatar)}
                   alt={seat.user!.displayName}
+                  referrerPolicy="no-referrer"
+                  loading="eager"
+                  decoding="async"
+                  onError={handleAvatarImgError(seat.user!.id)}
                   className="w-full h-full object-cover"
                 />
               </div>

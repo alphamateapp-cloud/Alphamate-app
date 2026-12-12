@@ -32,12 +32,46 @@ export function supportsWebP(): boolean {
 export const DEFAULT_AVATAR_URL = '/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png';
 
 /**
- * Returns a trimmed, non-empty image/media URL or the provided fallback (or undefined).
+ * Validates that an image/avatar source string is usable and NOT a truncated/corrupted data URI.
+ */
+export function isValidAvatarUrl(url?: string | null): boolean {
+  if (typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  if (trimmed.startsWith('data:')) {
+    const commaIdx = trimmed.indexOf(',');
+    if (commaIdx < 10) return false;
+    const header = trimmed.slice(0, commaIdx).toLowerCase();
+    if (!header.startsWith('data:image/')) return false;
+    const body = trimmed.slice(commaIdx + 1);
+    if (body.length < 32) return false;
+    // Detect legacy server-truncated 1024-byte data URIs (broken JPEG/PNG/WebP payloads)
+    if (
+      header.includes(';base64') &&
+      trimmed.length === 1024 &&
+      (header.includes('image/jpeg') || header.includes('image/png') || header.includes('image/webp'))
+    ) {
+      return false;
+    }
+    return true;
+  }
+  return (
+    trimmed.startsWith('https://') ||
+    trimmed.startsWith('http://') ||
+    trimmed.startsWith('/') ||
+    trimmed.startsWith('blob:')
+  );
+}
+
+/**
+ * Returns a trimmed, non-empty, valid image/media URL or the provided fallback (or undefined).
  */
 export function safeImageSrc(url?: string | null, fallback?: string): string | undefined {
   if (typeof url === 'string') {
     const trimmed = url.trim();
-    if (trimmed.length > 0) return trimmed;
+    if (trimmed.length > 0 && (!trimmed.startsWith('data:') || isValidAvatarUrl(trimmed))) {
+      return trimmed;
+    }
   }
   if (typeof fallback === 'string') {
     const trimmedFallback = fallback.trim();
