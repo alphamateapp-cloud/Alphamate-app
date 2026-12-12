@@ -324,6 +324,8 @@ export const AdvancedGiftManager: React.FC = () => {
             : 'Full-width edge-feathered merge enabled so corners & borders dissolve seamlessly.'
         }`
       );
+    } catch (err: any) {
+      notify('err', err?.message || 'Failed to upload animation file.');
     } finally {
       setIsUploadingAnim(false);
     }
@@ -348,6 +350,8 @@ export const AdvancedGiftManager: React.FC = () => {
         updatedAt: new Date().toISOString(),
       }));
       notify('ok', `Thumbnail uploaded (${file.name}).`);
+    } catch (err: any) {
+      notify('err', err?.message || 'Failed to upload thumbnail image.');
     } finally {
       setIsUploadingThumb(false);
     }
@@ -381,6 +385,8 @@ export const AdvancedGiftManager: React.FC = () => {
         res.analysis.hasAlpha ? 'ok' : 'warn',
         `Live ffprobe completed: ${res.analysis.codec} (${res.analysis.pixFmt}), ${res.analysis.width}x${res.analysis.height} @ ${res.analysis.fps}fps.`
       );
+    } catch (err: any) {
+      notify('err', err?.message || 'Server ffprobe inspection failed.');
     } finally {
       setIsProbing(false);
     }
@@ -429,6 +435,8 @@ export const AdvancedGiftManager: React.FC = () => {
           ? 'Converted to VP9 WebM with Alpha! Ready for Transparent Mode.'
           : 'Optimized VP9 WebM created (source had no alpha channel — use Semi-Transparent or Overlay/Background Mode).'
       );
+    } catch (err: any) {
+      notify('err', err?.message || 'FFmpeg WebM conversion failed.');
     } finally {
       setIsConverting(false);
     }
@@ -478,6 +486,8 @@ export const AdvancedGiftManager: React.FC = () => {
       } else {
         notify('err', res.message);
       }
+    } catch (err: any) {
+      notify('err', err?.message || 'Failed to save gift.');
     } finally {
       setIsSaving(false);
     }
@@ -503,6 +513,8 @@ export const AdvancedGiftManager: React.FC = () => {
       } else {
         notify('err', res.message);
       }
+    } catch (err: any) {
+      notify('err', err?.message || 'Unable to toggle gift status.');
     } finally {
       setTogglingGiftId(null);
     }
@@ -513,6 +525,8 @@ export const AdvancedGiftManager: React.FC = () => {
     try {
       const res = await migrateUnifiedGiftCatalog();
       notify(res.success ? 'ok' : 'err', res.message);
+    } catch (err: any) {
+      notify('err', err?.message || 'Schema migration failed.');
     } finally {
       setIsMigratingSchema(false);
     }

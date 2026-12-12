@@ -324,13 +324,19 @@ export function registerSuperAdminRoutes(app, { requireFirebaseAuth }) {
           });
         }
 
-        const rawFilename = decodeURIComponent(String(req.headers['x-file-name'] || 'asset.png'));
+        const rawNameInput = String(req.headers['x-file-name'] || req.query?.fileName || 'asset.png');
+        let rawFilename = rawNameInput;
+        try {
+          rawFilename = decodeURIComponent(rawNameInput);
+        } catch {
+          rawFilename = rawNameInput;
+        }
         const safeOriginalName = path.basename(rawFilename).replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 120);
         const ext = path.extname(safeOriginalName).toLowerCase();
-        const purpose = String(req.headers['x-media-purpose'] || 'general')
+        const purpose = String(req.headers['x-media-purpose'] || req.query?.purpose || 'general')
           .replace(/[^a-zA-Z0-9_-]/g, '')
           .slice(0, 40) || 'general';
-        const label = String(req.headers['x-media-label'] || safeOriginalName)
+        const label = String(req.headers['x-media-label'] || req.query?.label || safeOriginalName)
           .trim()
           .slice(0, 120);
 

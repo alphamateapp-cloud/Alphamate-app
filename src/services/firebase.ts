@@ -1468,6 +1468,20 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
       isHostPresent: room.isHostPresent !== false,
       level: Number(room.level) || 1,
       totalGiftCoins: Number(room.totalGiftCoins) || 0,
+      participantGiftCoins: (() => {
+        if (options?.overwrite && (!room.participantGiftCoins || typeof room.participantGiftCoins !== 'object')) {
+          return {};
+        }
+        if (room.participantGiftCoins && typeof room.participantGiftCoins === 'object') {
+          const cleanMap: Record<string, number> = {};
+          for (const [uidKey, val] of Object.entries(room.participantGiftCoins)) {
+            const num = Math.max(0, Math.floor(Number(val) || 0));
+            if (uidKey && num > 0) cleanMap[String(uidKey).slice(0, 128)] = num;
+          }
+          return cleanMap;
+        }
+        return {};
+      })(),
       isActive: room.isActive !== false,
       roomStatus: room.isActive !== false ? 'ready' : 'ended',
       coverImageUrl: typeof room.coverImageUrl === 'string' && room.coverImageUrl.startsWith('https://') ? room.coverImageUrl : '',
@@ -1971,14 +1985,27 @@ export async function updatePartyRoomSeat(
 
       const targetSeat = seats[target];
 
+      const roomParticipantCoins: Record<string, number> =
+        room.participantGiftCoins && typeof room.participantGiftCoins === 'object'
+          ? { ...room.participantGiftCoins }
+          : {};
+
       if (!user) {
-        // Leaving seat: clear ONLY the seat occupied by this user (never touch other guests)
+        // Leaving seat: clear ONLY the seat occupied by this user (never touch other guests).
+        // Their accumulated room gift coins remain safely persisted in room.participantGiftCoins[uid].
         seats = seats.map((s: any) => {
           if (
             (Number(s.seatIndex) === seatIndex && s.user?.id === effectiveUserId) ||
             (s.user && s.user.id === effectiveUserId)
           ) {
-            return { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false };
+            return {
+              ...s,
+              user: null,
+              isSpeaking: false,
+              isMuted: false,
+              isHostMuted: false,
+              receivedCoins: 0,
+            };
           }
           return s;
         });
@@ -1990,15 +2017,29 @@ export async function updatePartyRoomSeat(
           return { success: false, reason: 'SEAT_OCCUPIED' };
         }
 
-        // Vacate previous seat ONLY if this same user manually moved to another seat
+        // Preserve any coins that were already on the user's previous seat before moving
+        let carriedCoins = Math.max(0, Math.floor(Number(roomParticipantCoins[user.id]) || 0));
         seats = seats.map((s: any) => {
           if (s.user && s.user.id === user.id && Number(s.seatIndex) !== seatIndex) {
-            return { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false };
+            const seatCoins = Math.max(0, Math.floor(Number(s.receivedCoins) || 0));
+            if (seatCoins > carriedCoins) carriedCoins = seatCoins;
+            return {
+              ...s,
+              user: null,
+              isSpeaking: false,
+              isMuted: false,
+              isHostMuted: false,
+              receivedCoins: 0,
+            };
           }
           return s;
         });
 
-        // Claim exact target seatIndex without disturbing any other guest
+        if (carriedCoins > 0) {
+          roomParticipantCoins[user.id] = carriedCoins;
+        }
+
+        // Claim exact target seatIndex without disturbing any other guest, restoring their session gift coins
         seats[target] = {
           ...targetSeat,
           seatIndex,
@@ -2013,6 +2054,7 @@ export async function updatePartyRoomSeat(
           },
           isSpeaking: false,
           isMuted: Boolean(initialMuted || targetSeat.isHostMuted),
+          receivedCoins: carriedCoins,
         };
       }
 
@@ -2020,6 +2062,9 @@ export async function updatePartyRoomSeat(
       transaction.update(roomRef, {
         seats,
         seatVersion: nextSeatVersion,
+        ...(Object.keys(roomParticipantCoins).length > 0
+          ? { participantGiftCoins: roomParticipantCoins }
+          : {}),
         lastSeenAtMs: Date.now(),
         updatedAt: new Date().toISOString(),
       });
@@ -2056,12 +2101,38 @@ export async function mutatePartySeatsAtomic(
       const normalizedSeats = normalizePartySeatsPreservingPositions(room.seats || [], totalCapacity);
       const outcome = mutator(normalizedSeats, room);
       if (!outcome) return { success: false };
-      const finalSeats = normalizePartySeatsPreservingPositions(outcome.seats, totalCapacity);
+      const finalSeatsRaw = normalizePartySeatsPreservingPositions(outcome.seats, totalCapacity);
+      const roomCoinsMap: Record<string, number> =
+        room.participantGiftCoins && typeof room.participantGiftCoins === 'object'
+          ? { ...room.participantGiftCoins }
+          : {};
+      // Never lose coins previously recorded on a seat when moving/removing a user
+      for (const prevSeat of normalizedSeats) {
+        const prevUid = prevSeat?.user?.id;
+        const prevCoins = Math.max(0, Math.floor(Number(prevSeat?.receivedCoins) || 0));
+        if (prevUid && prevCoins > (roomCoinsMap[prevUid] || 0)) {
+          roomCoinsMap[prevUid] = prevCoins;
+        }
+      }
+      const finalSeats = finalSeatsRaw.map((s: any) => {
+        if (!s?.user?.id) {
+          return { ...s, receivedCoins: 0 };
+        }
+        const restored = Math.max(
+          Math.max(0, Math.floor(Number(s.receivedCoins) || 0)),
+          Math.max(0, Math.floor(Number(roomCoinsMap[s.user.id]) || 0))
+        );
+        if (restored > 0) {
+          roomCoinsMap[s.user.id] = restored;
+        }
+        return { ...s, receivedCoins: restored };
+      });
       const nextSeatVersion = (Number(room.seatVersion) || 0) + 1;
       transaction.update(roomRef, {
         ...(outcome.extraFields || {}),
         seats: finalSeats,
         seatVersion: nextSeatVersion,
+        ...(Object.keys(roomCoinsMap).length > 0 ? { participantGiftCoins: roomCoinsMap } : {}),
         lastSeenAtMs: Date.now(),
         updatedAt: new Date().toISOString(),
       });
@@ -2107,6 +2178,7 @@ export async function updatePartySeatMuteAtomic(
 
 /**
  * Atomically vacate any seat held by a confirmed disconnected user without touching other guests.
+ * Their accumulated room session coins remain preserved in room.participantGiftCoins[uid].
  */
 export async function releaseDisconnectedPartyUserSeatAtomic(
   roomId: string,
@@ -2124,6 +2196,7 @@ export async function releaseDisconnectedPartyUserSeatAtomic(
         isMuted: false,
         isHostMuted: false,
         isSpeaking: false,
+        receivedCoins: 0,
       };
     });
     return changed ? { seats: nextSeats } : null;
@@ -2131,7 +2204,103 @@ export async function releaseDisconnectedPartyUserSeatAtomic(
 }
 
 /**
- * Atomically increment receivedCoins on a seated guest without overwriting any other guest's seat.
+ * Atomically increment session-scoped gift coins for one or more participants (Host, VIP 1, or seated guests)
+ * keyed by userId inside partyRooms/{roomId}.participantGiftCoins so coins persist across seat switches,
+ * reconnects, and leave/rejoin within the same room session, while also syncing seats[].receivedCoins.
+ */
+export async function incrementPartyParticipantCoinsAtomic(
+  roomId: string,
+  recipientDeltas: Array<{ userId: string; deltaCoins: number }>
+): Promise<{
+  success: boolean;
+  participantGiftCoins?: Record<string, number>;
+  seats?: any[];
+  seatVersion?: number;
+}> {
+  if (!roomId || !auth.currentUser?.uid || !Array.isArray(recipientDeltas) || recipientDeltas.length === 0) {
+    return { success: false };
+  }
+  const cleanDeltas = new Map<string, number>();
+  for (const item of recipientDeltas) {
+    const uid = String(item?.userId || '').trim();
+    const delta = Math.floor(Number(item?.deltaCoins) || 0);
+    if (!uid || delta <= 0) continue;
+    cleanDeltas.set(uid, (cleanDeltas.get(uid) || 0) + delta);
+  }
+  if (cleanDeltas.size === 0) return { success: false };
+
+  const roomRef = doc(db, 'partyRooms', roomId);
+  try {
+    const result = await runTransaction(db, async (transaction) => {
+      const snapshot = await transaction.get(roomRef);
+      if (!snapshot.exists()) return { success: false };
+      const room = snapshot.data() as any;
+      const totalCapacity =
+        room.level === 4 ? 16 : room.level === 3 ? 12 : room.level === 1 ? 4 : 8;
+      const normalizedSeats = normalizePartySeatsPreservingPositions(room.seats || [], totalCapacity);
+      const nextMap: Record<string, number> = {};
+
+      if (room.participantGiftCoins && typeof room.participantGiftCoins === 'object') {
+        for (const [k, v] of Object.entries(room.participantGiftCoins)) {
+          const num = Math.max(0, Math.floor(Number(v) || 0));
+          if (k && num > 0) nextMap[k] = num;
+        }
+      }
+      // Seed from any existing seated receivedCoins for seamless upgrade of active rooms
+      for (const s of normalizedSeats) {
+        const seatUid = s?.user?.id;
+        const seatCoins = Math.max(0, Math.floor(Number(s?.receivedCoins) || 0));
+        if (seatUid && seatCoins > (nextMap[seatUid] || 0)) {
+          nextMap[seatUid] = seatCoins;
+        }
+      }
+
+      for (const [uid, delta] of cleanDeltas.entries()) {
+        nextMap[uid] = (nextMap[uid] || 0) + delta;
+      }
+
+      let seatChanged = false;
+      const nextSeats = normalizedSeats.map((s: any) => {
+        const seatUid = s?.user?.id;
+        if (!seatUid) return s;
+        const authoritativeTotal = nextMap[seatUid] || 0;
+        if (Number(s.receivedCoins || 0) !== authoritativeTotal) {
+          seatChanged = true;
+          return { ...s, receivedCoins: authoritativeTotal };
+        }
+        return s;
+      });
+
+      const nextSeatVersion = seatChanged
+        ? (Number(room.seatVersion) || 0) + 1
+        : Number(room.seatVersion) || 0;
+
+      transaction.update(roomRef, {
+        participantGiftCoins: nextMap,
+        ...(seatChanged ? { seats: nextSeats, seatVersion: nextSeatVersion } : {}),
+        lastSeenAtMs: Date.now(),
+        updatedAt: new Date().toISOString(),
+      });
+      return {
+        success: true,
+        participantGiftCoins: nextMap,
+        seats: nextSeats,
+        seatVersion: nextSeatVersion,
+      };
+    });
+
+    if (result.success && result.seats && typeof result.seatVersion === 'number' && result.seatVersion > 0 && partySeatSyncPublisher) {
+      partySeatSyncPublisher(roomId, result.seats, result.seatVersion);
+    }
+    return result;
+  } catch (error) {
+    console.warn('[PartyCoins] Atomic participant gift coins update failed:', error);
+    return { success: false };
+  }
+}
+
+/**
+ * Atomically increment receivedCoins for a participant (delegates to session-scoped participantGiftCoins).
  */
 export async function incrementPartySeatCoinsAtomic(
   roomId: string,
@@ -2141,18 +2310,9 @@ export async function incrementPartySeatCoinsAtomic(
   if (!recipientUserId || !Number.isFinite(deltaCoins) || deltaCoins <= 0) {
     return { success: false };
   }
-  return mutatePartySeatsAtomic(roomId, (seats) => {
-    let changed = false;
-    const nextSeats = seats.map((s) => {
-      if (s.user?.id !== recipientUserId) return s;
-      changed = true;
-      return {
-        ...s,
-        receivedCoins: (Number(s.receivedCoins) || 0) + deltaCoins,
-      };
-    });
-    return changed ? { seats: nextSeats } : null;
-  });
+  return incrementPartyParticipantCoinsAtomic(roomId, [
+    { userId: recipientUserId, deltaCoins: Math.floor(deltaCoins) },
+  ]);
 }
 
 /**

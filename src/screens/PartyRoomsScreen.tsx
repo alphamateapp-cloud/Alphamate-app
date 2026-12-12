@@ -15,7 +15,7 @@ import {
   mutatePartySeatsAtomic,
   updatePartySeatMuteAtomic,
   releaseDisconnectedPartyUserSeatAtomic,
-  incrementPartySeatCoinsAtomic,
+  incrementPartyParticipantCoinsAtomic,
   saveHostPartySettingsToFirestore,
   getCanonicalPartyRoomId,
   HOST_LEFT_AUTO_CLOSE_MS,
@@ -340,6 +340,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const [activeVoiceParticipants, setActiveVoiceParticipants] = useState<PartyParticipantPresence[]>([]);
   const [wsPartyViewers, setWsPartyViewers] = useState<RealtimeViewerProfile[]>([]);
   const [wsPartyViewerCount, setWsPartyViewerCount] = useState<number>(0);
+  const [roomUserGiftCoins, setRoomUserGiftCoins] = useState<Record<string, number>>({});
+  const roomGiftCoinsSessionKeyRef = useRef<string>('');
   const [remoteSpeakingPeerIds, setRemoteSpeakingPeerIds] = useState<Set<string>>(new Set());
   const [joinNotification, setJoinNotification] = useState<{ id: string; name: string } | null>(null);
   const partyAudioElsRef = useRef<Map<string, HTMLAudioElement>>(new Map());
@@ -3307,12 +3309,125 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     setPartyAudioAutoplayBlocked(anyRejected);
   }, []);
 
-  // 1. Single SFU Session Lifecycle per Room Join / Leave (never torn down on seat changes)
+  // Helper to monotonically merge session-scoped per-user gift coin totals (never resets on seat moves/reconnects)
+  const mergeRoomUserGiftCoins = useCallback((incoming?: Record<string, number> | null) => {
+    if (!incoming || typeof incoming !== 'object') return;
+    setRoomUserGiftCoins((prev) => {
+      let changed = false;
+      const next = { ...prev };
+      for (const [uidKey, rawVal] of Object.entries(incoming)) {
+        const cleanUid = String(uidKey || '').trim();
+        const val = Math.max(0, Math.floor(Number(rawVal) || 0));
+        if (!cleanUid || val <= 0) continue;
+        if (val > (next[cleanUid] || 0)) {
+          next[cleanUid] = val;
+          changed = true;
+        }
+      }
+      return changed ? next : prev;
+    });
+  }, []);
+
+  // Reset per-user gift coins ONLY when a completely new room or brand-new room sessionId begins,
+  // and continuously hydrate from Firestore participantGiftCoins + seats snapshot within the session.
+  useEffect(() => {
+    const roomId = activePartyRoom?.id || '';
+    const sessionKey = roomId ? `${roomId}:${activePartyRoom?.sessionId || 'default'}` : '';
+    if (roomGiftCoinsSessionKeyRef.current !== sessionKey) {
+      roomGiftCoinsSessionKeyRef.current = sessionKey;
+      const seed: Record<string, number> = {};
+      if (activePartyRoom?.participantGiftCoins && typeof activePartyRoom.participantGiftCoins === 'object') {
+        for (const [k, v] of Object.entries(activePartyRoom.participantGiftCoins)) {
+          const n = Math.max(0, Math.floor(Number(v) || 0));
+          if (k && n > 0) seed[k] = n;
+        }
+      }
+      for (const s of activePartyRoom?.seats || []) {
+        const seatUid = s?.user?.id;
+        const seatCoins = Math.max(0, Math.floor(Number(s?.receivedCoins) || 0));
+        if (seatUid && seatCoins > (seed[seatUid] || 0)) {
+          seed[seatUid] = seatCoins;
+        }
+      }
+      setRoomUserGiftCoins(seed);
+      return;
+    }
+
+    if (!roomId) return;
+    const incoming: Record<string, number> = {};
+    if (activePartyRoom?.participantGiftCoins && typeof activePartyRoom.participantGiftCoins === 'object') {
+      for (const [k, v] of Object.entries(activePartyRoom.participantGiftCoins)) {
+        const n = Math.max(0, Math.floor(Number(v) || 0));
+        if (k && n > 0) incoming[k] = n;
+      }
+    }
+    for (const s of activePartyRoom?.seats || []) {
+      const seatUid = s?.user?.id;
+      const seatCoins = Math.max(0, Math.floor(Number(s?.receivedCoins) || 0));
+      if (seatUid && seatCoins > (incoming[seatUid] || 0)) {
+        incoming[seatUid] = seatCoins;
+      }
+    }
+    if (Object.keys(incoming).length > 0) {
+      mergeRoomUserGiftCoins(incoming);
+    }
+  }, [
+    activePartyRoom?.id,
+    activePartyRoom?.sessionId,
+    activePartyRoom?.participantGiftCoins,
+    activePartyRoom?.seats,
+    mergeRoomUserGiftCoins,
+  ]);
+
+  // Fallback reconciliation from current session's gift history messages (restores totals even on legacy sessions)
+  const historyGiftCoinsByUserId = useMemo(() => {
+    const totals: Record<string, number> = {};
+    for (const item of chatItems) {
+      if (item.type !== 'gift') continue;
+      const recId = typeof (item as any).recipientId === 'string' ? String((item as any).recipientId).trim() : '';
+      const rawCoins = Math.max(0, Math.floor(Number(item.giftCoins) || 0));
+      const qty = Math.max(1, Math.floor(Number((item as any).quantity) || 1));
+      if (!recId || rawCoins <= 0) continue;
+      // Single-recipient gifts credit exact total; multi-recipient gifts credit per-recipient share to primary id
+      const perTarget = qty > 1 ? Math.floor(rawCoins / qty) : rawCoins;
+      if (perTarget > 0) {
+        totals[recId] = (totals[recId] || 0) + perTarget;
+      }
+    }
+    return totals;
+  }, [chatItems]);
+
+  const getUserSessionGiftCoins = useCallback(
+    (userId?: string | null): number => {
+      const uid = String(userId || '').trim();
+      if (!uid) return 0;
+      const fromState = Number(roomUserGiftCoins[uid]) || 0;
+      const fromDoc = Number(activePartyRoom?.participantGiftCoins?.[uid]) || 0;
+      const fromHistory = Number(historyGiftCoinsByUserId[uid]) || 0;
+      return Math.max(0, fromState, fromDoc, fromHistory);
+    },
+    [roomUserGiftCoins, activePartyRoom?.participantGiftCoins, historyGiftCoinsByUserId]
+  );
+
+  const formatSeatGiftCoins = useCallback((coins: number): string => {
+    const n = Math.max(0, Math.floor(Number(coins) || 0));
+    if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+    if (n >= 10_000) return `${(n / 1_000).toFixed(1)}k`;
+    if (n >= 1_000) return `${(n / 1_000).toFixed(1)}k`;
+    return String(n);
+  }, []);
+
+  // 1A. Dedicated Agora Voice Session Lifecycle (decoupled from WebSocket room membership so
+  //     temporary voice reconnects NEVER call leavePartyRoom, NEVER release seats, and NEVER spam join/leave!)
   useEffect(() => {
     const roomId = activePartyRoom?.id;
     if (startupRetryTimerRef.current) {
       clearTimeout(startupRetryTimerRef.current);
       startupRetryTimerRef.current = null;
+    }
+    if (voiceReconnectTimerRef.current) {
+      clearTimeout(voiceReconnectTimerRef.current);
+      voiceReconnectTimerRef.current = null;
     }
 
     if (!roomId) {
@@ -3330,17 +3445,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       setIsSelfSpeaking(false);
       setRemotePartyStreams([]);
       setActiveVoiceParticipants([]);
-      setWsPartyViewers([]);
-      setWsPartyViewerCount(0);
       setRemoteSpeakingPeerIds(new Set());
-      setJoinNotification(null);
       initialParticipantsSeededRef.current = false;
-      notifiedJoinTimestampsRef.current.clear();
-      seenJoinSessionIdsRef.current.clear();
-      activePresentUserIdsRef.current.clear();
-      seenPresenceCommentKeysRef.current.clear();
-      selfEntryPlayedRoomRef.current = '';
-      lastSyncedViewerCountRef.current = -1;
       lastSelfSpeakingSyncedRef.current = false;
       wasHostMutedRef.current = false;
       return;
@@ -3356,7 +3462,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     lastVoiceRoomIdRef.current = roomId;
     const isUserHost = activePartyRoom.host?.id === effectiveUserId;
     const myInitialSeat = activePartyRoom.seats?.find((s: any) => s.user?.id === effectiveUserId);
-    const isSeatedNow = Boolean(myInitialSeat);
+    const isSeatedNow = Boolean(myInitialSeat) || userSeatIndexRef.current !== null;
     const initialCanSpeak = isUserHost || isSeatedNow;
     const initialMuted = isUserHost
       ? (isNewRoom ? false : isHostMicMuted)
@@ -3539,6 +3645,38 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         }, 5000);
       });
 
+    return () => {
+      cancelled = true;
+      if (startupRetryTimerRef.current) {
+        clearTimeout(startupRetryTimerRef.current);
+        startupRetryTimerRef.current = null;
+      }
+      if (voiceReconnectTimerRef.current) {
+        clearTimeout(voiceReconnectTimerRef.current);
+        voiceReconnectTimerRef.current = null;
+      }
+    };
+  }, [activePartyRoom?.id, activePartyRoom?.sessionId, effectiveUserId, partyVoiceRetryToken]);
+
+  // 1B. WebSocket Room Presence, Seat Sync & Background Lifecycle (STRICTLY scoped to room join/exit —
+  //     NEVER re-runs or leaves the room when Agora voice retries!)
+  useEffect(() => {
+    const roomId = activePartyRoom?.id;
+    if (!roomId) {
+      setWsPartyViewers([]);
+      setWsPartyViewerCount(0);
+      setJoinNotification(null);
+      notifiedJoinTimestampsRef.current.clear();
+      seenJoinSessionIdsRef.current.clear();
+      activePresentUserIdsRef.current.clear();
+      seenPresenceCommentKeysRef.current.clear();
+      selfEntryPlayedRoomRef.current = '';
+      lastSyncedViewerCountRef.current = -1;
+      return;
+    }
+
+    let cancelled = false;
+    const isUserHost = activePartyRoom.host?.id === effectiveUserId;
     const roomSessionId = activePartyRoom?.sessionId || undefined;
     const wsJoinProfile: RealtimeViewerProfile = {
       id: effectiveUserId,
@@ -3697,14 +3835,35 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           if (ev.joinSessionId) {
             seenJoinSessionIdsRef.current.add(`js:${ev.joinSessionId}`);
           }
-          // Immediately hydrate authoritative seats on initial join & reconnect
+          // Immediately hydrate authoritative seats & session gift coins on initial join & reconnect
+          if (ev.participantGiftCoins && typeof ev.participantGiftCoins === 'object') {
+            mergeRoomUserGiftCoins(ev.participantGiftCoins);
+          }
           if (Array.isArray(ev.seats) && ev.seats.length > 0) {
-            applyAuthoritativePartySeats(roomId, ev.seats, Number(ev.seatVersion || 0));
+            applyAuthoritativePartySeats(
+              roomId,
+              ev.seats,
+              Number(ev.seatVersion || 0),
+              ev.participantGiftCoins
+            );
           }
         } else if (ev.type === 'room:seat_update' && ev.roomId === roomId) {
           // Real-time sub-100ms seat update broadcast from WebSocket server
+          if (ev.participantGiftCoins && typeof ev.participantGiftCoins === 'object') {
+            mergeRoomUserGiftCoins(ev.participantGiftCoins);
+          }
           if (Array.isArray(ev.seats)) {
-            applyAuthoritativePartySeats(roomId, ev.seats, Number(ev.seatVersion || 0));
+            applyAuthoritativePartySeats(
+              roomId,
+              ev.seats,
+              Number(ev.seatVersion || 0),
+              ev.participantGiftCoins
+            );
+          }
+        } else if (ev.type === 'room:gift_coins' && ev.roomId === roomId) {
+          // Real-time per-user session gift coins update for Host, VIP 1, and seated guests
+          if (ev.participantGiftCoins && typeof ev.participantGiftCoins === 'object') {
+            mergeRoomUserGiftCoins(ev.participantGiftCoins);
           }
         } else if (ev.type === 'room:viewers') {
           // Viewer roster snapshot updates ONLY list & count — NEVER replays entry animations!
@@ -4085,14 +4244,6 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       partyBackgroundLifecycle.deactivatePartyRoom(roomId);
       unsubWsPartyRoom();
       partyRoomDataService.leavePartyRoom(roomId);
-      if (startupRetryTimerRef.current) {
-        clearTimeout(startupRetryTimerRef.current);
-        startupRetryTimerRef.current = null;
-      }
-      if (voiceReconnectTimerRef.current) {
-        clearTimeout(voiceReconnectTimerRef.current);
-        voiceReconnectTimerRef.current = null;
-      }
       if (joinNotificationTimerRef.current) {
         clearTimeout(joinNotificationTimerRef.current);
         joinNotificationTimerRef.current = null;
@@ -4100,7 +4251,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       window.removeEventListener('online', handleNetworkOnline);
       agoraPartyEngine.stopPartyVoice(roomId).catch(() => {});
     };
-  }, [activePartyRoom?.id, activePartyRoom?.sessionId, effectiveUserId, partyVoiceRetryToken]);
+  }, [activePartyRoom?.id, activePartyRoom?.sessionId, effectiveUserId]);
 
   // Keep Android foreground notification metadata synced whenever seat/mute/title changes
   useEffect(() => {
@@ -4931,16 +5082,35 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       activePartyRoom.sessionId
     ).catch(() => {});
 
-    // Atomically increment receivedCoins on every targeted seated guest without touching other seats
-    const seatedUserIds = new Set(
-      (activePartyRoom.seats || [])
-        .map((s) => s.user?.id)
-        .filter((id): id is string => Boolean(id))
-    );
-    for (const target of succeededTargets) {
-      if (seatedUserIds.has(target.id)) {
-        incrementPartySeatCoinsAtomic(activePartyRoom.id, target.id, giftCost).catch(() => {});
+    // Atomically increment session-scoped gift coins for EVERY targeted recipient (Host, VIP 1, and seated guests)
+    // keyed by userId so totals persist across seat changes, reconnects, and leave/rejoin within this session.
+    const recipientCoinDeltas = succeededTargets
+      .filter((target) => Boolean(target?.id))
+      .map((target) => ({ userId: target.id, deltaCoins: giftCost }));
+
+    if (recipientCoinDeltas.length > 0) {
+      const optimisticTotals: Record<string, number> = { ...roomUserGiftCoins };
+      for (const item of recipientCoinDeltas) {
+        const base = Math.max(
+          Number(optimisticTotals[item.userId]) || 0,
+          Number(activePartyRoom.participantGiftCoins?.[item.userId]) || 0
+        );
+        optimisticTotals[item.userId] = base + item.deltaCoins;
       }
+      mergeRoomUserGiftCoins(optimisticTotals);
+      realtimeSocket.syncPartyGiftCoins(
+        activePartyRoom.id,
+        recipientCoinDeltas,
+        optimisticTotals,
+        activePartyRoom.sessionId
+      );
+      incrementPartyParticipantCoinsAtomic(activePartyRoom.id, recipientCoinDeltas)
+        .then((res) => {
+          if (res?.success && res.participantGiftCoins) {
+            mergeRoomUserGiftCoins(res.participantGiftCoins);
+          }
+        })
+        .catch(() => {});
     }
 
     // Dynamically update Party Room Leaderboard with exact total gift coins & count
@@ -5622,6 +5792,15 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                     ? activePartyRoom.host.displayName.split(' ')[0]
                     : 'Host'}
                 </span>
+                {isHostSeatedOnThrone && (
+                  <div
+                    className="mt-0.5 flex items-center gap-0.5 px-1.5 py-0 rounded-full bg-black/50 border border-amber-400/25 text-amber-300 text-[8px] font-bold leading-tight tabular-nums"
+                    title="Host session gift coins"
+                  >
+                    <span>🎁</span>
+                    <span>{formatSeatGiftCoins(getUserSessionGiftCoins(activePartyRoom.host.id))}</span>
+                  </div>
+                )}
               </div>
 
               {/* 2. VIP 1 SEAT */}
@@ -5721,6 +5900,15 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                     ? vipGuestSeat.user.displayName.split(' ')[0]
                     : 'VIP 1'}
                 </span>
+                {vipGuestSeat.user && (
+                  <div
+                    className="mt-0.5 flex items-center gap-0.5 px-1.5 py-0 rounded-full bg-black/50 border border-amber-400/25 text-amber-300 text-[8px] font-bold leading-tight tabular-nums"
+                    title="VIP session gift coins"
+                  >
+                    <span>🎁</span>
+                    <span>{formatSeatGiftCoins(getUserSessionGiftCoins(vipGuestSeat.user.id))}</span>
+                  </div>
+                )}
               </div>
             </div>
 
@@ -8031,11 +8219,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             : `${seat.seatIndex + 1}`}
         </span>
 
-        {/* Gift Coin Value Pill (shown cleanly only when occupied or coins received) */}
-        {(isOccupied || (seat.receivedCoins || 0) > 0) && (
-          <div className="flex items-center gap-0.5 px-1.5 py-0 rounded-full bg-black/45 border border-white/10 text-amber-300 text-[7.5px] font-bold leading-tight">
+        {/* Persistent Session Gift Coin Counter (keyed by userId — follows user across seat switches & rejoins) */}
+        {isOccupied && seat.user && (
+          <div
+            className="flex items-center gap-0.5 px-1.5 py-0 rounded-full bg-black/45 border border-white/10 text-amber-300 text-[7.5px] font-bold leading-tight tabular-nums"
+            title="Session gift coins received"
+          >
             <span>🎁</span>
-            <span>{seat.receivedCoins ? (seat.receivedCoins > 999 ? `${(seat.receivedCoins / 1000).toFixed(1)}k` : seat.receivedCoins) : '0'}</span>
+            <span>{formatSeatGiftCoins(getUserSessionGiftCoins(seat.user.id))}</span>
           </div>
         )}
       </div>

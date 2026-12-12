@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDocs,
   onSnapshot,
   setDoc,
   serverTimestamp,
@@ -539,19 +540,51 @@ export async function listSuperAdminMedia(): Promise<{
 }> {
   const apiBase = resolveSuperAdminApiBase();
   const headers = await getBearerAuthHeaders();
-  const res = await fetch(`${apiBase}/api/super-admin/media`, { method: 'GET', headers });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.success) {
-    throw new Error(data?.error || 'Failed to load media library.');
+  try {
+    const res = await fetch(`${apiBase}/api/super-admin/media`, { method: 'GET', headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success) {
+      const assets = (Array.isArray(data.assets) ? data.assets : []).map((a: SuperAdminMediaAsset) => ({
+        ...a,
+        url: resolveSuperAdminMediaUrl(a.url),
+      }));
+      return {
+        assets,
+        total: Number(data.total) || assets.length,
+        totalBytes: Number(data.totalBytes) || 0,
+      };
+    }
+    if (res.status !== 404) {
+      throw new Error(data?.error || 'Failed to load media library.');
+    }
+  } catch (err: any) {
+    // Fall back to Firestore super_admin_media mirror below if backend media listing route is unavailable
+    if (err?.message && !String(err.message).includes('Failed to fetch') && !String(err.message).includes('404')) {
+      // still attempt Firestore fallback so existing uploaded assets remain selectable
+    }
   }
-  const assets = (Array.isArray(data.assets) ? data.assets : []).map((a: SuperAdminMediaAsset) => ({
-    ...a,
-    url: resolveSuperAdminMediaUrl(a.url),
-  }));
+
+  const snap = await getDocs(collection(db, 'super_admin_media'));
+  const assets: SuperAdminMediaAsset[] = [];
+  let totalBytes = 0;
+  snap.forEach((docSnap) => {
+    const data = docSnap.data() as Record<string, any>;
+    const url = resolveSuperAdminMediaUrl(data.url || data.fileUrl || '');
+    if (!url) return;
+    const size = Number(data.fileSizeBytes) || 0;
+    totalBytes += size;
+    assets.push({
+      ...(data as SuperAdminMediaAsset),
+      id: docSnap.id,
+      url,
+      fileSizeBytes: size,
+    });
+  });
+  assets.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
   return {
     assets,
-    total: Number(data.total) || assets.length,
-    totalBytes: Number(data.totalBytes) || 0,
+    total: assets.length,
+    totalBytes,
   };
 }
 

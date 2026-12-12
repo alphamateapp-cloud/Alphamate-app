@@ -388,6 +388,8 @@ export interface PartyRoom {
   createdAt?: string;
   updatedAt?: string;
   totalGiftCoins?: number;
+  seatVersion?: number;
+  participantGiftCoins?: Record<string, number>;
   coverImageUrl?: string;
   country?: string;
   countryFlag?: string;

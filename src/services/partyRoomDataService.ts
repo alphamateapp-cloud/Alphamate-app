@@ -504,6 +504,7 @@ class PartyRoomDataService {
             viewers: Array.isArray(ev.viewers) ? ev.viewers : [],
             count: Number(ev.count) || (Array.isArray(ev.viewers) ? ev.viewers.length : 0),
             ...(Array.isArray(ev.seats) ? { seats: ev.seats, seatVersion: ev.seatVersion } : {}),
+            ...(ev.participantGiftCoins ? { participantGiftCoins: ev.participantGiftCoins } : {}),
           });
         }
 

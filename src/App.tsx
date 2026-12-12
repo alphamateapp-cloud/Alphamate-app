@@ -572,7 +572,7 @@ const AppContent: React.FC = () => {
     currentScreen === 'moments' || currentScreen === 'upload';
 
   return (
-    <div className="relative w-full h-full bg-[#F5F3FA] dark:bg-[#09070F] flex flex-col overflow-hidden transition-colors duration-200">
+    <div className="relative w-full h-full min-h-0 bg-[#F5F3FA] dark:bg-[#09070F] flex flex-col overflow-hidden transition-colors duration-200">
       {/* SINGLE PERSISTENT PARTY ROOM SLOT:
           Never unmounts across Keep, Profile, Settings, Wallet/Recharge, Chat, or any other tab.
           Keeps Agora voice audio, host broadcast heartbeat, and all guest seats 100% live without dropping. */}
@@ -580,7 +580,7 @@ const AppContent: React.FC = () => {
         <div
           className={
             isPartyRoomOverlayFull
-              ? 'fixed inset-0 z-30 w-full h-full flex flex-col overflow-hidden bg-[#09070F]'
+              ? 'fixed inset-0 z-30 w-full h-full min-h-0 flex flex-col overflow-hidden bg-[#09070F]'
               : 'fixed left-[-200vw] top-0 w-[100vw] h-[100dvh] opacity-0 pointer-events-none overflow-hidden'
           }
           aria-hidden={!isPartyRoomOverlayFull}
@@ -593,11 +593,11 @@ const AppContent: React.FC = () => {
 
       {/* Active Foremost Screen Layer (Full-screen routes, Direct Chat, or Main Tabs) */}
       {fullScreenElement ? (
-        <div className="relative z-10 w-full h-full flex flex-col overflow-hidden">
+        <div className="relative z-10 w-full h-full min-h-0 flex flex-col overflow-hidden">
           <Suspense fallback={<ScreenRouteFallback />}>{fullScreenElement}</Suspense>
         </div>
       ) : isPrivateInboxActive ? (
-        <div className="relative z-10 w-full h-full flex flex-col overflow-hidden">
+        <div className="relative z-10 w-full h-full min-h-0 flex flex-col overflow-hidden">
           <Suspense fallback={<ScreenRouteFallback />}>
             <ChatScreen />
           </Suspense>

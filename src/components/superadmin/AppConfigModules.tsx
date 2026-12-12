@@ -205,6 +205,7 @@ export const GiftCategoriesModule: React.FC<{
                 onClick={() =>
                   void upsertSuperAdminDoc('gift_categories', { ...cat, isActive: !cat.isActive }, 'gift_categories')
                     .then(() => onToast(`Category ${cat.isActive ? 'disabled' : 'enabled'}.`, 'success'))
+                    .catch((err: any) => onToast(err?.message || 'Failed to update category', 'error'))
                 }
                 className={`h-10 px-2.5 rounded-xl text-[11px] font-semibold ${
                   cat.isActive ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/[0.06] text-slate-400'
@@ -593,6 +594,7 @@ export const EntryEffectsModule: React.FC<{
                   onClick={() =>
                     void upsertSuperAdminDoc('entry_effects', { ...item, isActive: !item.isActive }, 'entry_effects')
                       .then(() => onToast(`Entry effect ${item.isActive ? 'disabled' : 'enabled'}.`, 'success'))
+                      .catch((err: any) => onToast(err?.message || 'Failed to update entry effect', 'error'))
                   }
                   className={`h-9 px-2.5 rounded-lg text-[11px] font-semibold ${
                     item.isActive ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/[0.06] text-slate-400'
@@ -670,10 +672,15 @@ export const EntryEffectsModule: React.FC<{
           onCancel={() => setDeleting(null)}
           onConfirm={async () => {
             setSaving(true);
-            await removeSuperAdminDoc('entry_effects', deleting.id, 'entry_effects');
-            onToast('Entry effect deleted.', 'success');
-            setDeleting(null);
-            setSaving(false);
+            try {
+              await removeSuperAdminDoc('entry_effects', deleting.id, 'entry_effects');
+              onToast('Entry effect deleted.', 'success');
+              setDeleting(null);
+            } catch (err: any) {
+              onToast(err?.message || 'Failed to delete entry effect', 'error');
+            } finally {
+              setSaving(false);
+            }
           }}
         />
       )}
@@ -752,6 +759,7 @@ export const FramesModule: React.FC<{
                 onClick={() =>
                   void upsertSuperAdminDoc('vip_frames', { ...f, isActive: !f.isActive }, 'frames')
                     .then(() => onToast(`Frame ${f.isActive ? 'disabled' : 'enabled'}.`, 'success'))
+                    .catch((err: any) => onToast(err?.message || 'Failed to update frame', 'error'))
                 }
                 className={`h-9 px-2.5 rounded-lg text-[11px] font-semibold ${f.isActive ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/[0.06] text-slate-400'}`}
               >
@@ -812,6 +820,8 @@ export const FramesModule: React.FC<{
                   await upsertSuperAdminDoc('vip_frames', { ...editing, name: editing.name.trim() }, 'frames');
                   onToast('Frame saved live.', 'success');
                   setEditing(null);
+                } catch (err: any) {
+                  onToast(err?.message || 'Failed to save frame', 'error');
                 } finally {
                   setSaving(false);
                 }
@@ -832,10 +842,15 @@ export const FramesModule: React.FC<{
           onCancel={() => setDeleting(null)}
           onConfirm={async () => {
             setSaving(true);
-            await removeSuperAdminDoc('vip_frames', deleting.id, 'frames');
-            onToast('Frame deleted.', 'success');
-            setDeleting(null);
-            setSaving(false);
+            try {
+              await removeSuperAdminDoc('vip_frames', deleting.id, 'frames');
+              onToast('Frame deleted.', 'success');
+              setDeleting(null);
+            } catch (err: any) {
+              onToast(err?.message || 'Failed to delete frame', 'error');
+            } finally {
+              setSaving(false);
+            }
           }}
         />
       )}
@@ -928,7 +943,11 @@ export const BadgesLevelsModule: React.FC<{
                 <button type="button" onClick={() => setEditBadge(b)} className="w-9 h-9 rounded-lg bg-white/[0.06] text-slate-200 flex items-center justify-center"><Edit3 className="w-4 h-4" /></button>
                 <button
                   type="button"
-                  onClick={() => void removeSuperAdminDoc('badge_configs', b.id, 'badges').then(() => onToast('Badge removed.', 'success'))}
+                  onClick={() =>
+                    void removeSuperAdminDoc('badge_configs', b.id, 'badges')
+                      .then(() => onToast('Badge removed.', 'success'))
+                      .catch((err: any) => onToast(err?.message || 'Failed to delete badge', 'error'))
+                  }
                   className="w-9 h-9 rounded-lg bg-rose-500/15 text-rose-300 flex items-center justify-center"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -961,7 +980,11 @@ export const BadgesLevelsModule: React.FC<{
                 <button type="button" onClick={() => setEditLevel(lv)} className="w-9 h-9 rounded-lg bg-white/[0.06] text-slate-200 flex items-center justify-center"><Edit3 className="w-4 h-4" /></button>
                 <button
                   type="button"
-                  onClick={() => void removeSuperAdminDoc('level_configs', lv.id, 'levels').then(() => onToast('Level removed.', 'success'))}
+                  onClick={() =>
+                    void removeSuperAdminDoc('level_configs', lv.id, 'levels')
+                      .then(() => onToast('Level removed.', 'success'))
+                      .catch((err: any) => onToast(err?.message || 'Failed to delete level', 'error'))
+                  }
                   className="w-9 h-9 rounded-lg bg-rose-500/15 text-rose-300 flex items-center justify-center"
                 >
                   <Trash2 className="w-4 h-4" />
@@ -1006,14 +1029,19 @@ export const BadgesLevelsModule: React.FC<{
               onClick={async () => {
                 if (!editBadge.name.trim()) return onToast('Badge name required.', 'error');
                 setSaving(true);
-                await upsertSuperAdminDoc('badge_configs', { ...editBadge, name: editBadge.name.trim() }, 'badges');
-                onToast('Badge saved.', 'success');
-                setEditBadge(null);
-                setSaving(false);
+                try {
+                  await upsertSuperAdminDoc('badge_configs', { ...editBadge, name: editBadge.name.trim() }, 'badges');
+                  onToast('Badge saved.', 'success');
+                  setEditBadge(null);
+                } catch (err: any) {
+                  onToast(err?.message || 'Failed to save badge', 'error');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm"
+              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm disabled:opacity-50"
             >
-              Save Badge
+              {saving ? 'Saving...' : 'Save Badge'}
             </button>
           </div>
         </div>
@@ -1051,14 +1079,19 @@ export const BadgesLevelsModule: React.FC<{
               disabled={saving}
               onClick={async () => {
                 setSaving(true);
-                await upsertSuperAdminDoc('level_configs', editLevel, 'levels');
-                onToast(`Level ${editLevel.level} saved.`, 'success');
-                setEditLevel(null);
-                setSaving(false);
+                try {
+                  await upsertSuperAdminDoc('level_configs', editLevel, 'levels');
+                  onToast(`Level ${editLevel.level} saved.`, 'success');
+                  setEditLevel(null);
+                } catch (err: any) {
+                  onToast(err?.message || 'Failed to save level config', 'error');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm"
+              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm disabled:opacity-50"
             >
-              Save Level Config
+              {saving ? 'Saving...' : 'Save Level Config'}
             </button>
           </div>
         </div>
@@ -1129,7 +1162,11 @@ export const VipSvipModule: React.FC<{
               <button type="button" onClick={() => openEditor(t)} className="w-9 h-9 rounded-lg bg-white/[0.06] text-slate-200 flex items-center justify-center"><Edit3 className="w-4 h-4" /></button>
               <button
                 type="button"
-                onClick={() => void removeSuperAdminDoc('vip_tiers', t.id, 'vip_tiers').then(() => onToast('Tier deleted.', 'success'))}
+                onClick={() =>
+                  void removeSuperAdminDoc('vip_tiers', t.id, 'vip_tiers')
+                    .then(() => onToast('Tier deleted.', 'success'))
+                    .catch((err: any) => onToast(err?.message || 'Failed to delete tier', 'error'))
+                }
                 className="w-9 h-9 rounded-lg bg-rose-500/15 text-rose-300 flex items-center justify-center"
               >
                 <Trash2 className="w-4 h-4" />
@@ -1173,18 +1210,23 @@ export const VipSvipModule: React.FC<{
               disabled={saving}
               onClick={async () => {
                 setSaving(true);
-                await upsertSuperAdminDoc(
-                  'vip_tiers',
-                  { ...editing, perks: perksText.split('\n').map((s) => s.trim()).filter(Boolean) },
-                  'vip_tiers'
-                );
-                onToast(`${editing.name} saved live.`, 'success');
-                setEditing(null);
-                setSaving(false);
+                try {
+                  await upsertSuperAdminDoc(
+                    'vip_tiers',
+                    { ...editing, perks: perksText.split('\n').map((s) => s.trim()).filter(Boolean) },
+                    'vip_tiers'
+                  );
+                  onToast(`${editing.name} saved live.`, 'success');
+                  setEditing(null);
+                } catch (err: any) {
+                  onToast(err?.message || 'Failed to save VIP tier', 'error');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm"
+              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm disabled:opacity-50"
             >
-              Save VIP Tier
+              {saving ? 'Saving...' : 'Save VIP Tier'}
             </button>
           </div>
         </div>
@@ -1253,13 +1295,24 @@ export const StoreManagementModule: React.FC<{
                 onClick={() =>
                   void upsertSuperAdminDoc('store_items', { ...item, isActive: !item.isActive }, 'store')
                     .then(() => onToast(`Store item ${item.isActive ? 'hidden' : 'published'}.`, 'success'))
+                    .catch((err: any) => onToast(err?.message || 'Failed to update store item', 'error'))
                 }
                 className={`h-9 px-2.5 rounded-lg text-[11px] font-semibold ${item.isActive ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/[0.06] text-slate-400'}`}
               >
                 {item.isActive ? 'Live' : 'Off'}
               </button>
               <button type="button" onClick={() => setEditing(item)} className="w-9 h-9 rounded-lg bg-white/[0.06] text-slate-200 flex items-center justify-center"><Edit3 className="w-4 h-4" /></button>
-              <button type="button" onClick={() => void removeSuperAdminDoc('store_items', item.id, 'store').then(() => onToast('Store item removed.', 'success'))} className="w-9 h-9 rounded-lg bg-rose-500/15 text-rose-300 flex items-center justify-center"><Trash2 className="w-4 h-4" /></button>
+              <button
+                type="button"
+                onClick={() =>
+                  void removeSuperAdminDoc('store_items', item.id, 'store')
+                    .then(() => onToast('Store item removed.', 'success'))
+                    .catch((err: any) => onToast(err?.message || 'Failed to delete store item', 'error'))
+                }
+                className="w-9 h-9 rounded-lg bg-rose-500/15 text-rose-300 flex items-center justify-center"
+              >
+                <Trash2 className="w-4 h-4" />
+              </button>
             </div>
           </div>
         ))}
@@ -1271,7 +1324,7 @@ export const StoreManagementModule: React.FC<{
       </div>
 
       {editing && (
-        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center">
+        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center overflow-hidden">
           <input
             ref={fileRef}
             type="file"
@@ -1319,14 +1372,19 @@ export const StoreManagementModule: React.FC<{
               onClick={async () => {
                 if (!editing.name.trim()) return onToast('Item name required.', 'error');
                 setSaving(true);
-                await upsertSuperAdminDoc('store_items', { ...editing, name: editing.name.trim() }, 'store');
-                onToast('Store item published.', 'success');
-                setEditing(null);
-                setSaving(false);
+                try {
+                  await upsertSuperAdminDoc('store_items', { ...editing, name: editing.name.trim() }, 'store');
+                  onToast('Store item published.', 'success');
+                  setEditing(null);
+                } catch (err: any) {
+                  onToast(err?.message || 'Failed to save store item', 'error');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm"
+              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm disabled:opacity-50"
             >
-              Save Store Item
+              {saving ? 'Saving...' : 'Save Store Item'}
             </button>
           </div>
         </div>
@@ -1395,13 +1453,24 @@ export const BannersModule: React.FC<{
                   onClick={() =>
                     void upsertSuperAdminDoc('banners', { ...b, isActive: !b.isActive }, 'banners')
                       .then(() => onToast(`Banner ${b.isActive ? 'hidden' : 'live'}.`, 'success'))
+                      .catch((err: any) => onToast(err?.message || 'Failed to update banner', 'error'))
                   }
                   className={`h-9 px-2.5 rounded-lg text-[11px] font-semibold ${b.isActive ? 'bg-emerald-500/15 text-emerald-300' : 'bg-white/[0.06] text-slate-400'}`}
                 >
                   {b.isActive ? 'Live' : 'Off'}
                 </button>
                 <button type="button" onClick={() => setEditing(b)} className="w-9 h-9 rounded-lg bg-white/[0.06] text-slate-200 flex items-center justify-center"><Edit3 className="w-4 h-4" /></button>
-                <button type="button" onClick={() => void removeSuperAdminDoc('banners', b.id, 'banners').then(() => onToast('Banner deleted.', 'success'))} className="w-9 h-9 rounded-lg bg-rose-500/15 text-rose-300 flex items-center justify-center"><Trash2 className="w-4 h-4" /></button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    void removeSuperAdminDoc('banners', b.id, 'banners')
+                      .then(() => onToast('Banner deleted.', 'success'))
+                      .catch((err: any) => onToast(err?.message || 'Failed to delete banner', 'error'))
+                  }
+                  className="w-9 h-9 rounded-lg bg-rose-500/15 text-rose-300 flex items-center justify-center"
+                >
+                  <Trash2 className="w-4 h-4" />
+                </button>
               </div>
             </div>
           </div>
@@ -1414,7 +1483,7 @@ export const BannersModule: React.FC<{
       </div>
 
       {editing && (
-        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center">
+        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center overflow-hidden">
           <input
             ref={fileRef}
             type="file"
@@ -1459,14 +1528,19 @@ export const BannersModule: React.FC<{
               onClick={async () => {
                 if (!editing.title.trim()) return onToast('Banner title required.', 'error');
                 setSaving(true);
-                await upsertSuperAdminDoc('banners', { ...editing, title: editing.title.trim() }, 'banners');
-                onToast('Banner published live.', 'success');
-                setEditing(null);
-                setSaving(false);
+                try {
+                  await upsertSuperAdminDoc('banners', { ...editing, title: editing.title.trim() }, 'banners');
+                  onToast('Banner published live.', 'success');
+                  setEditing(null);
+                } catch (err: any) {
+                  onToast(err?.message || 'Failed to publish banner', 'error');
+                } finally {
+                  setSaving(false);
+                }
               }}
-              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm"
+              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm disabled:opacity-50"
             >
-              Publish Banner
+              {saving ? 'Publishing...' : 'Publish Banner'}
             </button>
           </div>
         </div>
@@ -1602,6 +1676,8 @@ export const LiveRoomSettingsModule: React.FC<{
           try {
             await saveLiveRoomSettings(draft);
             onToast('Live Room settings saved & synced live.', 'success');
+          } catch (err: any) {
+            onToast(err?.message || 'Save failed', 'error');
           } finally {
             setSaving(false);
           }
@@ -1706,6 +1782,8 @@ export const AppConfigModule: React.FC<{
           try {
             await saveAppConfig(draft);
             onToast('App Configuration saved & synced live.', 'success');
+          } catch (err: any) {
+            onToast(err?.message || 'Save failed', 'error');
           } finally {
             setSaving(false);
           }
@@ -1776,6 +1854,8 @@ export const FeatureManagementModule: React.FC<{
           try {
             await saveFeatureFlags(draft);
             onToast('Feature flags updated live.', 'success');
+          } catch (err: any) {
+            onToast(err?.message || 'Save failed', 'error');
           } finally {
             setSaving(false);
           }

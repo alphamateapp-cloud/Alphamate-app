@@ -3,10 +3,10 @@ import { auth, registerPartySeatSyncPublisher } from './firebase';
 const PRODUCTION_API_URL = 'https://api.alphamate.app';
 const RECONNECT_BASE_MS = 600;
 const RECONNECT_MAX_MS = 8000;
-const HEARTBEAT_MS = 4000;
-const ZOMBIE_SOCKET_TIMEOUT_MS = 10000;
-const BACKGROUND_ZOMBIE_SOCKET_TIMEOUT_MS = 45000;
-const CONNECT_HANDSHAKE_TIMEOUT_MS = 10000;
+const HEARTBEAT_MS = 5000;
+const ZOMBIE_SOCKET_TIMEOUT_MS = 28000;
+const BACKGROUND_ZOMBIE_SOCKET_TIMEOUT_MS = 60000;
+const CONNECT_HANDSHAKE_TIMEOUT_MS = 12000;
 const OUTBOX_TTL_MS = 60000;
 
 export interface RealtimeViewerProfile {
@@ -45,6 +45,7 @@ export type RoomSocketEvent =
       count: number;
       seats?: any[];
       seatVersion?: number;
+      participantGiftCoins?: Record<string, number>;
       replayEvents?: RoomSocketEvent[];
     }
   | {
@@ -95,6 +96,17 @@ export type RoomSocketEvent =
       seq?: number;
       seats: any[];
       seatVersion: number;
+      participantGiftCoins?: Record<string, number>;
+      updatedBy: string;
+      ts: number;
+    }
+  | {
+      type: 'room:gift_coins';
+      roomType: 'party';
+      roomId: string;
+      roomSessionId?: string;
+      seq?: number;
+      participantGiftCoins: Record<string, number>;
       updatedBy: string;
       ts: number;
     }
@@ -141,6 +153,7 @@ export type RoomSocketEvent =
       count?: number;
       seats?: any[];
       seatVersion?: number;
+      participantGiftCoins?: Record<string, number>;
       events: RoomSocketEvent[];
     }
   | {
@@ -979,6 +992,29 @@ class RealtimeSocketService {
       roomId,
       seats,
       seatVersion: Math.max(1, Math.floor(Number(seatVersion) || 1)),
+    });
+  }
+
+  /**
+   * Immediately broadcasts session-scoped participant gift coin increments/totals across the Party Room
+   * so Host, VIP 1, and every seated guest counter updates in real time.
+   */
+  public syncPartyGiftCoins(
+    roomId: string,
+    deltas: Array<{ userId: string; deltaCoins: number }>,
+    participantGiftCoins?: Record<string, number>,
+    roomSessionId?: string
+  ): void {
+    if (!roomId) return;
+    this.sendAuthed({
+      type: 'room:gift_coins',
+      roomType: 'party',
+      roomId,
+      ...(roomSessionId ? { roomSessionId } : {}),
+      ...(Array.isArray(deltas) && deltas.length > 0 ? { deltas } : {}),
+      ...(participantGiftCoins && Object.keys(participantGiftCoins).length > 0
+        ? { participantGiftCoins }
+        : {}),
     });
   }
 

@@ -294,6 +294,8 @@
         "level": { "type": "number" },
         "activeViewers": { "type": "number" },
         "totalGiftCoins": { "type": "number" },
+        "seatVersion": { "type": "number" },
+        "participantGiftCoins": { "type": "object", "description": "Session-scoped accumulated gift coins per participant UID" },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },

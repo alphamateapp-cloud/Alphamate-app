@@ -485,7 +485,12 @@ interface AppContextType {
   ) => Promise<{ success: boolean; alreadyExists?: boolean; room?: PartyRoom; error?: string }>;
   updateActivePartyRoomLevel: (level: 1 | 2 | 3 | 4) => void;
   toggleSeat: (seatIndex: number) => Promise<{ success: boolean; reason?: string }>;
-  applyAuthoritativePartySeats: (roomId: string, seats: any[], seatVersion: number) => void;
+  applyAuthoritativePartySeats: (
+    roomId: string,
+    seats: any[],
+    seatVersion: number,
+    participantGiftCoins?: Record<string, number>
+  ) => void;
   userSeatIndex: number | null;
   setUserSeatIndex: React.Dispatch<React.SetStateAction<number | null>>;
   isMicMuted: boolean;
@@ -1574,6 +1579,37 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           nextRooms.find((r) => r.id === currentActive.id) ||
           nextRooms.find((r) => r.host?.id && r.host.id === currentActive.host?.id);
         if (!fresh) return currentActive;
+        const sameSession =
+          !currentActive.sessionId ||
+          !fresh.sessionId ||
+          currentActive.sessionId === fresh.sessionId;
+        const mergeGiftCoinsMap = (
+          prevMap?: Record<string, number>,
+          nextMap?: Record<string, number>
+        ): Record<string, number> | undefined => {
+          if (!sameSession) {
+            return nextMap && typeof nextMap === 'object' ? { ...nextMap } : {};
+          }
+          if (!prevMap && !nextMap) return undefined;
+          const out: Record<string, number> = {};
+          if (prevMap && typeof prevMap === 'object') {
+            for (const [k, v] of Object.entries(prevMap)) {
+              const n = Math.max(0, Math.floor(Number(v) || 0));
+              if (k && n > 0) out[k] = n;
+            }
+          }
+          if (nextMap && typeof nextMap === 'object') {
+            for (const [k, v] of Object.entries(nextMap)) {
+              const n = Math.max(0, Math.floor(Number(v) || 0));
+              if (k && n > (out[k] || 0)) out[k] = n;
+            }
+          }
+          return out;
+        };
+        const mergedGiftCoins = mergeGiftCoinsMap(
+          currentActive.participantGiftCoins,
+          fresh.participantGiftCoins
+        );
         const currentTs = Number(currentActive.lastSeenAtMs || 0);
         const freshTs = Number(fresh.lastSeenAtMs || 0);
         const currentSeatVer = Number((currentActive as any).seatVersion || 0);
@@ -1594,6 +1630,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...fresh,
             seats: currentActive.seats,
             seatVersion: Math.max(currentSeatVer, freshSeatVer),
+            ...(mergedGiftCoins ? { participantGiftCoins: mergedGiftCoins } : {}),
             lastSeenAtMs: Math.max(currentTs, freshTs),
           } as PartyRoom;
         }
@@ -1601,6 +1638,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           ...currentActive,
           ...fresh,
           seatVersion: Math.max(currentSeatVer, freshSeatVer),
+          ...(mergedGiftCoins ? { participantGiftCoins: mergedGiftCoins } : {}),
         } as PartyRoom;
       });
     };
@@ -7209,10 +7247,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           });
         }
       }
+      const myPrevSeat = prevSeatsSnapshot.find((s: any) => s.user?.id === effectiveUser.id);
+      const mySessionCoins = Math.max(
+        Math.max(0, Math.floor(Number(room.participantGiftCoins?.[effectiveUser.id]) || 0)),
+        Math.max(0, Math.floor(Number(myPrevSeat?.receivedCoins) || 0))
+      );
       return base.map((s: any) => {
         if (isLeaving) {
           if (Number(s.seatIndex) === seatIndex || s.user?.id === effectiveUser.id) {
-            return { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false };
+            return {
+              ...s,
+              user: null,
+              isSpeaking: false,
+              isMuted: false,
+              isHostMuted: false,
+              receivedCoins: 0,
+            };
           }
           return s;
         }
@@ -7222,10 +7272,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             user: effectiveUser,
             isSpeaking: false,
             isMuted: nextSeatMuted,
+            receivedCoins: mySessionCoins,
           };
         }
         if (s.user?.id === effectiveUser.id) {
-          return { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false };
+          return {
+            ...s,
+            user: null,
+            isSpeaking: false,
+            isMuted: false,
+            isHostMuted: false,
+            receivedCoins: 0,
+          };
         }
         return s;
       });
@@ -7316,10 +7374,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
    * never vanish, corrupt, or shift across clients.
    */
   const applyAuthoritativePartySeats = React.useCallback(
-    (roomId: string, seats: any[], seatVersion: number) => {
+    (
+      roomId: string,
+      seats: any[],
+      seatVersion: number,
+      incomingGiftCoins?: Record<string, number>
+    ) => {
       if (!roomId || !Array.isArray(seats)) return;
       const incomingVer = Math.max(0, Math.floor(Number(seatVersion) || 0));
       const nowMs = Date.now();
+
+      const mergeGiftCoins = (
+        prevMap?: Record<string, number>,
+        nextMap?: Record<string, number>
+      ): Record<string, number> | undefined => {
+        if (!prevMap && !nextMap) return undefined;
+        const out: Record<string, number> = {};
+        if (prevMap && typeof prevMap === 'object') {
+          for (const [k, v] of Object.entries(prevMap)) {
+            const n = Math.max(0, Math.floor(Number(v) || 0));
+            if (k && n > 0) out[k] = n;
+          }
+        }
+        if (nextMap && typeof nextMap === 'object') {
+          for (const [k, v] of Object.entries(nextMap)) {
+            const n = Math.max(0, Math.floor(Number(v) || 0));
+            if (k && n > (out[k] || 0)) out[k] = n;
+          }
+        }
+        return out;
+      };
 
       const mergePreservingAvatars = (existingSeats: any[] | undefined, incomingSeats: any[]) => {
         const prevAvatarByUid = new Map<string, string>();
@@ -7349,17 +7433,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       setActivePartyRoom((currentActive) => {
         if (!currentActive || currentActive.id !== roomId) return currentActive;
         const currentVer = Number((currentActive as any).seatVersion || 0);
+        const mergedCoins = mergeGiftCoins(currentActive.participantGiftCoins, incomingGiftCoins);
         if (seatMutationInFlightRef.current.has(roomId) && incomingVer <= currentVer) {
-          return currentActive;
+          return mergedCoins
+            ? ({ ...currentActive, participantGiftCoins: mergedCoins } as PartyRoom)
+            : currentActive;
         }
         if (currentVer > 0 && incomingVer > 0 && incomingVer < currentVer) {
-          return currentActive;
+          return mergedCoins
+            ? ({ ...currentActive, participantGiftCoins: mergedCoins } as PartyRoom)
+            : currentActive;
         }
         const safeSeats = mergePreservingAvatars(currentActive.seats, seats);
         return {
           ...currentActive,
           seats: safeSeats,
           seatVersion: Math.max(currentVer, incomingVer),
+          ...(mergedCoins ? { participantGiftCoins: mergedCoins } : {}),
           lastSeenAtMs: Math.max(Number(currentActive.lastSeenAtMs || 0), nowMs),
         } as PartyRoom;
       });
@@ -7368,14 +7458,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         prev.map((item) => {
           if (item.id !== roomId) return item;
           const currentVer = Number((item as any).seatVersion || 0);
+          const mergedCoins = mergeGiftCoins(item.participantGiftCoins, incomingGiftCoins);
           if (currentVer > 0 && incomingVer > 0 && incomingVer < currentVer) {
-            return item;
+            return mergedCoins ? ({ ...item, participantGiftCoins: mergedCoins } as PartyRoom) : item;
           }
           const safeSeats = mergePreservingAvatars(item.seats, seats);
           return {
             ...item,
             seats: safeSeats,
             seatVersion: Math.max(currentVer, incomingVer),
+            ...(mergedCoins ? { participantGiftCoins: mergedCoins } : {}),
             lastSeenAtMs: Math.max(Number(item.lastSeenAtMs || 0), nowMs),
           } as PartyRoom;
         })

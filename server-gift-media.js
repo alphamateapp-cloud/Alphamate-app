@@ -503,7 +503,13 @@ export function registerGiftMediaRoutes(app, { requireFirebaseAuth, requireAdmin
         const uploadKind = String(req.headers['x-upload-kind'] || 'animation').toLowerCase() === 'thumbnail'
           ? 'thumbnail'
           : 'animation';
-        const rawFilename = String(req.headers['x-file-name'] || 'gift_upload.webm');
+        const rawNameInput = String(req.headers['x-file-name'] || 'gift_upload.webm');
+        let rawFilename = rawNameInput;
+        try {
+          rawFilename = decodeURIComponent(rawNameInput);
+        } catch {
+          rawFilename = rawNameInput;
+        }
         const safeBase = path.basename(rawFilename).replace(/[^a-zA-Z0-9._-]/g, '_');
         const ext = path.extname(safeBase).toLowerCase();
 

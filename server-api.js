@@ -139,13 +139,18 @@ export function createApiApp() {
     }
     res.header('Vary', 'Origin');
     res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
-    res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Content-Length, Accept, Authorization, X-Upload-Id, X-Chunk-Index');
+    res.header(
+      'Access-Control-Allow-Headers',
+      'Origin, X-Requested-With, Content-Type, Content-Length, Accept, Authorization, X-Upload-Id, X-Chunk-Index, X-File-Name, X-Media-Purpose, X-Media-Label, X-Upload-Kind, X-Party-Access-Token, X-AlphaMate-Cache'
+    );
     if (
       req.path.startsWith('/api/auth/') ||
       req.path.startsWith('/api/agora/') ||
       req.path.startsWith('/api/sfu/') ||
       req.path.startsWith('/api/webrtc/') ||
-      req.path.startsWith('/api/account/')
+      req.path.startsWith('/api/account/') ||
+      req.path.startsWith('/api/super-admin/') ||
+      req.path.startsWith('/api/admin/')
     ) {
       res.setHeader('Cache-Control', 'private, no-store, max-age=0');
     }
@@ -1717,7 +1722,11 @@ export function createApiApp() {
       const seats = Array.isArray(roomDoc.seats) ? roomDoc.seats : [];
       const isHostUser = hostId === uid;
       const isModUser = moderators.includes(uid);
-      const isSeatedSpeaker = seats.some((s) => s?.user?.id === uid);
+      const isSeatedInFirestore = seats.some((s) => s?.user?.id === uid);
+      const isSeatedInRealtime = Boolean(
+        app.locals.realtimeRegistry?.isUserSeatedInPartyRoom?.(roomId, uid)
+      );
+      const isSeatedSpeaker = isSeatedInFirestore || isSeatedInRealtime;
       const isPkListenOnly = req.body?.mode === 'pk_listen';
 
       let role = 'viewer';

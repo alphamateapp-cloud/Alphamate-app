@@ -1009,8 +1009,19 @@ class AgoraPartyEngine {
 
     client.on('user-published', async (user: any, mediaType: string) => {
       if (mediaType !== 'audio' || isStaleClient()) return;
-      await client.subscribe(user, 'audio').catch(() => {});
-      if (isStaleClient()) return;
+      let subscribed = false;
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          await client.subscribe(user, 'audio');
+          subscribed = true;
+          break;
+        } catch {
+          if (attempt === 0 && !isStaleClient()) {
+            await new Promise((r) => setTimeout(r, 400));
+          }
+        }
+      }
+      if (!subscribed || isStaleClient()) return;
       const numericUid = Number(user.uid);
       this.remoteMutedByUid.set(numericUid, false);
       const track = user.audioTrack;
@@ -1105,7 +1116,55 @@ class AgoraPartyEngine {
 
     this.webJoined = true;
 
-    if (payload.canPublish) {
+    // Immediately subscribe to any already-published remote speakers (prevents missed peers on join/reconnect)
+    try {
+      const existingRemotes = Array.isArray(client.remoteUsers) ? [...client.remoteUsers] : [];
+      for (const remoteUser of existingRemotes) {
+        if (isStaleClient()) break;
+        const rUid = Number(remoteUser?.uid);
+        if (!rUid || !remoteUser?.hasAudio || this.webRemoteAudioTracks.has(rUid)) continue;
+        await client.subscribe(remoteUser, 'audio').catch(() => {});
+        if (isStaleClient()) break;
+        const track = remoteUser.audioTrack;
+        if (track) {
+          this.remoteMutedByUid.set(rUid, false);
+          this.webRemoteAudioTracks.set(rUid, track);
+          try {
+            track.setVolume(this.speakerEnabled ? 100 : 0);
+            track.play();
+          } catch {
+            // autoplay may need gesture
+          }
+          const presence = this.remoteUsers.get(rUid) || this.buildRemotePresence(rUid, roomId);
+          presence.isMuted = false;
+          presence.isPublishing = true;
+          this.remoteUsers.set(rUid, presence);
+        }
+      }
+      if (existingRemotes.length > 0) {
+        this.notifyAudioTrackListeners();
+        this.emitParticipants();
+      }
+    } catch {
+      // ignore initial remote scan errors
+    }
+
+    // If the user claimed a lower/VIP seat while Agora was still connecting, promote them to publisher now!
+    let effectivePayload = payload;
+    if (this.canPublish && !this.listenOnly && !payload.canPublish && !isStaleClient()) {
+      try {
+        const promoted = await this.fetchPartyToken(roomId, true, false);
+        if (!isStaleClient() && promoted?.canPublish) {
+          effectivePayload = promoted;
+          await client.renewToken(promoted.token).catch(() => {});
+          await client.setClientRole('host');
+        }
+      } catch {
+        // continue gracefully
+      }
+    }
+
+    if (effectivePayload.canPublish && this.canPublish && !this.listenOnly) {
       try {
         const micTrack = await this.createWebPublishedAudioTrack(AgoraRTC, this.activeVoicePreset);
         if (isStaleClient() || !this.canPublish) {
@@ -1117,7 +1176,7 @@ class AgoraPartyEngine {
           }
           this.releaseWebRawMicStream();
           if (!isStaleClient()) {
-            await this.switchWebClientToAudience(roomId, payload).catch(() => {});
+            await this.switchWebClientToAudience(roomId, effectivePayload).catch(() => {});
           }
           return;
         }
@@ -1308,6 +1367,16 @@ class AgoraPartyEngine {
         await this.switchWebClientToAudience(roomId, payload);
         this.notifyAudioTrackListeners();
       }
+    } else if (
+      effectiveCanSpeak &&
+      !agoraPartyNative.isAvailable() &&
+      (!this.webClient || !this.webJoined) &&
+      this.networkStats.connectionState !== 'connecting' &&
+      !this.reconnectTimer
+    ) {
+      // Ensure newly seated speakers reconnect cleanly if voice socket was momentarily disconnected
+      this.reconnectAttempt = 0;
+      this.scheduleReconnect('Promoting seated speaker to live audio');
     }
     this.emitSpeakingSnapshot();
   }

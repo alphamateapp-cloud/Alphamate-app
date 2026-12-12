@@ -1434,7 +1434,13 @@ service cloud.firestore {
           )
           || (
             isCurrentUserAllowedForParty()
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['seats', 'updatedAt', 'activeViewers', 'totalGiftCoins', 'lastSeenAt', 'lastSeenAtMs'])
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'seats', 'seatVersion', 'participantGiftCoins',
+              'updatedAt', 'activeViewers', 'totalGiftCoins', 'lastSeenAt', 'lastSeenAtMs'
+            ])
+            && (!('seats' in request.resource.data) || (request.resource.data.seats is list && request.resource.data.seats.size() <= 20))
+            && (!('seatVersion' in request.resource.data) || (request.resource.data.seatVersion is number && request.resource.data.seatVersion >= 0))
+            && (!('participantGiftCoins' in request.resource.data) || (request.resource.data.participantGiftCoins is map && request.resource.data.participantGiftCoins.size() <= 500))
           )
         );
       allow delete: if isSignedIn() && isValidId(roomId) && (

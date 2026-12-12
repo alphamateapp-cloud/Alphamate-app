@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import {
   collection,
   deleteDoc,
@@ -172,6 +173,43 @@ function isEphemeralPreviewOrigin(originOrUrl: string): boolean {
  * - Canonicalizes any Firestore `gift_media_assets` reference to `firestore-asset://gift_media_assets/{id}`.
  * - Converts `gs://{bucket}/{path}` to an HTTPS Firebase Storage media URL.
  */
+function resolveGiftBackendBase(): string {
+  const configuredBase = String((import.meta as any).env?.VITE_RAILWAY_API_URL || '').trim();
+  if (/^https?:\/\//i.test(configuredBase) && !configuredBase.includes('YOUR-RAILWAY-DOMAIN')) {
+    return configuredBase.replace(/\/$/, '');
+  }
+  if (Capacitor.isNativePlatform()) {
+    return 'https://api.alphamate.app';
+  }
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname || '';
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.endsWith('.run.app') ||
+      host.endsWith('.alphamate.app')
+    ) {
+      return window.location.origin.replace(/\/$/, '');
+    }
+  }
+  return 'https://api.alphamate.app';
+}
+
+function resolveUploadedMediaRuntimeUrl(pathOrUrl: string): string {
+  const trimmed = String(pathOrUrl || '').trim();
+  if (!trimmed) return '';
+  if (/^(https?:|blob:|data:)/i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/uploads/')) {
+    const base = resolveGiftBackendBase();
+    if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
+      const origin = window.location.origin.replace(/\/$/, '');
+      if (origin === base) return trimmed;
+    }
+    return `${base}${trimmed}`;
+  }
+  return trimmed;
+}
+
 export function normalizeDeployedAssetRuntimeUrl(url: string): string {
   if (!url) return '';
   const trimmed = String(url).trim();
@@ -191,6 +229,9 @@ export function normalizeDeployedAssetRuntimeUrl(url: string): string {
   }
   if (/^\/assets\/(?:aistudio|gifts|backgrounds|party-backgrounds)\//i.test(trimmed)) {
     return resolveBundledAssetPath(trimmed);
+  }
+  if (trimmed.startsWith('/uploads/')) {
+    return resolveUploadedMediaRuntimeUrl(trimmed);
   }
   return trimmed;
 }
@@ -1977,13 +2018,14 @@ export async function uploadAdminGiftFile(
   analysis?: GiftMediaAnalysis;
   error?: string;
 }> {
+  const apiBase = resolveGiftBackendBase();
   const authHeaders = await getBearerHeaders();
-  const res = await fetch('/api/admin/gifts/upload', {
+  const res = await fetch(`${apiBase}/api/admin/gifts/upload`, {
     method: 'POST',
     headers: {
       ...authHeaders,
       'Content-Type': file.type || 'application/octet-stream',
-      'X-File-Name': file.name,
+      'X-File-Name': encodeURIComponent(file.name),
       'X-Upload-Kind': uploadKind,
     },
     body: file,
@@ -1992,7 +2034,11 @@ export async function uploadAdminGiftFile(
   if (!res.ok || !data?.success) {
     return { success: false, error: data?.error || `Upload failed (${res.status})` };
   }
-  return data;
+  return {
+    ...data,
+    fileUrl: data.fileUrl ? resolveUploadedMediaRuntimeUrl(data.fileUrl) : undefined,
+    originalFileUrl: data.originalFileUrl ? resolveUploadedMediaRuntimeUrl(data.originalFileUrl) : undefined,
+  };
 }
 
 export async function probeAdminLocalGiftFile(fileUrl: string): Promise<{
@@ -2001,8 +2047,9 @@ export async function probeAdminLocalGiftFile(fileUrl: string): Promise<{
   analysis?: GiftMediaAnalysis;
   error?: string;
 }> {
+  const apiBase = resolveGiftBackendBase();
   const authHeaders = await getBearerHeaders();
-  const res = await fetch('/api/admin/gifts/probe-local', {
+  const res = await fetch(`${apiBase}/api/admin/gifts/probe-local`, {
     method: 'POST',
     headers: {
       ...authHeaders,
@@ -2027,8 +2074,9 @@ export async function convertAdminGiftToWebm(sourceFileUrl: string): Promise<{
   warnings?: string[];
   error?: string;
 }> {
+  const apiBase = resolveGiftBackendBase();
   const authHeaders = await getBearerHeaders();
-  const res = await fetch('/api/admin/gifts/convert', {
+  const res = await fetch(`${apiBase}/api/admin/gifts/convert`, {
     method: 'POST',
     headers: {
       ...authHeaders,
@@ -2040,7 +2088,11 @@ export async function convertAdminGiftToWebm(sourceFileUrl: string): Promise<{
   if (!res.ok || !data?.success) {
     return { success: false, conversionStatus: 'failed', error: data?.error || `Conversion failed (${res.status})` };
   }
-  return data;
+  return {
+    ...data,
+    originalFileUrl: data.originalFileUrl ? resolveUploadedMediaRuntimeUrl(data.originalFileUrl) : undefined,
+    optimizedFileUrl: data.optimizedFileUrl ? resolveUploadedMediaRuntimeUrl(data.optimizedFileUrl) : undefined,
+  };
 }
 
 export async function validateGiftSendOnServer(params: {
@@ -2052,9 +2104,10 @@ export async function validateGiftSendOnServer(params: {
   recipientId: string;
 }): Promise<{ success: boolean; error?: string }> {
   try {
+    const apiBase = resolveGiftBackendBase();
     const authHeaders = await getBearerHeaders();
     if (!authHeaders.Authorization) return { success: true };
-    const res = await fetch('/api/gifts/validate-send', {
+    const res = await fetch(`${apiBase}/api/gifts/validate-send`, {
       method: 'POST',
       headers: {
         ...authHeaders,
