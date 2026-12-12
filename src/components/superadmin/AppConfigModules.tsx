@@ -232,8 +232,8 @@ export const GiftCategoriesModule: React.FC<{
       </div>
 
       {editing && (
-        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center">
-          <div className="w-full max-w-md bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 space-y-4">
+        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center overflow-hidden">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-4">
             <div className="flex items-center justify-between">
               <h4 className="text-base font-semibold text-white">Gift Category</h4>
               <button type="button" onClick={() => setEditing(null)} className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center text-slate-300">
@@ -613,9 +613,9 @@ export const EntryEffectsModule: React.FC<{
       )}
 
       {editing && (
-        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center">
+        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center overflow-hidden">
           <input ref={fileRef} type="file" accept=".webm,.svg,.mp4,.png" onChange={handleUpload} className="hidden" />
-          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 space-y-3.5">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-3.5">
             <div className="flex items-center justify-between">
               <h4 className="text-base font-semibold text-white">Entry Effect</h4>
               <button type="button" onClick={() => setEditing(null)} className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center text-slate-300">
@@ -774,9 +774,9 @@ export const FramesModule: React.FC<{
       </div>
 
       {editing && (
-        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center">
+        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center overflow-hidden">
           <input ref={fileRef} type="file" accept=".png,.svg,.webm,.webp" onChange={handleUpload} className="hidden" />
-          <div className="w-full max-w-md bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 space-y-3.5">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-3.5">
             <div className="flex items-center justify-between">
               <h4 className="text-base font-semibold text-white">Frame / Decoration</h4>
               <button type="button" onClick={() => setEditing(null)} className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center text-slate-300"><X className="w-4 h-4" /></button>
@@ -978,8 +978,8 @@ export const BadgesLevelsModule: React.FC<{
       )}
 
       {editBadge && (
-        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center">
-          <div className="w-full max-w-md bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 space-y-3.5">
+        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center overflow-hidden">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-3.5">
             <div className="flex items-center justify-between">
               <h4 className="text-base font-semibold text-white">Configure Badge</h4>
               <button type="button" onClick={() => setEditBadge(null)} className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center text-slate-300"><X className="w-4 h-4" /></button>
@@ -1020,8 +1020,8 @@ export const BadgesLevelsModule: React.FC<{
       )}
 
       {editLevel && (
-        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center">
-          <div className="w-full max-w-md bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 space-y-3.5">
+        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center overflow-hidden">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-3.5">
             <div className="flex items-center justify-between">
               <h4 className="text-base font-semibold text-white">Configure Level</h4>
               <button type="button" onClick={() => setEditLevel(null)} className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center text-slate-300"><X className="w-4 h-4" /></button>
@@ -1145,8 +1145,8 @@ export const VipSvipModule: React.FC<{
       </div>
 
       {editing && (
-        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center">
-          <div className="w-full max-w-md bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 space-y-3.5">
+        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center overflow-hidden">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-3.5">
             <div className="flex items-center justify-between">
               <h4 className="text-base font-semibold text-white">VIP / SVIP Tier</h4>
               <button type="button" onClick={() => setEditing(null)} className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center text-slate-300"><X className="w-4 h-4" /></button>
@@ -1290,7 +1290,7 @@ export const StoreManagementModule: React.FC<{
             }}
             className="hidden"
           />
-          <div className="w-full max-w-md bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 space-y-3.5">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-3.5">
             <div className="flex items-center justify-between">
               <h4 className="text-base font-semibold text-white">Store Item</h4>
               <button type="button" onClick={() => setEditing(null)} className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center text-slate-300"><X className="w-4 h-4" /></button>
@@ -1433,7 +1433,7 @@ export const BannersModule: React.FC<{
             }}
             className="hidden"
           />
-          <div className="w-full max-w-md bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 space-y-3.5">
+          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-3.5">
             <div className="flex items-center justify-between">
               <h4 className="text-base font-semibold text-white">Promotional Banner</h4>
               <button type="button" onClick={() => setEditing(null)} className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center text-slate-300"><X className="w-4 h-4" /></button>

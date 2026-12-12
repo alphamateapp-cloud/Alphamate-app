@@ -190,9 +190,9 @@ export const AdminDashboard: React.FC = () => {
   };
 
   return (
-    <div className="w-full min-h-screen bg-[#07040D] text-white flex flex-col antialiased selection:bg-[#7928CA]/30">
+    <div className="w-full h-full min-h-0 bg-[#07040D] text-white flex flex-col overflow-hidden antialiased selection:bg-[#7928CA]/30">
       {/* Admin Top Navigation */}
-      <header className="h-16 border-b border-[#A855F7]/20 bg-[#0C061A]/90 backdrop-blur-md px-6 flex items-center justify-between">
+      <header className="shrink-0 h-16 border-b border-[#A855F7]/20 bg-[#0C061A]/90 backdrop-blur-md px-4 sm:px-6 flex items-center justify-between">
         <div className="flex items-center gap-4">
           <AlphaMateLogo size="sm" showText={true} withGlow={true} customLogoUrl={customLogoUrl} />
           <div className="h-6 w-[1px] bg-zinc-700 mx-1 hidden sm:block" />
@@ -239,8 +239,9 @@ export const AdminDashboard: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <div className="p-6 max-w-7xl w-full mx-auto space-y-6">
+      {/* Scrollable Main Content Area */}
+      <div className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch]">
+        <div className="p-4 sm:p-6 pb-24 max-w-7xl w-full mx-auto space-y-6">
         {/* Action Notice Alert */}
         {actionNotice && (
           <div className="p-4 rounded-2xl bg-amber-500/15 border border-amber-500/40 text-amber-200 text-xs font-semibold flex items-center gap-2 animate-fade-in">
@@ -1099,6 +1100,7 @@ export const AdminDashboard: React.FC = () => {
         </div>
           </div>
         )}
+        </div>
       </div>
     </div>
   );

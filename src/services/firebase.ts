@@ -102,18 +102,28 @@ function isEmbeddedIframeContext(): boolean {
 }
 
 function createFirestoreInstance() {
-  // Use experimentalAutoDetectLongPolling (modern HTTP/2 WebChannel by default with automatic
-  // long-polling fallback only when a buffering proxy is detected) instead of forcing slow 30s
-  // legacy XHR long-polling on every client, which can exceed Firestore's 10s online-state timer.
+  // Force WebChannel long-polling with a 10s idle rotation window in browser/iframe/WebView
+  // contexts. Auto-detection tries streaming XHR first and waits ~10s+ to detect buffering
+  // proxies (AI Studio preview iframe, VPNs, mobile ISP NATs), which races and triggers
+  // Firestore's hardcoded 10s OnlineStateTracker offline error. Long-polling closes each
+  // response immediately after data arrives (~200ms handshake) and avoids proxy stalls.
+  const isBrowser = typeof window !== 'undefined';
   const isIframe = isEmbeddedIframeContext();
   const baseSettings = {
-    experimentalAutoDetectLongPolling: true,
+    ...(isBrowser
+      ? {
+          experimentalForceLongPolling: true,
+          experimentalLongPollingOptions: {
+            timeoutSeconds: 10,
+          },
+        }
+      : {}),
     ignoreUndefinedProperties: true,
   };
 
   const canUseIndexedDb =
     !isIframe &&
-    typeof window !== 'undefined' &&
+    isBrowser &&
     typeof window.indexedDB !== 'undefined';
 
   if (canUseIndexedDb) {

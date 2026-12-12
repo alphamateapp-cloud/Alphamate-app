@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowLeft,
   ShieldCheck,
@@ -126,6 +126,11 @@ export const SuperAdminScreen: React.FC = () => {
 
   // Active Module
   const [activeModule, setActiveModule] = useState<SuperAdminModuleId>('overview');
+  const mainScrollRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    mainScrollRef.current?.scrollTo({ top: 0, behavior: 'auto' });
+  }, [activeModule]);
 
   // Toast Feedback
   const [toast, setToast] = useState<{ id: number; message: string; type: 'success' | 'error' | 'info' } | null>(null);
@@ -315,7 +320,7 @@ export const SuperAdminScreen: React.FC = () => {
   // Strict Access Gate Views
   if (authState === 'checking') {
     return (
-      <div className="min-h-[100dvh] bg-[#0B0E14] text-white flex flex-col items-center justify-center p-6 gap-3">
+      <div className="h-full w-full bg-[#0B0E14] text-white flex flex-col items-center justify-center p-6 gap-3">
         <div className="w-12 h-12 rounded-2xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center">
           <ShieldCheck className="w-6 h-6 text-amber-400 animate-pulse" />
         </div>
@@ -326,7 +331,7 @@ export const SuperAdminScreen: React.FC = () => {
 
   if (authState === 'denied') {
     return (
-      <div className="min-h-[100dvh] bg-[#0B0E14] text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
+      <div className="h-full w-full bg-[#0B0E14] text-white flex flex-col items-center justify-center p-6 text-center space-y-4">
         <div className="w-14 h-14 rounded-2xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center">
           <ShieldAlert className="w-7 h-7 text-rose-400" />
         </div>
@@ -348,9 +353,9 @@ export const SuperAdminScreen: React.FC = () => {
   const activeModuleMeta = MODULES.find((m) => m.id === activeModule) || MODULES[0];
 
   return (
-    <div className="min-h-[100dvh] bg-[#0B0E14] text-white flex flex-col pb-safe">
-      {/* Sticky Top Header */}
-      <header className="sticky top-0 z-40 bg-[#0B0E14]/95 backdrop-blur-md border-b border-white/[0.08]">
+    <div className="h-full w-full min-h-0 bg-[#0B0E14] text-white flex flex-col overflow-hidden">
+      {/* Fixed Top Header */}
+      <header className="shrink-0 z-40 bg-[#0B0E14]/95 backdrop-blur-md border-b border-white/[0.08]">
         <div className="h-14 px-3 flex items-center justify-between gap-2">
           <div className="flex items-center gap-2 min-w-0">
             <button
@@ -407,8 +412,12 @@ export const SuperAdminScreen: React.FC = () => {
         </div>
       </header>
 
-      {/* Main Content Area */}
-      <main className="flex-1 px-3.5 py-4 max-w-2xl w-full mx-auto space-y-4 pb-10">
+      {/* Scrollable Main Content Area */}
+      <main
+        ref={mainScrollRef}
+        className="flex-1 min-h-0 w-full overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch]"
+      >
+        <div className="px-3.5 py-4 max-w-2xl w-full mx-auto space-y-4 pb-24">
         {/* OVERVIEW DASHBOARD */}
         {activeModule === 'overview' && (
           <div className="space-y-4">
@@ -663,6 +672,7 @@ export const SuperAdminScreen: React.FC = () => {
         {activeModule === 'features' && (
           <FeatureManagementModule flags={featureFlags} onToast={showToast} />
         )}
+        </div>
       </main>
 
       {/* Gift Add / Edit Modal with Live Preview */}

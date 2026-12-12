@@ -46,7 +46,7 @@ export const DeviceFrame: React.FC<DeviceFrameProps> = ({ children }) => {
   // If in admin dashboard mode, the AdminDashboard screen handles the full layout
   if (deviceMode === 'admin') {
     return (
-      <div className="w-full min-h-[var(--app-viewport-height,100dvh)] bg-[#F5F3FA] dark:bg-[#07040D] pt-[var(--app-safe-top)] pb-[var(--app-safe-bottom)] transition-colors duration-200">
+      <div className="w-full h-[var(--app-viewport-height,100dvh)] min-h-0 flex flex-col overflow-hidden bg-[#F5F3FA] dark:bg-[#07040D] pt-[var(--app-safe-top)] pb-[var(--app-safe-bottom)] transition-colors duration-200">
         {children}
       </div>
     );

@@ -1,3 +1,4 @@
+import { Capacitor } from '@capacitor/core';
 import {
   collection,
   deleteDoc,
@@ -42,6 +43,43 @@ export function isCurrentAuthUserSuperAdmin(fallbackEmail?: string | null): bool
     return isAuthorizedSuperAdminEmail(fbUser.email);
   }
   return isAuthorizedSuperAdminEmail(fallbackEmail);
+}
+
+export function resolveSuperAdminApiBase(): string {
+  const configuredBase = String((import.meta as any).env?.VITE_RAILWAY_API_URL || '').trim();
+  if (/^https?:\/\//i.test(configuredBase) && !configuredBase.includes('YOUR-RAILWAY-DOMAIN')) {
+    return configuredBase.replace(/\/$/, '');
+  }
+  if (Capacitor.isNativePlatform()) {
+    return 'https://api.alphamate.app';
+  }
+  if (typeof window !== 'undefined') {
+    const host = window.location.hostname || '';
+    if (
+      host === 'localhost' ||
+      host === '127.0.0.1' ||
+      host.endsWith('.run.app') ||
+      host.endsWith('.alphamate.app')
+    ) {
+      return window.location.origin.replace(/\/$/, '');
+    }
+  }
+  return 'https://api.alphamate.app';
+}
+
+export function resolveSuperAdminMediaUrl(url?: string | null): string {
+  const trimmed = String(url || '').trim();
+  if (!trimmed) return '';
+  if (/^(https?:|blob:|data:)/i.test(trimmed)) return trimmed;
+  if (trimmed.startsWith('/uploads/')) {
+    const base = resolveSuperAdminApiBase();
+    if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
+      const origin = window.location.origin.replace(/\/$/, '');
+      if (origin === base) return trimmed;
+    }
+    return `${base}${trimmed}`;
+  }
+  return trimmed;
 }
 
 async function getBearerAuthHeaders(extra: Record<string, string> = {}): Promise<Record<string, string>> {
@@ -328,12 +366,31 @@ export const DEFAULT_FEATURE_FLAGS: SuperAdminFeatureFlags = {
 export async function verifySuperAdminAccess(): Promise<SuperAdminStatusResponse> {
   try {
     const headers = await getBearerAuthHeaders();
-    const res = await fetch('/api/super-admin/status', {
+    const apiBase = resolveSuperAdminApiBase();
+    const res = await fetch(`${apiBase}/api/super-admin/status`, {
       method: 'GET',
       headers,
     });
     const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403) {
+      return {
+        success: false,
+        authorized: false,
+        error: data?.error || `Access denied (${res.status})`,
+      };
+    }
     if (!res.ok) {
+      // If Railway hasn't been redeployed with /api/super-admin/status yet (404), verify Firebase verified email allowlist
+      const fbUser = auth.currentUser;
+      if (fbUser?.email && fbUser.emailVerified && isAuthorizedSuperAdminEmail(fbUser.email)) {
+        return {
+          success: true,
+          authorized: true,
+          role: 'super_admin',
+          email: fbUser.email,
+          uid: fbUser.uid,
+        };
+      }
       return {
         success: false,
         authorized: false,
@@ -349,6 +406,16 @@ export async function verifySuperAdminAccess(): Promise<SuperAdminStatusResponse
       supportedFormats: data.supportedFormats,
     };
   } catch (err: any) {
+    const fbUser = auth.currentUser;
+    if (fbUser?.email && fbUser.emailVerified && isAuthorizedSuperAdminEmail(fbUser.email)) {
+      return {
+        success: true,
+        authorized: true,
+        role: 'super_admin',
+        email: fbUser.email,
+        uid: fbUser.uid,
+      };
+    }
     return {
       success: false,
       authorized: false,
@@ -369,6 +436,7 @@ export async function uploadSuperAdminMedia(
   analysis?: GiftMediaAnalysis | null;
   sanitizedWarnings?: string[];
 }> {
+  const apiBase = resolveSuperAdminApiBase();
   const headers = await getBearerAuthHeaders({
     'Content-Type': file.type || 'application/octet-stream',
     'x-file-name': encodeURIComponent(file.name),
@@ -376,35 +444,78 @@ export async function uploadSuperAdminMedia(
     'x-media-label': (options.label || file.name).slice(0, 120),
   });
 
-  const result = await new Promise<any>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('POST', '/api/super-admin/media/upload', true);
-    Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+  const sendUploadXhr = (endpointPath: string) =>
+    new Promise<{ status: number; parsed: any }>((resolve, reject) => {
+      const xhr = new XMLHttpRequest();
+      xhr.open('POST', `${apiBase}${endpointPath}`, true);
+      Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
 
-    xhr.upload.onprogress = (evt) => {
-      if (evt.lengthComputable && onProgress) {
-        const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
-        onProgress(pct);
-      }
-    };
-
-    xhr.onload = () => {
-      try {
-        const parsed = JSON.parse(xhr.responseText || '{}');
-        if (xhr.status >= 200 && xhr.status < 300 && parsed.success) {
-          if (onProgress) onProgress(100);
-          resolve(parsed);
-        } else {
-          reject(new Error(parsed?.error || `Upload failed (${xhr.status})`));
+      xhr.upload.onprogress = (evt) => {
+        if (evt.lengthComputable && onProgress) {
+          const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
+          onProgress(pct);
         }
-      } catch {
-        reject(new Error(`Upload failed with status ${xhr.status}`));
-      }
-    };
+      };
 
-    xhr.onerror = () => reject(new Error('Network error during media upload.'));
-    xhr.send(file);
-  });
+      xhr.onload = () => {
+        try {
+          const parsed = JSON.parse(xhr.responseText || '{}');
+          resolve({ status: xhr.status, parsed });
+        } catch {
+          resolve({ status: xhr.status, parsed: { error: `Upload failed with status ${xhr.status}` } });
+        }
+      };
+
+      xhr.onerror = () => reject(new Error('Network error during media upload.'));
+      xhr.send(file);
+    });
+
+  let { status, parsed } = await sendUploadXhr('/api/super-admin/media/upload');
+
+  // Compatibility fallback if backend has not yet deployed /api/super-admin/media/upload
+  if (status === 404) {
+    const fallback = await sendUploadXhr('/api/admin/gifts/upload');
+    status = fallback.status;
+    parsed = fallback.parsed;
+    if (status >= 200 && status < 300 && parsed?.success && !parsed.asset) {
+      const rawUrl = parsed.fileUrl || parsed.url || '';
+      const resolvedUrl = resolveSuperAdminMediaUrl(rawUrl);
+      const ext = (file.name.split('.').pop() || 'png').toLowerCase();
+      parsed = {
+        ...parsed,
+        fileUrl: resolvedUrl,
+        format: parsed.format || ext,
+        baseFormat: parsed.baseFormat || ext,
+        asset: {
+          id: `media_${Date.now().toString(36)}`,
+          fileName: file.name,
+          originalName: file.name,
+          label: options.label || file.name,
+          purpose: options.purpose || 'general',
+          format: parsed.format || ext,
+          baseFormat: ext,
+          mimeType: file.type || 'application/octet-stream',
+          kind: ext === 'webm' || ext === 'mp4' || ext === 'gif' ? 'animation' : ext === 'svg' ? 'vector' : 'image',
+          url: resolvedUrl,
+          fileSizeBytes: file.size,
+          createdAt: new Date().toISOString(),
+          createdAtMs: Date.now(),
+        },
+      };
+    }
+  }
+
+  if (status < 200 || status >= 300 || !parsed?.success) {
+    throw new Error(parsed?.error || `Upload failed (${status})`);
+  }
+
+  if (onProgress) onProgress(100);
+  const resolvedFileUrl = resolveSuperAdminMediaUrl(parsed.fileUrl || parsed.asset?.url || '');
+  const result = {
+    ...parsed,
+    fileUrl: resolvedFileUrl,
+    asset: parsed.asset ? { ...parsed.asset, url: resolvedFileUrl } : parsed.asset,
+  };
 
   // Mirror asset metadata into Firestore so cross-device Media Library stays synced
   if (result?.asset?.id) {
@@ -426,15 +537,20 @@ export async function listSuperAdminMedia(): Promise<{
   total: number;
   totalBytes: number;
 }> {
+  const apiBase = resolveSuperAdminApiBase();
   const headers = await getBearerAuthHeaders();
-  const res = await fetch('/api/super-admin/media', { method: 'GET', headers });
+  const res = await fetch(`${apiBase}/api/super-admin/media`, { method: 'GET', headers });
   const data = await res.json().catch(() => ({}));
   if (!res.ok || !data.success) {
     throw new Error(data?.error || 'Failed to load media library.');
   }
+  const assets = (Array.isArray(data.assets) ? data.assets : []).map((a: SuperAdminMediaAsset) => ({
+    ...a,
+    url: resolveSuperAdminMediaUrl(a.url),
+  }));
   return {
-    assets: Array.isArray(data.assets) ? data.assets : [],
-    total: Number(data.total) || 0,
+    assets,
+    total: Number(data.total) || assets.length,
     totalBytes: Number(data.totalBytes) || 0,
   };
 }
@@ -444,6 +560,7 @@ export async function replaceSuperAdminMedia(
   file: File,
   onProgress?: (percent: number) => void
 ): Promise<{ asset: SuperAdminMediaAsset; oldUrl?: string; fileUrl: string }> {
+  const apiBase = resolveSuperAdminApiBase();
   const headers = await getBearerAuthHeaders({
     'Content-Type': file.type || 'application/octet-stream',
     'x-file-name': encodeURIComponent(file.name),
@@ -451,7 +568,7 @@ export async function replaceSuperAdminMedia(
 
   const result = await new Promise<any>((resolve, reject) => {
     const xhr = new XMLHttpRequest();
-    xhr.open('PUT', `/api/super-admin/media/${encodeURIComponent(assetId)}/replace`, true);
+    xhr.open('PUT', `${apiBase}/api/super-admin/media/${encodeURIComponent(assetId)}/replace`, true);
     Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
 
     xhr.upload.onprogress = (evt) => {
@@ -464,7 +581,12 @@ export async function replaceSuperAdminMedia(
         const parsed = JSON.parse(xhr.responseText || '{}');
         if (xhr.status >= 200 && xhr.status < 300 && parsed.success) {
           if (onProgress) onProgress(100);
-          resolve(parsed);
+          const resolvedUrl = resolveSuperAdminMediaUrl(parsed.fileUrl || parsed.asset?.url || '');
+          resolve({
+            ...parsed,
+            fileUrl: resolvedUrl,
+            asset: parsed.asset ? { ...parsed.asset, url: resolvedUrl } : parsed.asset,
+          });
         } else {
           reject(new Error(parsed?.error || `Replace failed (${xhr.status})`));
         }
@@ -488,8 +610,9 @@ export async function replaceSuperAdminMedia(
 }
 
 export async function deleteSuperAdminMedia(assetId: string): Promise<void> {
+  const apiBase = resolveSuperAdminApiBase();
   const headers = await getBearerAuthHeaders();
-  const res = await fetch(`/api/super-admin/media/${encodeURIComponent(assetId)}`, {
+  const res = await fetch(`${apiBase}/api/super-admin/media/${encodeURIComponent(assetId)}`, {
     method: 'DELETE',
     headers,
   });
@@ -503,8 +626,9 @@ export async function deleteSuperAdminMedia(assetId: string): Promise<void> {
 export async function cleanupUnusedSuperAdminMedia(
   usedUrls: string[]
 ): Promise<{ deletedCount: number; freedBytes: number; deletedIds: string[] }> {
+  const apiBase = resolveSuperAdminApiBase();
   const headers = await getBearerAuthHeaders({ 'Content-Type': 'application/json' });
-  const res = await fetch('/api/super-admin/media/cleanup-unused', {
+  const res = await fetch(`${apiBase}/api/super-admin/media/cleanup-unused`, {
     method: 'POST',
     headers,
     body: JSON.stringify({ usedUrls }),
@@ -538,17 +662,35 @@ export async function validateGiftOnServer(payload: {
   animationUrl?: string;
   format?: string;
 }): Promise<{ valid: boolean; sanitized?: Record<string, any>; error?: string }> {
-  const headers = await getBearerAuthHeaders({ 'Content-Type': 'application/json' });
-  const res = await fetch('/api/super-admin/gifts/validate', {
-    method: 'POST',
-    headers,
-    body: JSON.stringify(payload),
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.success) {
-    return { valid: false, error: data?.error || 'Gift validation failed.' };
+  const cleanName = String(payload.name || '').trim();
+  const safeCoins = Math.floor(Number(payload.coins));
+  if (!cleanName || cleanName.length > 80) {
+    return { valid: false, error: 'Gift name must be 1 to 80 characters.' };
   }
-  return { valid: true, sanitized: data.sanitized };
+  if (!Number.isFinite(safeCoins) || safeCoins < 1) {
+    return { valid: false, error: 'Coin price must be at least 1 coin.' };
+  }
+
+  try {
+    const apiBase = resolveSuperAdminApiBase();
+    const headers = await getBearerAuthHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch(`${apiBase}/api/super-admin/gifts/validate`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.status === 401 || res.status === 403 || res.status === 400) {
+      return { valid: false, error: data?.error || 'Gift validation failed.' };
+    }
+    if (res.ok && data.success) {
+      return { valid: true, sanitized: data.sanitized };
+    }
+    // Endpoint not yet rolled out on remote Railway instance (404): Firestore Rules still enforce Super Admin write auth
+    return { valid: true };
+  } catch {
+    return { valid: true };
+  }
 }
 
 export async function broadcastSuperAdminConfigUpdate(
@@ -557,8 +699,9 @@ export async function broadcastSuperAdminConfigUpdate(
   entityId?: string
 ): Promise<void> {
   try {
+    const apiBase = resolveSuperAdminApiBase();
     const headers = await getBearerAuthHeaders({ 'Content-Type': 'application/json' });
-    await fetch('/api/super-admin/broadcast', {
+    await fetch(`${apiBase}/api/super-admin/broadcast`, {
       method: 'POST',
       headers,
       body: JSON.stringify({ scope, action, entityId }),

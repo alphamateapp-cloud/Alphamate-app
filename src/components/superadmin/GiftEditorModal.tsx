@@ -311,8 +311,8 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
   };
 
   return (
-    <div className="fixed inset-0 z-[130] bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center">
-      <div className="w-full max-w-lg max-h-[94dvh] bg-[#0B0E14] border-t sm:border border-white/10 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden">
+    <div className="fixed inset-0 z-[130] bg-black/85 backdrop-blur-sm flex items-end sm:items-center justify-center overflow-hidden">
+      <div className="w-full max-w-lg h-[92dvh] max-h-[92dvh] sm:h-[90dvh] sm:max-h-[90dvh] min-h-0 bg-[#0B0E14] border-t sm:border border-white/10 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden">
         {/* Hidden File Inputs */}
         <input
           ref={thumbInputRef}
@@ -351,7 +351,7 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
         </div>
 
         {/* Scrollable Editor Body */}
-        <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] p-4 pb-8 space-y-4">
           {uploadError && (
             <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-start gap-2 text-xs text-rose-200">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-rose-400" />
@@ -771,16 +771,18 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
 
       {/* Media Library Picker Overlay */}
       {pickerTarget && (
-        <div className="fixed inset-0 z-[145] bg-black/90 flex items-end sm:items-center justify-center p-0 sm:p-4">
-          <div className="w-full max-w-lg max-h-[88dvh] bg-[#0B0E14] border border-white/10 rounded-t-3xl sm:rounded-3xl p-4 overflow-y-auto">
-            <MediaLibraryModule
-              usedUrls={usedUrls}
-              pickerMode={true}
-              filterKind={pickerTarget}
-              onSelectAsset={handlePickedAsset}
-              onClosePicker={() => setPickerTarget(null)}
-              onToast={onToast}
-            />
+        <div className="fixed inset-0 z-[145] bg-black/90 flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-hidden">
+          <div className="w-full max-w-lg h-[88dvh] max-h-[88dvh] min-h-0 bg-[#0B0E14] border border-white/10 rounded-t-3xl sm:rounded-3xl flex flex-col overflow-hidden">
+            <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] p-4 pb-8">
+              <MediaLibraryModule
+                usedUrls={usedUrls}
+                pickerMode={true}
+                filterKind={pickerTarget}
+                onSelectAsset={handlePickedAsset}
+                onClosePicker={() => setPickerTarget(null)}
+                onToast={onToast}
+              />
+            </div>
           </div>
         </div>
       )}
