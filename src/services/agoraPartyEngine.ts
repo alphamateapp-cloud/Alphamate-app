@@ -39,7 +39,7 @@ const WEB_SPEAKING_VOLUME_THRESHOLD = 8; // 0..100 Agora Web SDK scale
 
 /**
  * Dedicated Party-Room-only Agora RTC transport engine.
- * - Android native APK runs on `AgoraPartyPlugin` (`io.agora.rtc:full-sdk:4.7.0`).
+ * - Android native APK runs on `AgoraPartyPlugin` (`io.agora.rtc:voice-sdk:4.7.1`).
  * - Web browsers/preview fallback dynamically to `agora-rtc-sdk-ng` on the same channel & UID.
  * - Solo Live & Solo PK remain exclusively on WebRTC (`webrtcService.ts`).
  */
@@ -67,6 +67,8 @@ class AgoraPartyEngine {
   private speakingSweepTimer: ReturnType<typeof setInterval> | null = null;
 
   private manualStop = false;
+  private nativeJoinInFlight = false;
+  private permissionPromptInFlight = false;
   private opQueue: Promise<void> = Promise.resolve();
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private reconnectAttempt = 0;
@@ -682,23 +684,54 @@ class AgoraPartyEngine {
     this.callbacks.onParticipantsChange?.([]);
   }
 
+  private async ensureNativeMicPermission(): Promise<boolean> {
+    if (!agoraPartyNative.isAvailable()) return true;
+    try {
+      const check = await agoraPartyNative.checkMicrophonePermission();
+      if (check?.granted) return true;
+    } catch {
+      // Fallback to requesting directly
+    }
+
+    this.permissionPromptInFlight = true;
+    try {
+      const res = await agoraPartyNative.requestMicrophonePermission();
+      return Boolean(res?.granted);
+    } catch (err: any) {
+      if (err?.code === 'PERMISSION_REQUEST_IN_PROGRESS') {
+        await new Promise((r) => setTimeout(r, 450));
+        const recheck = await agoraPartyNative.checkMicrophonePermission().catch(() => ({ granted: false }));
+        return Boolean(recheck?.granted);
+      }
+      return false;
+    } finally {
+      this.permissionPromptInFlight = false;
+    }
+  }
+
   private async startNativeAndroidAgora(
     roomId: string,
     payload: { appId: string; channelName: string; uid: number; token: string; canPublish: boolean }
   ) {
-    await agoraPartyNative.initialize(payload.appId);
-    if (this.manualStop || this.roomId !== roomId) return;
+    this.nativeJoinInFlight = true;
+    this.networkStats.connectionState = 'connecting';
+    this.callbacks.onConnectionStateChange?.('connecting');
 
-    this.listeners.forEach((x) => x.remove().catch(() => {}));
-    this.listeners = [
-      await agoraPartyNative.addListener('joined', () => {
-        if (this.manualStop || this.roomId !== roomId) return;
-        this.reconnectAttempt = 0;
-        this.clearReconnectTimer();
-        agoraPartyNative.setSpeaker(this.speakerEnabled).catch(() => {});
-        agoraPartyNative.setMuted(this.muted).catch(() => {});
-        this.callbacks.onConnectionStateChange?.('connected');
-      }),
+    try {
+      await agoraPartyNative.initialize(payload.appId);
+      if (this.manualStop || this.roomId !== roomId) return;
+
+      this.listeners.forEach((x) => x.remove().catch(() => {}));
+      this.listeners = [
+        await agoraPartyNative.addListener('joined', () => {
+          if (this.manualStop || this.roomId !== roomId) return;
+          this.reconnectAttempt = 0;
+          this.clearReconnectTimer();
+          this.networkStats.connectionState = 'connected';
+          agoraPartyNative.setSpeaker(this.speakerEnabled).catch(() => {});
+          agoraPartyNative.setMuted(this.muted).catch(() => {});
+          this.callbacks.onConnectionStateChange?.('connected');
+        }),
       await agoraPartyNative.addListener('connectionState', (e) => {
         if (this.manualStop || this.roomId !== roomId) return;
         const state = Number(e?.state);
@@ -861,27 +894,52 @@ class AgoraPartyEngine {
       }),
     ];
 
-    try {
-      await agoraPartyNative.join(
-        payload.channelName,
-        payload.token,
-        Number(payload.uid),
-        Boolean(payload.canPublish)
-      );
-      await agoraPartyNative.setSpeaker(this.speakerEnabled);
-      if (this.muted) {
-        await agoraPartyNative.setMuted(true);
+      let wantPublish = Boolean(payload.canPublish) && this.canPublish && !this.listenOnly;
+      let micDeniedOnJoin = false;
+      if (wantPublish) {
+        const granted = await this.ensureNativeMicPermission();
+        if (this.manualStop || this.roomId !== roomId) return;
+        if (!granted) {
+          wantPublish = false;
+          micDeniedOnJoin = true;
+          this.canPublish = false;
+          this.muted = true;
+        }
       }
-    } catch (err: any) {
-      if (err?.code === 'MIC_PERMISSION_REQUIRED') {
-        // Fallback: stay inside room as listen-only subscriber if mic permission was denied
-        this.canPublish = false;
-        this.muted = true;
-        await agoraPartyNative.join(payload.channelName, payload.token, Number(payload.uid), false);
-        await agoraPartyNative.setMuted(true);
+
+      try {
+        await agoraPartyNative.join(
+          payload.channelName,
+          payload.token,
+          Number(payload.uid),
+          wantPublish
+        );
+        if (this.manualStop || this.roomId !== roomId) return;
+        await agoraPartyNative.setSpeaker(this.speakerEnabled).catch(() => {});
+        if (this.muted || !wantPublish) {
+          await agoraPartyNative.setMuted(true).catch(() => {});
+        }
+        if (micDeniedOnJoin) {
+          throw Object.assign(new Error('Microphone permission is required to speak in the Party Room'), {
+            code: 'MIC_PERMISSION_REQUIRED',
+            nonRetryable: true,
+          });
+        }
+      } catch (err: any) {
+        if (err?.code === 'MIC_PERMISSION_REQUIRED') {
+          if (!micDeniedOnJoin) {
+            // Fallback: stay inside room as listen-only subscriber if mic permission was denied
+            this.canPublish = false;
+            this.muted = true;
+            await agoraPartyNative.join(payload.channelName, payload.token, Number(payload.uid), false).catch(() => {});
+            await agoraPartyNative.setMuted(true).catch(() => {});
+          }
+          throw Object.assign(err, { nonRetryable: true });
+        }
         throw err;
       }
-      throw err;
+    } finally {
+      this.nativeJoinInFlight = false;
     }
   }
 
@@ -1244,6 +1302,16 @@ class AgoraPartyEngine {
   public async handleForegroundResume(roomId: string, reason = 'Returned to foreground') {
     if (this.manualStop || !roomId || this.roomId !== roomId || !this.userId) return;
 
+    // CRITICAL: When returning from Android's system microphone permission dialog or while
+    // Agora join is actively connecting, NEVER interrupt or schedule a destructive reconnect!
+    if (
+      this.nativeJoinInFlight ||
+      this.permissionPromptInFlight ||
+      this.networkStats.connectionState === 'connecting'
+    ) {
+      return;
+    }
+
     this.resumeAudioPlayback();
 
     // Proactively renew token if within 3 minutes of expiry after a long background session
@@ -1254,7 +1322,17 @@ class AgoraPartyEngine {
     if (agoraPartyNative.isAvailable()) {
       try {
         const status = await agoraPartyNative.getEngineStatus();
-        if (this.manualStop || this.roomId !== roomId) return;
+        if (
+          this.manualStop ||
+          this.roomId !== roomId ||
+          this.nativeJoinInFlight ||
+          this.permissionPromptInFlight
+        ) {
+          return;
+        }
+        if (status.joining) {
+          return;
+        }
         if (!status.inChannel && !this.reconnectTimer && this.networkStats.connectionState !== 'connecting') {
           this.reconnectAttempt = 0;
           this.scheduleReconnect(`${reason} — native channel dropped`);
@@ -1338,9 +1416,61 @@ class AgoraPartyEngine {
     this.muted = !effectiveCanSpeak || muted;
 
     if (agoraPartyNative.isAvailable()) {
-      await agoraPartyNative.setCanPublish(effectiveCanSpeak);
-      await agoraPartyNative.renewToken(payload.token);
-      await agoraPartyNative.setMuted(this.muted);
+      const status = await agoraPartyNative.getEngineStatus().catch(() => ({
+        initialized: false,
+        inChannel: false,
+        joining: false,
+        channel: '',
+        uid: 0,
+        isPublishing: false,
+        userMuted: true,
+        foregroundServiceRunning: false,
+      }));
+      if (this.roomId !== roomId || this.manualStop) return;
+
+      // If the native engine is not yet in the channel (e.g. viewer tapped a seat while initial
+      // connect was interrupted), join cleanly with the freshly fetched token directly.
+      if (!status.inChannel && !status.joining) {
+        await this.startNativeAndroidAgora(roomId, {
+          ...payload,
+          canPublish: effectiveCanSpeak,
+        });
+      } else if (effectiveCanSpeak) {
+        // STEP 1: Request microphone permission cleanly BEFORE changing token/role so no
+        // system dialog overlaps Agora role promotion or foreground service elevation.
+        const granted = await this.ensureNativeMicPermission();
+        if (this.roomId !== roomId || this.manualStop) return;
+        if (!granted) {
+          this.canPublish = false;
+          this.listenOnly = true;
+          this.muted = true;
+          await agoraPartyNative.setMuted(true).catch(() => {});
+          this.emitSpeakingSnapshot();
+          throw Object.assign(new Error('Microphone permission is required to speak in the Party Room'), {
+            code: 'MIC_PERMISSION_REQUIRED',
+            nonRetryable: true,
+          });
+        }
+
+        // STEP 2: Upgrade channel token from Subscriber -> Publisher FIRST!
+        // Switching to CLIENT_ROLE_BROADCASTER before renewing to a publisher token triggers
+        // Agora privilege rejection and disconnects the newly seated user.
+        await agoraPartyNative.renewToken(payload.token).catch(() => {});
+        if (this.roomId !== roomId || this.manualStop) return;
+
+        // STEP 3: Switch Agora role to Broadcaster and publish microphone track.
+        await agoraPartyNative.setCanPublish(true);
+        if (this.roomId !== roomId || this.manualStop) return;
+
+        // STEP 4: Apply user's desired mute state.
+        await agoraPartyNative.setMuted(this.muted);
+      } else {
+        // Stepping down from seat -> unpublish & switch to Audience FIRST, then renew subscriber token.
+        await agoraPartyNative.setCanPublish(false);
+        if (this.roomId !== roomId || this.manualStop) return;
+        await agoraPartyNative.renewToken(payload.token).catch(() => {});
+        await agoraPartyNative.setMuted(true).catch(() => {});
+      }
     } else if (this.webClient && this.webJoined) {
       const mod = await import('agora-rtc-sdk-ng');
       const AgoraRTC = mod.default || mod;
@@ -1572,6 +1702,8 @@ class AgoraPartyEngine {
     if (roomId && this.roomId && roomId !== this.roomId && !force) return;
     const prevRoomId = this.roomId;
 
+    this.nativeJoinInFlight = false;
+    this.permissionPromptInFlight = false;
     this.clearSpeakingTimersAndState();
     this.listeners.forEach((x) => x.remove().catch(() => {}));
     this.listeners = [];

@@ -4,6 +4,7 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Context;
 import android.content.Intent;
+import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
 import android.media.AudioAttributes;
 import android.media.AudioDeviceInfo;
@@ -45,16 +46,31 @@ import java.util.concurrent.atomic.AtomicBoolean;
 public class AgoraPartyPlugin extends Plugin {
     private static final String TAG = "AgoraPartyPlugin";
     private static final Object ENGINE_LOCK = new Object();
-    private static final ExecutorService AGORA_IO_EXECUTOR = Executors.newSingleThreadExecutor();
-    private static final ExecutorService CLEANUP_EXECUTOR = Executors.newSingleThreadExecutor();
+
+    /**
+     * Single serialized native worker thread for ALL Agora RtcEngine operations
+     * (create, joinChannel, setClientRole, updateChannelMediaOptions, renewToken,
+     * mute, audio routing, leaveChannel, and RtcEngine.destroy).
+     *
+     * Prevents:
+     * 1. Blocking Android Main UI Thread inside @PermissionCallback (ANR/crash during permission resume)
+     * 2. Multi-thread C++ race conditions between RtcEngine API calls and RtcEngine.destroy()
+     */
+    private static final ExecutorService AGORA_ENGINE_EXECUTOR = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "AlphaMate-AgoraEngine");
+        t.setDaemon(true);
+        return t;
+    });
+
     private static RtcEngine sharedEngine = null;
     private static String sharedAppId = null;
+    private static IRtcEngineEventHandler attachedHandler = null;
 
     private final Object engineLock = ENGINE_LOCK;
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private RtcEngine engine;
-    private String currentChannel = null;
-    private int localUid = 0;
+    private volatile String currentChannel = null;
+    private volatile int localUid = 0;
     private volatile boolean isPublishing = false;
     private volatile boolean userMuted = true;
     private volatile boolean mutedForAudioFocus = false;
@@ -62,7 +78,9 @@ public class AgoraPartyPlugin extends Plugin {
     private volatile int lastMeasuredRttMs = -1;
     private volatile String activeRoomTitle = "Alpha Mate Party Room";
     private volatile boolean activeIsHost = false;
+    private volatile boolean pendingForegroundServiceStart = false;
     private final AtomicBoolean joining = new AtomicBoolean(false);
+    private final AtomicBoolean permissionRequestInFlight = new AtomicBoolean(false);
 
     private AudioFocusRequest audioFocusRequest = null;
 
@@ -77,7 +95,7 @@ public class AgoraPartyPlugin extends Plugin {
     }
 
     private void scheduleApplyOptimalAudioRoute() {
-        AGORA_IO_EXECUTOR.execute(() -> {
+        AGORA_ENGINE_EXECUTOR.execute(() -> {
             RtcEngine currentEngine;
             synchronized (engineLock) {
                 currentEngine = engine;
@@ -90,10 +108,6 @@ public class AgoraPartyPlugin extends Plugin {
 
     private final AudioManager.OnAudioFocusChangeListener focusChangeListener = focusChange -> {
         try {
-            RtcEngine currentEngine;
-            synchronized (engineLock) {
-                currentEngine = engine;
-            }
             AudioManager am = getAudioManager();
             boolean isPhoneCallActive = false;
             if (am != null) {
@@ -106,17 +120,24 @@ public class AgoraPartyPlugin extends Plugin {
             }
 
             if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) {
-                if (isPhoneCallActive) {
+                final boolean phoneCall = isPhoneCallActive;
+                if (phoneCall) {
                     mutedForAudioFocus = true;
-                    if (currentEngine != null && isPublishing && !userMuted) {
-                        try {
-                            currentEngine.muteLocalAudioStream(true);
-                        } catch (Throwable ignored) {}
-                    }
+                    AGORA_ENGINE_EXECUTOR.execute(() -> {
+                        RtcEngine currentEngine;
+                        synchronized (engineLock) {
+                            currentEngine = engine;
+                        }
+                        if (currentEngine != null && isPublishing && !userMuted) {
+                            try {
+                                currentEngine.muteLocalAudioStream(true);
+                            } catch (Throwable ignored) {}
+                        }
+                    });
                 }
                 JSObject data = new JSObject();
-                data.put("focused", !isPhoneCallActive);
-                data.put("reason", isPhoneCallActive ? "phone_call" : "transient_ignored");
+                data.put("focused", !phoneCall);
+                data.put("reason", phoneCall ? "phone_call" : "transient_ignored");
                 safeNotify("audioFocusChanged", data);
             } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
                 JSObject data = new JSObject();
@@ -124,37 +145,58 @@ public class AgoraPartyPlugin extends Plugin {
                 data.put("reason", "duck_ignored");
                 safeNotify("audioFocusChanged", data);
             } else if (focusChange == AudioManager.AUDIOFOCUS_LOSS) {
-                if (isPhoneCallActive) {
+                final boolean phoneCall = isPhoneCallActive;
+                if (phoneCall) {
                     mutedForAudioFocus = true;
-                    if (currentEngine != null && isPublishing && !userMuted) {
-                        try {
-                            currentEngine.muteLocalAudioStream(true);
-                        } catch (Throwable ignored) {}
-                    }
-                } else if (currentEngine != null) {
-                    mutedForAudioFocus = false;
-                    try {
-                        if (isPublishing && !userMuted) {
-                            currentEngine.muteLocalAudioStream(false);
+                    AGORA_ENGINE_EXECUTOR.execute(() -> {
+                        RtcEngine currentEngine;
+                        synchronized (engineLock) {
+                            currentEngine = engine;
                         }
-                        scheduleApplyOptimalAudioRoute();
-                    } catch (Throwable ignored) {}
+                        if (currentEngine != null && isPublishing && !userMuted) {
+                            try {
+                                currentEngine.muteLocalAudioStream(true);
+                            } catch (Throwable ignored) {}
+                        }
+                    });
+                } else {
+                    mutedForAudioFocus = false;
+                    AGORA_ENGINE_EXECUTOR.execute(() -> {
+                        RtcEngine currentEngine;
+                        synchronized (engineLock) {
+                            currentEngine = engine;
+                        }
+                        if (currentEngine != null) {
+                            try {
+                                if (isPublishing && !userMuted) {
+                                    currentEngine.muteLocalAudioStream(false);
+                                }
+                                applyOptimalAudioRoute(currentEngine);
+                            } catch (Throwable ignored) {}
+                        }
+                    });
                 }
                 JSObject data = new JSObject();
-                data.put("focused", !isPhoneCallActive);
-                data.put("reason", isPhoneCallActive ? "phone_call" : "in_app_preserved");
+                data.put("focused", !phoneCall);
+                data.put("reason", phoneCall ? "phone_call" : "in_app_preserved");
                 safeNotify("audioFocusChanged", data);
             } else if (focusChange == AudioManager.AUDIOFOCUS_GAIN) {
-                boolean wasInterrupted = mutedForAudioFocus;
+                final boolean wasInterrupted = mutedForAudioFocus;
                 mutedForAudioFocus = false;
-                if (currentEngine != null) {
-                    try {
-                        if (wasInterrupted && isPublishing) {
-                            currentEngine.muteLocalAudioStream(userMuted);
-                        }
-                        scheduleApplyOptimalAudioRoute();
-                    } catch (Throwable ignored) {}
-                }
+                AGORA_ENGINE_EXECUTOR.execute(() -> {
+                    RtcEngine currentEngine;
+                    synchronized (engineLock) {
+                        currentEngine = engine;
+                    }
+                    if (currentEngine != null) {
+                        try {
+                            if (wasInterrupted && isPublishing) {
+                                currentEngine.muteLocalAudioStream(userMuted);
+                            }
+                            applyOptimalAudioRoute(currentEngine);
+                        } catch (Throwable ignored) {}
+                    }
+                });
                 JSObject data = new JSObject();
                 data.put("focused", true);
                 data.put("reason", "gain");
@@ -168,7 +210,7 @@ public class AgoraPartyPlugin extends Plugin {
     /**
      * Every IRtcEngineEventHandler callback executes on Agora's native C++ JNI thread.
      * - NEVER throw an uncaught Java exception (aborts ART JVM with SIGABRT).
-     * - NEVER call synchronous RtcEngine APIs inside callbacks (dispatch off-thread instead).
+     * - NEVER call synchronous RtcEngine APIs inside callbacks (dispatch to AGORA_ENGINE_EXECUTOR).
      */
     private final IRtcEngineEventHandler handler = new IRtcEngineEventHandler() {
         @Override
@@ -178,6 +220,7 @@ public class AgoraPartyPlugin extends Plugin {
                 currentChannel = channel;
                 localUid = uid;
                 scheduleApplyOptimalAudioRoute();
+                updateForegroundService(true);
                 JSObject data = new JSObject();
                 data.put("channel", channel);
                 data.put("uid", uid);
@@ -195,6 +238,7 @@ public class AgoraPartyPlugin extends Plugin {
                 currentChannel = channel;
                 localUid = uid;
                 scheduleApplyOptimalAudioRoute();
+                updateForegroundService(true);
                 JSObject data = new JSObject();
                 data.put("channel", channel);
                 data.put("uid", uid);
@@ -484,6 +528,12 @@ public class AgoraPartyPlugin extends Plugin {
         }
     }
 
+    /**
+     * Strict Android 12–16 (targetSdk 36) foreground-service eligibility check.
+     * Requires Lifecycle.State.RESUMED (NOT merely STARTED) so startForegroundService()
+     * and FOREGROUND_SERVICE_TYPE_MICROPHONE elevation NEVER fire while Android's system
+     * PermissionController dialog is still dismissing during onRequestPermissionsResult().
+     */
     private boolean isActivityForegroundEligible(Activity activity) {
         if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
             return false;
@@ -491,11 +541,11 @@ public class AgoraPartyPlugin extends Plugin {
         try {
             if (activity instanceof AppCompatActivity) {
                 Lifecycle.State state = ((AppCompatActivity) activity).getLifecycle().getCurrentState();
-                return state != null && state.isAtLeast(Lifecycle.State.STARTED);
+                return state != null && state.isAtLeast(Lifecycle.State.RESUMED);
             }
         } catch (Throwable ignored) {
         }
-        return true;
+        return false;
     }
 
     /**
@@ -515,7 +565,15 @@ public class AgoraPartyPlugin extends Plugin {
             try {
                 Intent intent = new Intent(appCtx, PartyVoiceForegroundService.class);
                 if (shouldRun) {
+                    // Never cold-start the foreground service if we are not actually in an Agora channel.
+                    if (currentChannel == null || currentChannel.isEmpty()) {
+                        pendingForegroundServiceStart = false;
+                        return;
+                    }
+
                     boolean alreadyRunning = PartyVoiceForegroundService.isRunning();
+                    boolean needsMicElevation = hasMic && !PartyVoiceForegroundService.isRunningWithMicType();
+
                     intent.setAction(
                         alreadyRunning
                             ? PartyVoiceForegroundService.ACTION_UPDATE
@@ -526,25 +584,51 @@ public class AgoraPartyPlugin extends Plugin {
                     intent.putExtra(PartyVoiceForegroundService.EXTRA_HAS_MIC, hasMic);
                     intent.putExtra(PartyVoiceForegroundService.EXTRA_IS_MUTED, isMutedSnapshot);
 
+                    Activity activity = getActivity();
+                    boolean isResumed = isActivityForegroundEligible(activity);
+
+                    // On Android 12–16, starting a new FGS or elevating an existing FGS to
+                    // FOREGROUND_SERVICE_TYPE_MICROPHONE MUST wait until Activity is strictly RESUMED.
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && (!alreadyRunning || needsMicElevation) && !isResumed) {
+                        pendingForegroundServiceStart = true;
+                        Log.i(
+                            TAG,
+                            "Deferring PartyVoiceForegroundService " +
+                                (alreadyRunning ? "mic-type elevation" : "start") +
+                                " until MainActivity reaches RESUMED."
+                        );
+                        // If already running with MEDIA_PLAYBACK, still allow safe notification text update
+                        // without requesting mic-type elevation until onResume().
+                        if (alreadyRunning) {
+                            intent.putExtra(PartyVoiceForegroundService.EXTRA_HAS_MIC, false);
+                            intent.putExtra(PartyVoiceForegroundService.EXTRA_STARTED_AS_FOREGROUND, false);
+                            try {
+                                appCtx.startService(intent);
+                            } catch (Throwable ignored) {}
+                        }
+                        return;
+                    }
+
+                    pendingForegroundServiceStart = false;
+
                     if (alreadyRunning) {
                         intent.putExtra(PartyVoiceForegroundService.EXTRA_STARTED_AS_FOREGROUND, false);
                         try {
                             appCtx.startService(intent);
                             return;
                         } catch (Throwable ignored) {
-                            // Fall through to foreground start ONLY if activity is actively in foreground.
+                            // Fall through to startForegroundService ONLY when Activity is RESUMED.
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isResumed) {
+                                pendingForegroundServiceStart = true;
+                                return;
+                            }
                         }
-                    }
-
-                    Activity activity = getActivity();
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !isActivityForegroundEligible(activity)) {
-                        Log.w(TAG, "Deferring PartyVoiceForegroundService start while Activity is not in foreground.");
-                        return;
                     }
 
                     intent.putExtra(PartyVoiceForegroundService.EXTRA_STARTED_AS_FOREGROUND, true);
                     ContextCompat.startForegroundService(appCtx, intent);
                 } else {
+                    pendingForegroundServiceStart = false;
                     if (PartyVoiceForegroundService.isRunning()) {
                         intent.setAction(PartyVoiceForegroundService.ACTION_STOP);
                         intent.putExtra(PartyVoiceForegroundService.EXTRA_STARTED_AS_FOREGROUND, false);
@@ -563,74 +647,192 @@ public class AgoraPartyPlugin extends Plugin {
         });
     }
 
+    @Override
+    protected void handleOnResume() {
+        super.handleOnResume();
+        // Safely execute any FGS start or microphone-type FGS elevation that was deferred while
+        // the system microphone permission dialog was dismissing.
+        if (pendingForegroundServiceStart && currentChannel != null && !currentChannel.isEmpty()) {
+            mainHandler.postDelayed(() -> {
+                if (pendingForegroundServiceStart &&
+                    currentChannel != null &&
+                    !currentChannel.isEmpty() &&
+                    isActivityForegroundEligible(getActivity())) {
+                    Log.i(TAG, "MainActivity RESUMED — applying deferred PartyVoiceForegroundService update.");
+                    updateForegroundService(true);
+                }
+            }, 160);
+        }
+    }
+
+    @PluginMethod
+    public void checkMicrophonePermission(PluginCall call) {
+        try {
+            boolean granted = hasMicrophonePermission();
+            PermissionState state = getPermissionState("microphone");
+            JSObject out = new JSObject();
+            out.put("granted", granted);
+            out.put("state", state != null ? state.toString() : (granted ? "granted" : "prompt"));
+            call.resolve(out);
+        } catch (Throwable t) {
+            JSObject out = new JSObject();
+            out.put("granted", false);
+            out.put("state", "prompt");
+            call.resolve(out);
+        }
+    }
+
+    @PluginMethod
+    public void requestMicrophonePermission(PluginCall call) {
+        try {
+            if (hasMicrophonePermission()) {
+                JSObject out = new JSObject();
+                out.put("granted", true);
+                out.put("state", "granted");
+                call.resolve(out);
+                return;
+            }
+            if (!permissionRequestInFlight.compareAndSet(false, true)) {
+                call.reject("Microphone permission request already in progress", "PERMISSION_REQUEST_IN_PROGRESS");
+                return;
+            }
+            try {
+                requestPermissionForAlias("microphone", call, "onMicrophonePermissionResult");
+            } catch (Throwable t) {
+                permissionRequestInFlight.set(false);
+                call.reject("Unable to request microphone permission: " + t.getMessage(), "MIC_PERMISSION_REQUEST_FAILED");
+            }
+        } catch (Throwable t) {
+            permissionRequestInFlight.set(false);
+            call.reject("Unable to request microphone permission: " + t.getMessage(), "MIC_PERMISSION_REQUEST_FAILED");
+        }
+    }
+
+    @PermissionCallback
+    private void onMicrophonePermissionResult(PluginCall call) {
+        permissionRequestInFlight.set(false);
+        try {
+            boolean granted = hasMicrophonePermission() || getPermissionState("microphone") == PermissionState.GRANTED;
+            PermissionState state = getPermissionState("microphone");
+            JSObject out = new JSObject();
+            out.put("granted", granted);
+            out.put("state", state != null ? state.toString() : (granted ? "granted" : "denied"));
+            call.resolve(out);
+        } catch (Throwable t) {
+            call.reject("Microphone permission callback failed: " + t.getMessage(), "MIC_PERMISSION_FAILED");
+        }
+    }
+
+    @PluginMethod
+    public void getLastCrashReport(PluginCall call) {
+        try {
+            SharedPreferences prefs = AlphaMateApplication.getCrashDiagnosticPrefs(getContext());
+            JSObject out = new JSObject();
+            if (prefs != null && prefs.contains("last_crash_ts")) {
+                out.put("hasCrash", true);
+                out.put("timestamp", prefs.getLong("last_crash_ts", 0L));
+                out.put("thread", prefs.getString("last_crash_thread", ""));
+                out.put("exceptionClass", prefs.getString("last_crash_class", ""));
+                out.put("message", prefs.getString("last_crash_message", ""));
+                out.put("stack", prefs.getString("last_crash_stack", ""));
+                out.put("device", prefs.getString("last_crash_device", ""));
+            } else {
+                out.put("hasCrash", false);
+            }
+            call.resolve(out);
+        } catch (Throwable t) {
+            JSObject out = new JSObject();
+            out.put("hasCrash", false);
+            call.resolve(out);
+        }
+    }
+
     @PluginMethod
     public void initialize(PluginCall call) {
-        String appId = call.getString("appId", "").trim();
+        final String appId = call.getString("appId", "").trim();
         if (appId.isEmpty()) {
             call.reject("Agora App ID is required", "AGORA_APP_ID_REQUIRED");
             return;
         }
-        Context ctx = getContext();
+        final Context ctx = getContext();
         if (ctx == null || ctx.getApplicationContext() == null) {
             call.reject("Android Context unavailable for Agora initialization", "AGORA_NO_CONTEXT");
             return;
         }
-        synchronized (engineLock) {
-            if (sharedEngine != null && appId.equals(sharedAppId)) {
-                engine = sharedEngine;
+        final Context appCtx = ctx.getApplicationContext();
+
+        AGORA_ENGINE_EXECUTOR.execute(() -> {
+            synchronized (engineLock) {
+                if (sharedEngine != null && appId.equals(sharedAppId)) {
+                    engine = sharedEngine;
+                    // Register handler ONLY once — prevent duplicate JNI callbacks on room switch/reconnect.
+                    if (attachedHandler != handler) {
+                        if (attachedHandler != null) {
+                            try {
+                                sharedEngine.removeHandler(attachedHandler);
+                            } catch (Throwable ignored) {}
+                        }
+                        try {
+                            sharedEngine.addHandler(handler);
+                            attachedHandler = handler;
+                        } catch (Throwable ignored) {}
+                    }
+                    JSObject out = new JSObject();
+                    out.put("initialized", true);
+                    out.put("reused", true);
+                    call.resolve(out);
+                    return;
+                }
+                if (sharedEngine != null && !appId.equals(sharedAppId)) {
+                    try {
+                        if (attachedHandler != null) {
+                            sharedEngine.removeHandler(attachedHandler);
+                        }
+                        sharedEngine.leaveChannel();
+                    } catch (Throwable ignored) {}
+                    try {
+                        RtcEngine.destroy();
+                    } catch (Throwable ignored) {}
+                    sharedEngine = null;
+                    sharedAppId = null;
+                    attachedHandler = null;
+                    engine = null;
+                    currentChannel = null;
+                    localUid = 0;
+                }
                 try {
-                    engine.addHandler(handler);
-                } catch (Throwable ignored) {
+                    RtcEngineConfig config = new RtcEngineConfig();
+                    config.mContext = appCtx;
+                    config.mAppId = appId;
+                    config.mEventHandler = handler;
+                    config.mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING;
+                    config.mAudioScenario = Constants.AUDIO_SCENARIO_CHATROOM;
+                    RtcEngine created = RtcEngine.create(config);
+                    if (created == null) {
+                        throw new IllegalStateException("RtcEngine.create returned null");
+                    }
+                    created.setAudioProfile(Constants.AUDIO_PROFILE_MUSIC_STANDARD);
+                    created.enableAudio();
+                    created.enableAudioVolumeIndication(200, 3, true);
+                    created.setDefaultAudioRoutetoSpeakerphone(true);
+                    sharedEngine = created;
+                    sharedAppId = appId;
+                    attachedHandler = handler;
+                    engine = created;
+                    Log.i(TAG, "Agora native Voice RtcEngine initialized cleanly (voice-sdk 4.7.1).");
+                    JSObject out = new JSObject();
+                    out.put("initialized", true);
+                    call.resolve(out);
+                } catch (Throwable t) {
+                    engine = null;
+                    sharedEngine = null;
+                    sharedAppId = null;
+                    attachedHandler = null;
+                    Log.e(TAG, "Agora native initialization failed: " + t.getMessage(), t);
+                    call.reject("Agora initialization failed: " + t.getMessage(), "AGORA_INIT_FAILED");
                 }
-                JSObject out = new JSObject();
-                out.put("initialized", true);
-                out.put("reused", true);
-                call.resolve(out);
-                return;
             }
-            if (sharedEngine != null && !appId.equals(sharedAppId)) {
-                try {
-                    sharedEngine.leaveChannel();
-                } catch (Throwable ignored) {
-                }
-                try {
-                    RtcEngine.destroy();
-                } catch (Throwable ignored) {
-                }
-                sharedEngine = null;
-                sharedAppId = null;
-                engine = null;
-            }
-            try {
-                RtcEngineConfig config = new RtcEngineConfig();
-                config.mContext = ctx.getApplicationContext();
-                config.mAppId = appId;
-                config.mEventHandler = handler;
-                config.mChannelProfile = Constants.CHANNEL_PROFILE_LIVE_BROADCASTING;
-                config.mAudioScenario = Constants.AUDIO_SCENARIO_CHATROOM;
-                RtcEngine created = RtcEngine.create(config);
-                if (created == null) {
-                    throw new IllegalStateException("RtcEngine.create returned null");
-                }
-                created.setAudioProfile(Constants.AUDIO_PROFILE_MUSIC_STANDARD);
-                created.enableAudio();
-                created.enableAudioVolumeIndication(200, 3, true);
-                created.setDefaultAudioRoutetoSpeakerphone(true);
-                sharedEngine = created;
-                sharedAppId = appId;
-                engine = created;
-                Log.i(TAG, "Agora native Voice RtcEngine initialized cleanly (voice-sdk 4.7.1).");
-                JSObject out = new JSObject();
-                out.put("initialized", true);
-                call.resolve(out);
-            } catch (Throwable t) {
-                engine = null;
-                sharedEngine = null;
-                sharedAppId = null;
-                Log.e(TAG, "Agora native initialization failed: " + t.getMessage(), t);
-                call.reject("Agora initialization failed: " + t.getMessage(), "AGORA_INIT_FAILED");
-            }
-        }
+        });
     }
 
     @PluginMethod
@@ -644,24 +846,32 @@ public class AgoraPartyPlugin extends Plugin {
                 call.reject("Call initialize before join", "AGORA_NOT_INITIALIZED");
                 return;
             }
-            String channel = call.getString("channel", "").trim();
-            String token = call.getString("token", "");
-            int uid = call.getInt("uid", 0);
-            boolean publish = call.getBoolean("publish", true);
+            final String channel = call.getString("channel", "").trim();
+            final String token = call.getString("token", "");
+            final int uid = call.getInt("uid", 0);
+            final boolean publish = call.getBoolean("publish", true);
             if (channel.isEmpty() || token.isEmpty() || uid <= 0) {
                 call.reject("channel, token and positive uid are required", "AGORA_JOIN_ARGUMENTS");
+                return;
+            }
+            if (publish && !hasMicrophonePermission()) {
+                if (!permissionRequestInFlight.compareAndSet(false, true)) {
+                    call.reject("Microphone permission request already in progress", "PERMISSION_REQUEST_IN_PROGRESS");
+                    return;
+                }
+                try {
+                    requestPermissionForAlias("microphone", call, "joinAfterMicrophonePermission");
+                } catch (Throwable t) {
+                    permissionRequestInFlight.set(false);
+                    call.reject("Microphone permission request failed: " + t.getMessage(), "MIC_PERMISSION_REQUIRED");
+                }
                 return;
             }
             if (joining.getAndSet(true)) {
                 call.reject("Agora join is already in progress", "AGORA_JOINING");
                 return;
             }
-            if (publish && !hasMicrophonePermission()) {
-                joining.set(false);
-                requestPermissionForAlias("microphone", call, "joinAfterMicrophonePermission");
-                return;
-            }
-            joinGranted(call, channel, token, uid, publish);
+            AGORA_ENGINE_EXECUTOR.execute(() -> joinGranted(call, channel, token, uid, publish));
         } catch (Throwable t) {
             joining.set(false);
             Log.e(TAG, "Agora join threw unexpected error: " + t.getMessage(), t);
@@ -671,21 +881,24 @@ public class AgoraPartyPlugin extends Plugin {
 
     @PermissionCallback
     private void joinAfterMicrophonePermission(PluginCall call) {
+        permissionRequestInFlight.set(false);
         try {
-            if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            boolean granted = hasMicrophonePermission() || getPermissionState("microphone") == PermissionState.GRANTED;
+            if (!granted) {
                 joining.set(false);
                 call.reject("Microphone permission is required", "MIC_PERMISSION_REQUIRED");
                 return;
             }
-            String channel = call.getString("channel", "").trim();
-            String token = call.getString("token", "");
-            int uid = call.getInt("uid", 0);
-            boolean publish = call.getBoolean("publish", true);
+            final String channel = call.getString("channel", "").trim();
+            final String token = call.getString("token", "");
+            final int uid = call.getInt("uid", 0);
+            final boolean publish = call.getBoolean("publish", true);
             if (joining.getAndSet(true)) {
                 call.reject("Agora join is already in progress", "AGORA_JOINING");
                 return;
             }
-            joinGranted(call, channel, token, uid, publish);
+            // CRITICAL: Dispatch off Android Main UI Thread immediately!
+            AGORA_ENGINE_EXECUTOR.execute(() -> joinGranted(call, channel, token, uid, publish));
         } catch (Throwable t) {
             joining.set(false);
             call.reject("Agora join failed after permission: " + t.getMessage(), "AGORA_JOIN_FAILED");
@@ -708,10 +921,14 @@ public class AgoraPartyPlugin extends Plugin {
             if (!publish) {
                 userMuted = true;
             }
-            if (currentChannel != null && !currentChannel.equals(channel)) {
+            // Always leave any previously active channel (including same-channel reconnects)
+            // so Agora never rejects with ERR_JOIN_CHANNEL_REJECTED (-17).
+            if (currentChannel != null) {
                 try {
                     currentEngine.leaveChannel();
                 } catch (Throwable ignored) {}
+                currentChannel = null;
+                localUid = 0;
             }
             currentEngine.setClientRole(
                 publish ? Constants.CLIENT_ROLE_BROADCASTER : Constants.CLIENT_ROLE_AUDIENCE
@@ -725,12 +942,16 @@ public class AgoraPartyPlugin extends Plugin {
             int result = currentEngine.joinChannel(token, channel, uid, options);
             if (result != 0) {
                 joining.set(false);
+                isPublishing = false;
+                currentChannel = null;
                 updateForegroundService(false);
                 call.reject("Agora joinChannel failed: " + result, "AGORA_JOIN_FAILED");
                 return;
             }
-            updateForegroundService(true);
+            currentChannel = channel;
+            localUid = uid;
             applyOptimalAudioRoute(currentEngine);
+            updateForegroundService(true);
             JSObject out = new JSObject();
             out.put("accepted", true);
             out.put("channel", channel);
@@ -738,6 +959,8 @@ public class AgoraPartyPlugin extends Plugin {
             call.resolve(out);
         } catch (Throwable e) {
             joining.set(false);
+            isPublishing = false;
+            currentChannel = null;
             updateForegroundService(false);
             Log.e(TAG, "Agora join failed: " + e.getMessage(), e);
             call.reject("Agora join failed: " + e.getMessage(), "AGORA_JOIN_FAILED");
@@ -746,68 +969,72 @@ public class AgoraPartyPlugin extends Plugin {
 
     @PluginMethod
     public void renewToken(PluginCall call) {
-        try {
-            RtcEngine currentEngine;
-            synchronized (engineLock) {
-                currentEngine = engine;
-            }
-            if (currentEngine == null) {
-                call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
-                return;
-            }
-            String token = call.getString("token", "").trim();
-            if (token.isEmpty()) {
-                call.reject("A renewed Agora token is required", "AGORA_TOKEN_REQUIRED");
-                return;
-            }
-            int result = currentEngine.renewToken(token);
-            if (result != 0) {
-                call.reject("Unable to renew Agora token: " + result, "AGORA_TOKEN_RENEW_FAILED");
-                return;
-            }
-            JSObject out = new JSObject();
-            out.put("renewed", true);
-            call.resolve(out);
-        } catch (Throwable t) {
-            call.reject("Unable to renew Agora token: " + t.getMessage(), "AGORA_TOKEN_RENEW_FAILED");
+        final String token = call.getString("token", "").trim();
+        if (token.isEmpty()) {
+            call.reject("A renewed Agora token is required", "AGORA_TOKEN_REQUIRED");
+            return;
         }
+        AGORA_ENGINE_EXECUTOR.execute(() -> {
+            try {
+                RtcEngine currentEngine;
+                synchronized (engineLock) {
+                    currentEngine = engine;
+                }
+                if (currentEngine == null) {
+                    call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
+                    return;
+                }
+                int result = currentEngine.renewToken(token);
+                if (result != 0) {
+                    call.reject("Unable to renew Agora token: " + result, "AGORA_TOKEN_RENEW_FAILED");
+                    return;
+                }
+                JSObject out = new JSObject();
+                out.put("renewed", true);
+                call.resolve(out);
+            } catch (Throwable t) {
+                call.reject("Unable to renew Agora token: " + t.getMessage(), "AGORA_TOKEN_RENEW_FAILED");
+            }
+        });
     }
 
     @PluginMethod
     public void setMuted(PluginCall call) {
-        try {
-            RtcEngine currentEngine;
-            synchronized (engineLock) {
-                currentEngine = engine;
+        final boolean muted = call.getBoolean("muted", true);
+        AGORA_ENGINE_EXECUTOR.execute(() -> {
+            try {
+                RtcEngine currentEngine;
+                synchronized (engineLock) {
+                    currentEngine = engine;
+                }
+                if (currentEngine == null) {
+                    call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
+                    return;
+                }
+                userMuted = muted;
+                if (!muted) {
+                    mutedForAudioFocus = false;
+                    requestPartyAudioFocus();
+                }
+                boolean effectiveMuted = muted || mutedForAudioFocus;
+                int result = currentEngine.muteLocalAudioStream(effectiveMuted);
+                if (result != 0) {
+                    call.reject("Unable to change microphone state: " + result);
+                    return;
+                }
+                if (!muted) {
+                    applyOptimalAudioRoute(currentEngine);
+                }
+                if (currentChannel != null) {
+                    updateForegroundService(true);
+                }
+                JSObject out = new JSObject();
+                out.put("muted", muted);
+                call.resolve(out);
+            } catch (Throwable t) {
+                call.reject("Unable to change microphone state: " + t.getMessage());
             }
-            if (currentEngine == null) {
-                call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
-                return;
-            }
-            boolean muted = call.getBoolean("muted", true);
-            userMuted = muted;
-            if (!muted) {
-                mutedForAudioFocus = false;
-                requestPartyAudioFocus();
-            }
-            boolean effectiveMuted = muted || mutedForAudioFocus;
-            int result = currentEngine.muteLocalAudioStream(effectiveMuted);
-            if (result != 0) {
-                call.reject("Unable to change microphone state: " + result);
-                return;
-            }
-            if (!muted) {
-                applyOptimalAudioRoute(currentEngine);
-            }
-            if (currentChannel != null) {
-                updateForegroundService(true);
-            }
-            JSObject out = new JSObject();
-            out.put("muted", muted);
-            call.resolve(out);
-        } catch (Throwable t) {
-            call.reject("Unable to change microphone state: " + t.getMessage());
-        }
+        });
     }
 
     @PluginMethod
@@ -821,12 +1048,21 @@ public class AgoraPartyPlugin extends Plugin {
                 call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
                 return;
             }
-            boolean enabled = call.getBoolean("enabled", false);
+            final boolean enabled = call.getBoolean("enabled", false);
             if (enabled && !hasMicrophonePermission()) {
-                requestPermissionForAlias("microphone", call, "publishAfterMicrophonePermission");
+                if (!permissionRequestInFlight.compareAndSet(false, true)) {
+                    call.reject("Microphone permission request already in progress", "PERMISSION_REQUEST_IN_PROGRESS");
+                    return;
+                }
+                try {
+                    requestPermissionForAlias("microphone", call, "publishAfterMicrophonePermission");
+                } catch (Throwable t) {
+                    permissionRequestInFlight.set(false);
+                    call.reject("Unable to request microphone permission: " + t.getMessage(), "MIC_PERMISSION_REQUIRED");
+                }
                 return;
             }
-            applyCanPublish(call, enabled);
+            AGORA_ENGINE_EXECUTOR.execute(() -> applyCanPublish(call, enabled));
         } catch (Throwable t) {
             call.reject("Unable to update Agora publishing: " + t.getMessage());
         }
@@ -834,12 +1070,15 @@ public class AgoraPartyPlugin extends Plugin {
 
     @PermissionCallback
     private void publishAfterMicrophonePermission(PluginCall call) {
+        permissionRequestInFlight.set(false);
         try {
-            if (getPermissionState("microphone") != PermissionState.GRANTED) {
+            boolean granted = hasMicrophonePermission() || getPermissionState("microphone") == PermissionState.GRANTED;
+            if (!granted) {
                 call.reject("Microphone permission is required to speak in the Party Room", "MIC_PERMISSION_REQUIRED");
                 return;
             }
-            applyCanPublish(call, true);
+            // CRITICAL: Dispatch off Android Main UI Thread immediately!
+            AGORA_ENGINE_EXECUTOR.execute(() -> applyCanPublish(call, true));
         } catch (Throwable t) {
             call.reject("Unable to update Agora publishing: " + t.getMessage());
         }
@@ -855,6 +1094,9 @@ public class AgoraPartyPlugin extends Plugin {
             return;
         }
         try {
+            if (enabled) {
+                requestPartyAudioFocus();
+            }
             int result = currentEngine.setClientRole(
                 enabled ? Constants.CLIENT_ROLE_BROADCASTER : Constants.CLIENT_ROLE_AUDIENCE
             );
@@ -877,6 +1119,8 @@ public class AgoraPartyPlugin extends Plugin {
             if (!enabled) {
                 userMuted = true;
                 currentEngine.muteLocalAudioStream(true);
+            } else {
+                applyOptimalAudioRoute(currentEngine);
             }
             if (currentChannel != null) {
                 updateForegroundService(true);
@@ -900,8 +1144,9 @@ public class AgoraPartyPlugin extends Plugin {
             if (call.hasOption("isHost")) {
                 activeIsHost = call.getBoolean("isHost", activeIsHost);
             }
-            boolean keepServiceActive = call.getBoolean("active", currentChannel != null);
-            if (keepServiceActive) {
+            // Only refresh the foreground notification when already in an Agora channel AND
+            // the service is already running — NEVER cold-start the FGS before Agora joins!
+            if (currentChannel != null && !currentChannel.isEmpty() && PartyVoiceForegroundService.isRunning()) {
                 updateForegroundService(true);
             }
             JSObject out = new JSObject();
@@ -918,33 +1163,35 @@ public class AgoraPartyPlugin extends Plugin {
 
     @PluginMethod
     public void ensureBackgroundAudioAlive(PluginCall call) {
-        try {
-            RtcEngine currentEngine;
-            String ch;
-            synchronized (engineLock) {
-                currentEngine = engine;
-                ch = currentChannel;
+        AGORA_ENGINE_EXECUTOR.execute(() -> {
+            try {
+                RtcEngine currentEngine;
+                String ch;
+                synchronized (engineLock) {
+                    currentEngine = engine;
+                    ch = currentChannel;
+                }
+                if (currentEngine != null && ch != null && !ch.isEmpty()) {
+                    try {
+                        requestPartyAudioFocus();
+                        applyOptimalAudioRoute(currentEngine);
+                        if (isPublishing && !userMuted && !mutedForAudioFocus) {
+                            currentEngine.muteLocalAudioStream(false);
+                        }
+                        updateForegroundService(true);
+                    } catch (Throwable ignored) {}
+                }
+                JSObject out = new JSObject();
+                out.put("active", currentEngine != null && ch != null && !ch.isEmpty());
+                out.put("foregroundServiceRunning", PartyVoiceForegroundService.isRunning());
+                call.resolve(out);
+            } catch (Throwable t) {
+                JSObject out = new JSObject();
+                out.put("active", false);
+                out.put("foregroundServiceRunning", PartyVoiceForegroundService.isRunning());
+                call.resolve(out);
             }
-            if (currentEngine != null && ch != null) {
-                try {
-                    requestPartyAudioFocus();
-                    applyOptimalAudioRoute(currentEngine);
-                    if (isPublishing && !userMuted && !mutedForAudioFocus) {
-                        currentEngine.muteLocalAudioStream(false);
-                    }
-                    updateForegroundService(true);
-                } catch (Throwable ignored) {}
-            }
-            JSObject out = new JSObject();
-            out.put("active", currentEngine != null && ch != null);
-            out.put("foregroundServiceRunning", PartyVoiceForegroundService.isRunning());
-            call.resolve(out);
-        } catch (Throwable t) {
-            JSObject out = new JSObject();
-            out.put("active", false);
-            out.put("foregroundServiceRunning", PartyVoiceForegroundService.isRunning());
-            call.resolve(out);
-        }
+        });
     }
 
     @PluginMethod
@@ -961,6 +1208,7 @@ public class AgoraPartyPlugin extends Plugin {
             JSObject out = new JSObject();
             out.put("initialized", initialized);
             out.put("inChannel", ch != null && !ch.isEmpty());
+            out.put("joining", joining.get());
             out.put("channel", ch != null ? ch : "");
             out.put("uid", uid);
             out.put("isPublishing", isPublishing);
@@ -971,6 +1219,7 @@ public class AgoraPartyPlugin extends Plugin {
             JSObject out = new JSObject();
             out.put("initialized", false);
             out.put("inChannel", false);
+            out.put("joining", false);
             out.put("channel", "");
             out.put("uid", 0);
             out.put("isPublishing", false);
@@ -982,135 +1231,168 @@ public class AgoraPartyPlugin extends Plugin {
 
     @PluginMethod
     public void setSpeaker(PluginCall call) {
-        try {
-            RtcEngine currentEngine;
-            synchronized (engineLock) {
-                currentEngine = engine;
+        final boolean enabled = call.getBoolean("enabled", true);
+        AGORA_ENGINE_EXECUTOR.execute(() -> {
+            try {
+                RtcEngine currentEngine;
+                synchronized (engineLock) {
+                    currentEngine = engine;
+                }
+                if (currentEngine == null) {
+                    call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
+                    return;
+                }
+                desiredSpeakerphone = enabled;
+                applyOptimalAudioRoute(currentEngine);
+                JSObject out = new JSObject();
+                out.put("enabled", enabled);
+                call.resolve(out);
+            } catch (Throwable t) {
+                call.reject("Unable to update speaker route: " + t.getMessage());
             }
-            if (currentEngine == null) {
-                call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
-                return;
-            }
-            boolean enabled = call.getBoolean("enabled", true);
-            desiredSpeakerphone = enabled;
-            applyOptimalAudioRoute(currentEngine);
-            JSObject out = new JSObject();
-            out.put("enabled", enabled);
-            call.resolve(out);
-        } catch (Throwable t) {
-            call.reject("Unable to update speaker route: " + t.getMessage());
-        }
+        });
     }
 
     @PluginMethod
     public void setVoiceEffect(PluginCall call) {
-        try {
-            RtcEngine currentEngine;
-            synchronized (engineLock) {
-                currentEngine = engine;
-            }
-            if (currentEngine == null) {
-                call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
-                return;
-            }
-            String preset = call.getString("preset", "normal").trim().toLowerCase();
+        final String rawPreset = call.getString("preset", "normal").trim().toLowerCase();
+        AGORA_ENGINE_EXECUTOR.execute(() -> {
             try {
-                currentEngine.setAudioEffectPreset(Constants.AUDIO_EFFECT_OFF);
-                currentEngine.setVoiceConversionPreset(Constants.VOICE_CONVERSION_OFF);
-                currentEngine.setLocalVoicePitch(1.0);
-                switch (preset) {
-                    case "robot":
-                        currentEngine.setVoiceBeautifierPreset(Constants.VOICE_BEAUTIFIER_OFF);
-                        currentEngine.setAudioEffectPreset(Constants.VOICE_CHANGER_EFFECT_UNCLE);
-                        currentEngine.setLocalVoicePitch(0.85);
-                        break;
-                    case "chipmunk":
-                        currentEngine.setLocalVoicePitch(1.56);
-                        break;
-                    case "deep":
-                        currentEngine.setAudioEffectPreset(Constants.VOICE_CHANGER_EFFECT_HULK);
-                        break;
-                    case "deep_echo":
-                        currentEngine.setAudioEffectPreset(Constants.ROOM_ACOUSTICS_KTV);
-                        currentEngine.setLocalVoicePitch(0.74);
-                        break;
-                    case "echo":
-                        currentEngine.setAudioEffectPreset(Constants.ROOM_ACOUSTICS_KTV);
-                        break;
-                    case "studio":
-                        currentEngine.setAudioEffectPreset(Constants.ROOM_ACOUSTICS_STUDIO);
-                        break;
-                    default:
-                        preset = "normal";
-                        currentEngine.setVoiceBeautifierPreset(Constants.VOICE_BEAUTIFIER_OFF);
-                        break;
+                RtcEngine currentEngine;
+                synchronized (engineLock) {
+                    currentEngine = engine;
                 }
-            } catch (Throwable ignored) {
-                preset = "normal";
+                if (currentEngine == null) {
+                    call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
+                    return;
+                }
+                String preset = rawPreset;
+                try {
+                    currentEngine.setAudioEffectPreset(Constants.AUDIO_EFFECT_OFF);
+                    currentEngine.setVoiceConversionPreset(Constants.VOICE_CONVERSION_OFF);
+                    currentEngine.setLocalVoicePitch(1.0);
+                    switch (preset) {
+                        case "robot":
+                            currentEngine.setVoiceBeautifierPreset(Constants.VOICE_BEAUTIFIER_OFF);
+                            currentEngine.setAudioEffectPreset(Constants.VOICE_CHANGER_EFFECT_UNCLE);
+                            currentEngine.setLocalVoicePitch(0.85);
+                            break;
+                        case "chipmunk":
+                            currentEngine.setLocalVoicePitch(1.56);
+                            break;
+                        case "deep":
+                            currentEngine.setAudioEffectPreset(Constants.VOICE_CHANGER_EFFECT_HULK);
+                            break;
+                        case "deep_echo":
+                            currentEngine.setAudioEffectPreset(Constants.ROOM_ACOUSTICS_KTV);
+                            currentEngine.setLocalVoicePitch(0.74);
+                            break;
+                        case "echo":
+                            currentEngine.setAudioEffectPreset(Constants.ROOM_ACOUSTICS_KTV);
+                            break;
+                        case "studio":
+                            currentEngine.setAudioEffectPreset(Constants.ROOM_ACOUSTICS_STUDIO);
+                            break;
+                        default:
+                            preset = "normal";
+                            currentEngine.setVoiceBeautifierPreset(Constants.VOICE_BEAUTIFIER_OFF);
+                            break;
+                    }
+                } catch (Throwable ignored) {
+                    preset = "normal";
+                }
+                JSObject out = new JSObject();
+                out.put("preset", preset);
+                call.resolve(out);
+            } catch (Throwable t) {
+                JSObject out = new JSObject();
+                out.put("preset", "normal");
+                call.resolve(out);
             }
-            JSObject out = new JSObject();
-            out.put("preset", preset);
-            call.resolve(out);
-        } catch (Throwable t) {
-            JSObject out = new JSObject();
-            out.put("preset", "normal");
-            call.resolve(out);
-        }
+        });
     }
 
     @PluginMethod
     public void leave(PluginCall call) {
-        try {
-            joining.set(false);
-            isPublishing = false;
-            userMuted = true;
-            synchronized (engineLock) {
-                if (engine != null) {
-                    try {
-                        engine.setAudioEffectPreset(Constants.AUDIO_EFFECT_OFF);
-                        engine.setLocalVoicePitch(1.0);
-                        engine.leaveChannel();
-                    } catch (Throwable t) {
-                        Log.w(TAG, "Non-fatal error leaving Agora channel: " + t.getMessage());
+        AGORA_ENGINE_EXECUTOR.execute(() -> {
+            try {
+                joining.set(false);
+                pendingForegroundServiceStart = false;
+                isPublishing = false;
+                userMuted = true;
+                synchronized (engineLock) {
+                    if (engine != null) {
+                        try {
+                            engine.setAudioEffectPreset(Constants.AUDIO_EFFECT_OFF);
+                            engine.setLocalVoicePitch(1.0);
+                            engine.leaveChannel();
+                        } catch (Throwable t) {
+                            Log.w(TAG, "Non-fatal error leaving Agora channel: " + t.getMessage());
+                        }
                     }
+                    currentChannel = null;
+                    localUid = 0;
                 }
-                currentChannel = null;
-                localUid = 0;
+                updateForegroundService(false);
+                abandonPartyAudioFocus();
+                JSObject out = new JSObject();
+                out.put("left", true);
+                call.resolve(out);
+            } catch (Throwable t) {
+                JSObject out = new JSObject();
+                out.put("left", true);
+                call.resolve(out);
             }
-            updateForegroundService(false);
-            abandonPartyAudioFocus();
-            JSObject out = new JSObject();
-            out.put("left", true);
-            call.resolve(out);
-        } catch (Throwable t) {
-            JSObject out = new JSObject();
-            out.put("left", true);
-            call.resolve(out);
-        }
+        });
     }
 
     @PluginMethod
     public void destroy(PluginCall call) {
-        try {
-            cleanupEngine();
-        } catch (Throwable ignored) {
-        }
-        JSObject out = new JSObject();
-        out.put("destroyed", true);
-        call.resolve(out);
+        AGORA_ENGINE_EXECUTOR.execute(() -> {
+            try {
+                cleanupEngineSync();
+            } catch (Throwable ignored) {
+            }
+            JSObject out = new JSObject();
+            out.put("destroyed", true);
+            call.resolve(out);
+        });
     }
 
     @Override
     protected void handleOnDestroy() {
         try {
-            cleanupEngine();
+            Activity activity = getActivity();
+            // Only tear down the shared Agora engine and foreground service when the Activity is
+            // genuinely finishing — NEVER destroy an active engine during configuration changes!
+            if (activity == null || activity.isFinishing()) {
+                AGORA_ENGINE_EXECUTOR.execute(this::cleanupEngineSync);
+            } else {
+                AGORA_ENGINE_EXECUTOR.execute(() -> {
+                    synchronized (engineLock) {
+                        if (sharedEngine != null && attachedHandler == handler) {
+                            try {
+                                sharedEngine.removeHandler(handler);
+                            } catch (Throwable ignored) {}
+                            attachedHandler = null;
+                        }
+                        engine = null;
+                    }
+                });
+            }
         } catch (Throwable ignored) {
         }
         super.handleOnDestroy();
     }
 
-    private void cleanupEngine() {
+    /**
+     * Always executes on AGORA_ENGINE_EXECUTOR so RtcEngine.destroy() can never race
+     * with initialize(), joinChannel(), setClientRole(), or leaveChannel().
+     */
+    private void cleanupEngineSync() {
         joining.set(false);
+        permissionRequestInFlight.set(false);
+        pendingForegroundServiceStart = false;
         isPublishing = false;
         userMuted = true;
         final RtcEngine engineToDestroy;
@@ -1118,7 +1400,9 @@ public class AgoraPartyPlugin extends Plugin {
             engineToDestroy = engine != null ? engine : sharedEngine;
             if (engineToDestroy != null) {
                 try {
-                    engineToDestroy.removeHandler(handler);
+                    if (attachedHandler != null) {
+                        engineToDestroy.removeHandler(attachedHandler);
+                    }
                     engineToDestroy.leaveChannel();
                 } catch (Throwable t) {
                     Log.w(TAG, "Non-fatal error during Agora leaveChannel in cleanup: " + t.getMessage());
@@ -1127,22 +1411,21 @@ public class AgoraPartyPlugin extends Plugin {
             engine = null;
             sharedEngine = null;
             sharedAppId = null;
+            attachedHandler = null;
             currentChannel = null;
             localUid = 0;
         }
         if (engineToDestroy != null) {
-            CLEANUP_EXECUTOR.execute(() -> {
-                synchronized (ENGINE_LOCK) {
-                    if (sharedEngine == null) {
-                        try {
-                            RtcEngine.destroy();
-                            Log.i(TAG, "Agora native RtcEngine destroyed cleanly.");
-                        } catch (Throwable t) {
-                            Log.w(TAG, "Non-fatal error during RtcEngine.destroy: " + t.getMessage());
-                        }
+            synchronized (ENGINE_LOCK) {
+                if (sharedEngine == null) {
+                    try {
+                        RtcEngine.destroy();
+                        Log.i(TAG, "Agora native RtcEngine destroyed cleanly.");
+                    } catch (Throwable t) {
+                        Log.w(TAG, "Non-fatal error during RtcEngine.destroy: " + t.getMessage());
                     }
                 }
-            });
+            }
         }
         updateForegroundService(false);
         abandonPartyAudioFocus();

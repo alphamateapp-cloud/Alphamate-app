@@ -62,6 +62,10 @@ public class PartyVoiceForegroundService extends Service {
         return running;
     }
 
+    public static boolean isRunningWithMicType() {
+        return running && runningWithMicType;
+    }
+
     @Override
     public void onCreate() {
         super.onCreate();
@@ -143,6 +147,21 @@ public class PartyVoiceForegroundService extends Service {
 
             if (started) {
                 running = true;
+                acquireKeepAliveLocks();
+                return START_NOT_STICKY;
+            }
+
+            // If the service was ALREADY running in foreground (e.g. MEDIA_PLAYBACK) and an
+            // ACTION_UPDATE mic elevation was temporarily rejected by Android, keep the existing
+            // foreground service alive and update its notification instead of calling stopSelf().
+            if (!mustStartForeground && running) {
+                try {
+                    NotificationManager manager = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
+                    if (manager != null) {
+                        manager.notify(NOTIFICATION_ID, notification);
+                    }
+                } catch (Throwable ignored) {
+                }
                 acquireKeepAliveLocks();
                 return START_NOT_STICKY;
             }

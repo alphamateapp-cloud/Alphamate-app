@@ -34,8 +34,12 @@
 -keep class com.alphamate.liveparty.MainActivity { *; }
 -keep class com.alphamate.liveparty.PartyVoiceForegroundService { *; }
 -keep class com.alphamate.liveparty.*Plugin { *; }
+-keep class com.alphamate.liveparty.*Plugin$* { *; }
 
-# Firebase Messaging, Google Sign-In & Credential Manager
+# Firebase Core, Auth, Messaging, Google Sign-In & Credential Manager (AGP 9.0 R8 full-mode safe)
+-keep class com.google.firebase.FirebaseApp { *; }
+-keep class com.google.firebase.FirebaseOptions { *; }
+-keep class com.google.firebase.auth.** { *; }
 -keep class com.google.firebase.messaging.** { *; }
 -keep class com.google.android.libraries.identity.googleid.** { *; }
 -keep class androidx.credentials.** { *; }
@@ -43,6 +47,7 @@
 
 # Agora Voice SDK JNI Bindings (must not be obfuscated or stripped for C++ native callbacks)
 -keep class io.agora.** { *; }
+-keep class * extends io.agora.rtc2.IRtcEngineEventHandler { *; }
 -dontwarn io.agora.**
 
 # Suppress benign optional/compileOnly references (Facebook Login is intentionally disabled; only Google Auth is enabled)

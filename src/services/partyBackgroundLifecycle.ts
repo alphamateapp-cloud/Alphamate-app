@@ -85,7 +85,7 @@ class PartyBackgroundLifecycleManager {
     agoraPartyEngine.updateSessionMeta({
       roomTitle: session.roomTitle || 'Alpha Mate Party Room',
       isHost: session.isHost,
-      active: true,
+      active: false,
     });
 
     realtimeSocket.setRoomPresenceState(
@@ -105,7 +105,7 @@ class PartyBackgroundLifecycleManager {
     agoraPartyEngine.updateSessionMeta({
       roomTitle: this.session.roomTitle || 'Alpha Mate Party Room',
       isHost: this.session.isHost,
-      active: true,
+      active: false,
     });
   }
 

@@ -17,6 +17,7 @@ export type AgoraPartyNativeEventName =
 export interface AgoraPartyNativeStatus {
   initialized: boolean;
   inChannel: boolean;
+  joining?: boolean;
   channel: string;
   uid: number;
   isPublishing: boolean;
@@ -26,6 +27,17 @@ export interface AgoraPartyNativeStatus {
 
 export interface AgoraPartyNativePlugin {
   initialize(options: { appId: string }): Promise<{ initialized: boolean }>;
+  checkMicrophonePermission(): Promise<{ granted: boolean; state: string }>;
+  requestMicrophonePermission(): Promise<{ granted: boolean; state: string }>;
+  getLastCrashReport(): Promise<{
+    hasCrash: boolean;
+    timestamp?: number;
+    thread?: string;
+    exceptionClass?: string;
+    message?: string;
+    stack?: string;
+    device?: string;
+  }>;
   join(options: { channel: string; token: string; uid: number; publish: boolean }): Promise<{ accepted: boolean; channel: string; uid: number }>;
   setMuted(options: { muted: boolean }): Promise<{ muted: boolean }>;
   setCanPublish(options: { enabled: boolean }): Promise<{ enabled: boolean }>;
@@ -49,6 +61,9 @@ const NativeAgoraParty = registerPlugin<AgoraPartyNativePlugin>('AgoraParty');
 export const agoraPartyNative = {
   isAvailable: () => Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android',
   initialize: (appId: string) => NativeAgoraParty.initialize({ appId }),
+  checkMicrophonePermission: () => NativeAgoraParty.checkMicrophonePermission(),
+  requestMicrophonePermission: () => NativeAgoraParty.requestMicrophonePermission(),
+  getLastCrashReport: () => NativeAgoraParty.getLastCrashReport(),
   join: (channel: string, token: string, uid: number, publish: boolean) =>
     NativeAgoraParty.join({ channel, token, uid, publish }),
   setMuted: (muted: boolean) => NativeAgoraParty.setMuted({ muted }),
