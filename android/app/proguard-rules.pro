@@ -45,7 +45,12 @@
 -keep class io.agora.** { *; }
 -dontwarn io.agora.**
 
-# Suppress benign third-party optional reference warnings
+# Suppress benign optional/compileOnly references (Facebook Login is intentionally disabled; only Google Auth is enabled)
+-dontwarn com.facebook.**
 -dontwarn org.apache.cordova.**
 -dontwarn com.google.android.play.core.**
 -dontwarn javax.annotation.**
+-dontwarn com.google.errorprone.annotations.**
+-dontwarn org.checkerframework.**
+-dontwarn com.google.j2objc.annotations.**
+-dontwarn org.codehaus.mojo.animal_sniffer.**

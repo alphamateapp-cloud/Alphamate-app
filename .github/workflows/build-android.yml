@@ -359,6 +359,8 @@ jobs:
         if: env.SIGNED_RELEASE == 'true'
         with:
           name: alphamate-release-aab
-          path: android/app/build/outputs/bundle/release/*.aab
+          path: |
+            android/app/build/outputs/bundle/release/*.aab
+            android/app/build/outputs/mapping/release/mapping.txt
           if-no-files-found: warn
           retention-days: 14
