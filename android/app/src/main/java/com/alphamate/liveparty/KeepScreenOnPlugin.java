@@ -15,24 +15,30 @@ public class KeepScreenOnPlugin extends Plugin {
     private volatile boolean desiredEnabled = false;
 
     private void applyKeepScreenOn(boolean enabled) {
-        Activity activity = getActivity();
-        if (activity == null || activity.isFinishing()) {
-            return;
-        }
-        activity.runOnUiThread(() -> {
-            if (activity.isFinishing() || activity.getWindow() == null) {
+        try {
+            Activity activity = getActivity();
+            if (activity == null || activity.isFinishing() || activity.isDestroyed()) {
                 return;
             }
-            if (enabled) {
-                activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            } else {
-                activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-            }
-            if (getBridge() != null && getBridge().getWebView() != null) {
-                View webView = getBridge().getWebView();
-                webView.setKeepScreenOn(enabled);
-            }
-        });
+            activity.runOnUiThread(() -> {
+                try {
+                    if (activity.isFinishing() || activity.isDestroyed() || activity.getWindow() == null) {
+                        return;
+                    }
+                    if (enabled) {
+                        activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    } else {
+                        activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+                    }
+                    if (getBridge() != null && getBridge().getWebView() != null) {
+                        View webView = getBridge().getWebView();
+                        webView.setKeepScreenOn(enabled);
+                    }
+                } catch (Throwable ignored) {
+                }
+            });
+        } catch (Throwable ignored) {
+        }
     }
 
     @PluginMethod

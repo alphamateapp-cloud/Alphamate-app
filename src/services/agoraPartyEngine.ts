@@ -656,7 +656,21 @@ class AgoraPartyEngine {
     this.muted = isMuted || !this.canPublish;
 
     if (agoraPartyNative.isAvailable()) {
-      await this.startNativeAndroidAgora(roomId, payload);
+      try {
+        await this.startNativeAndroidAgora(roomId, payload);
+      } catch (nativeErr: any) {
+        const nativeCode = String(nativeErr?.code || '');
+        if (
+          nativeCode === 'AGORA_INIT_FAILED' ||
+          nativeCode === 'UNIMPLEMENTED' ||
+          /not implemented/i.test(String(nativeErr?.message || ''))
+        ) {
+          console.warn('[AgoraPartyEngine] Native Agora unavailable; falling back to WebView Agora transport.', nativeErr);
+          await this.startWebAgoraFallback(roomId, payload);
+        } else {
+          throw nativeErr;
+        }
+      }
     } else {
       await this.startWebAgoraFallback(roomId, payload);
     }

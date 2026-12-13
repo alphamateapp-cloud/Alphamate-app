@@ -183,7 +183,7 @@ public class MainActivity extends BridgeActivity {
         if (isFinishing() && PartyVoiceForegroundService.isRunning()) {
             try {
                 stopService(new android.content.Intent(this, PartyVoiceForegroundService.class));
-            } catch (Exception ignored) {
+            } catch (Throwable ignored) {
                 // ignore
             }
         }
@@ -198,14 +198,20 @@ public class MainActivity extends BridgeActivity {
     public void onUserLeaveHint() {
         super.onUserLeaveHint();
         try {
-            SharedPreferences prefs = getSharedPreferences("AlphaMatePiP", MODE_PRIVATE);
-            if (prefs.getBoolean("enabled", false) && Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                PictureInPictureParams params = new PictureInPictureParams.Builder()
-                    .setAspectRatio(new Rational(9, 16))
-                    .build();
-                enterPictureInPictureMode(params);
+            if (isFinishing() || isDestroyed()) {
+                return;
             }
-        } catch (Exception ignored) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O &&
+                getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
+                SharedPreferences prefs = getSharedPreferences("AlphaMatePiP", MODE_PRIVATE);
+                if (prefs.getBoolean("enabled", false)) {
+                    PictureInPictureParams params = new PictureInPictureParams.Builder()
+                        .setAspectRatio(new Rational(9, 16))
+                        .build();
+                    enterPictureInPictureMode(params);
+                }
+            }
+        } catch (Throwable ignored) {
             // PiP is optional and must never interrupt leaving the app.
         }
     }

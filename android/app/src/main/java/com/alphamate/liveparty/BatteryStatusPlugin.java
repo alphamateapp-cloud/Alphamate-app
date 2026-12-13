@@ -5,6 +5,7 @@ import android.content.Context;
 import android.content.Intent;
 import android.content.IntentFilter;
 import android.os.BatteryManager;
+import androidx.core.content.ContextCompat;
 import com.getcapacitor.JSObject;
 import com.getcapacitor.Plugin;
 import com.getcapacitor.PluginCall;
@@ -47,19 +48,27 @@ public class BatteryStatusPlugin extends Plugin {
         batteryReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
-                JSObject info = extractBatteryInfo(intent);
-                int level = info.optInt("level", -1);
-                boolean charging = info.optBoolean("isCharging", false);
-                if (level >= 0 && (level != lastLevel || charging != lastCharging)) {
-                    lastLevel = level;
-                    lastCharging = charging;
-                    notifyListeners("batteryChanged", info);
+                try {
+                    JSObject info = extractBatteryInfo(intent);
+                    int level = info.optInt("level", -1);
+                    boolean charging = info.optBoolean("isCharging", false);
+                    if (level >= 0 && (level != lastLevel || charging != lastCharging)) {
+                        lastLevel = level;
+                        lastCharging = charging;
+                        notifyListeners("batteryChanged", info);
+                    }
+                } catch (Throwable ignored) {
                 }
             }
         };
         try {
-            ctx.registerReceiver(batteryReceiver, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        } catch (Exception ignored) {
+            ContextCompat.registerReceiver(
+                ctx,
+                batteryReceiver,
+                new IntentFilter(Intent.ACTION_BATTERY_CHANGED),
+                ContextCompat.RECEIVER_NOT_EXPORTED
+            );
+        } catch (Throwable ignored) {
             batteryReceiver = null;
         }
     }
@@ -78,7 +87,7 @@ public class BatteryStatusPlugin extends Plugin {
             Intent intent = ctx.registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
             JSObject info = extractBatteryInfo(intent);
             call.resolve(info);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             JSObject fallback = new JSObject();
             fallback.put("level", -1);
             fallback.put("isCharging", false);
@@ -92,7 +101,7 @@ public class BatteryStatusPlugin extends Plugin {
         if (ctx != null && batteryReceiver != null) {
             try {
                 ctx.unregisterReceiver(batteryReceiver);
-            } catch (Exception ignored) {}
+            } catch (Throwable ignored) {}
             batteryReceiver = null;
         }
         super.handleOnDestroy();
