@@ -1,7 +1,7 @@
 import React from 'react';
 import { PartyRoom, PartySeat, User } from '../../types';
 import { OpponentRoomCandidate } from './RoomPKInviteModal';
-import { VipAvatarFrame } from '../brand/VipAvatarFrame';
+import { VipAvatarFrame, resolveVipFrameTier } from '../brand/VipAvatarFrame';
 import { LevelBadgeIcon } from '../brand/LevelBadgeIcon';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
 import {
@@ -217,7 +217,7 @@ export const RoomPKSplitStage: React.FC<RoomPKSplitStageProps> = ({
               )}
               <VipAvatarFrame
                 avatarUrl={myRoom.host.avatar}
-                vipTier={myRoom.host.vipTier ?? 0}
+                vipTier={resolveVipFrameTier(myRoom.host.vipTier, myRoom.host.vipFrame)}
                 size="xs"
               />
               <div
@@ -272,13 +272,23 @@ export const RoomPKSplitStage: React.FC<RoomPKSplitStageProps> = ({
                         {seat.isSpeaking && !seat.isMuted && (
                           <div className="absolute -inset-1 rounded-full border border-emerald-400 animate-ping opacity-80 pointer-events-none" />
                         )}
-                        <img
-                          src={safeImageSrc(seat.user!.avatar, DEFAULT_AVATAR_URL)}
-                          alt={seat.user!.displayName}
-                          className={`w-5 h-5 rounded-full object-cover border ${
-                            seat.isSpeaking && !seat.isMuted ? 'border-emerald-400' : 'border-pink-400'
-                          }`}
-                        />
+                        {resolveVipFrameTier(seat.user!.vipTier, seat.user!.vipFrame) > 0 ? (
+                          <VipAvatarFrame
+                            avatarUrl={seat.user!.avatar}
+                            vipTier={resolveVipFrameTier(seat.user!.vipTier, seat.user!.vipFrame)}
+                            size="xs"
+                            showCrownBadge={false}
+                            animated={false}
+                          />
+                        ) : (
+                          <img
+                            src={safeImageSrc(seat.user!.avatar, DEFAULT_AVATAR_URL)}
+                            alt={seat.user!.displayName}
+                            className={`w-5 h-5 rounded-full object-cover border ${
+                              seat.isSpeaking && !seat.isMuted ? 'border-emerald-400' : 'border-pink-400'
+                            }`}
+                          />
+                        )}
                         <div
                           className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full flex items-center justify-center text-[5px] ${
                             seat.isMuted ? 'bg-rose-500 text-white' : 'bg-emerald-500 text-black'
@@ -322,7 +332,7 @@ export const RoomPKSplitStage: React.FC<RoomPKSplitStageProps> = ({
             <div className="relative shrink-0">
               <VipAvatarFrame
                 avatarUrl={opponentRoom.host.avatar}
-                vipTier={opponentRoom.host.vipTier ?? 0}
+                vipTier={resolveVipFrameTier(opponentRoom.host.vipTier, opponentRoom.host.vipFrame)}
                 size="xs"
               />
               <div className="absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 text-black flex items-center justify-center border border-black text-[6px]">
@@ -365,11 +375,21 @@ export const RoomPKSplitStage: React.FC<RoomPKSplitStageProps> = ({
                   {hasUser ? (
                     <>
                       <div className="relative">
-                        <img
-                          src={safeImageSrc(seat.user!.avatar, DEFAULT_AVATAR_URL)}
-                          alt={seat.user!.displayName}
-                          className="w-5 h-5 rounded-full object-cover border border-sky-400"
-                        />
+                        {resolveVipFrameTier(seat.user!.vipTier, seat.user!.vipFrame) > 0 ? (
+                          <VipAvatarFrame
+                            avatarUrl={seat.user!.avatar}
+                            vipTier={resolveVipFrameTier(seat.user!.vipTier, seat.user!.vipFrame)}
+                            size="xs"
+                            showCrownBadge={false}
+                            animated={false}
+                          />
+                        ) : (
+                          <img
+                            src={safeImageSrc(seat.user!.avatar, DEFAULT_AVATAR_URL)}
+                            alt={seat.user!.displayName}
+                            className="w-5 h-5 rounded-full object-cover border border-sky-400"
+                          />
+                        )}
                         <div className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-500 text-black flex items-center justify-center text-[5px]">
                           <Mic className="w-1.5 h-1.5" />
                         </div>

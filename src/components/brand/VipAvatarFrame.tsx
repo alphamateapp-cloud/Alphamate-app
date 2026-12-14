@@ -1,7 +1,29 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { Crown } from 'lucide-react';
 import { VipFrameSvg } from './VipFrameSvg';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
+
+/**
+ * Resolves the active VIP frame tier (0-12) from a user's vipTier and/or equipped vipFrame id
+ * (e.g. "vip_frame_7" -> 7) so Profile DP and Party Room seats always match.
+ */
+export function resolveVipFrameTier(
+  vipTier?: number | null,
+  vipFrame?: string | null
+): number {
+  if (typeof vipFrame === 'string') {
+    const match = /^vip_frame_(\d+)$/i.exec(vipFrame.trim());
+    if (match) {
+      const parsed = Number(match[1]);
+      if (Number.isFinite(parsed) && parsed >= 1 && parsed <= 12) {
+        return parsed;
+      }
+    }
+  }
+  const numericTier = Math.floor(Number(vipTier) || 0);
+  if (!Number.isFinite(numericTier) || numericTier <= 0) return 0;
+  return Math.min(12, numericTier);
+}
 
 export interface VipAvatarFrameProps {
   avatarUrl: string;
@@ -237,6 +259,8 @@ export const VipAvatarFrame: React.FC<VipAvatarFrameProps> = ({
   className = '',
   animated = true,
 }) => {
+  const rawId = useId();
+  const safeUid = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const tierConfig = VIP_TIER_CONFIGS.find((c) => c.tier === vipTier) || null;
 
   // Sizing matrix for container & avatar
@@ -340,7 +364,7 @@ export const VipAvatarFrame: React.FC<VipAvatarFrameProps> = ({
 
       {/* High-Fidelity SVG Frame Overlay */}
       <div className="absolute inset-0 w-full h-full z-10 pointer-events-none flex items-center justify-center">
-        <VipFrameSvg vipTier={vipTier} idPrefix={`avatar-${size}`} />
+        <VipFrameSvg vipTier={vipTier} idPrefix={`avatar-${size}-${safeUid}`} />
       </div>
 
       {/* Optional Crown Badge Mini-Icon (if enabled) */}

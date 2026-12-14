@@ -54,7 +54,7 @@ import { SharePartyModal } from '../components/party/SharePartyModal';
 import { VoiceModulationModal } from '../components/party/VoiceModulationModal';
 import { buildPartyRoomDeepLink } from '../utils/partyDeepLink';
 import { sendLiveHeart, subscribeToLiveHeartCount, subscribeToLiveHeartEvents } from '../services/liveHeartService';
-import { VipAvatarFrame } from '../components/brand/VipAvatarFrame';
+import { VipAvatarFrame, resolveVipFrameTier } from '../components/brand/VipAvatarFrame';
 import { LevelBadgeIcon } from '../components/brand/LevelBadgeIcon';
 import { VIRTUAL_GIFTS } from '../data/mockData';
 import { copyToClipboard } from '../utils/clipboard';
@@ -829,6 +829,52 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       return DEFAULT_AVATAR_URL;
     },
     [realUsers, wsPartyViewers]
+  );
+
+  const resolveSeatVipTier = useCallback(
+    (
+      user?: {
+        id?: string;
+        vipTier?: number;
+        vipFrame?: string;
+      } | null
+    ): number => {
+      if (!user) return 0;
+      const uid = typeof user.id === 'string' ? user.id.trim() : '';
+      const selfUid = auth.currentUser?.uid || currentUser.id;
+      if (uid && (uid === selfUid || uid === currentUser.id)) {
+        return resolveVipFrameTier(currentUser.vipTier, currentUser.vipFrame);
+      }
+      if (uid) {
+        const fromDirectory = realUsers.find((u) => u.id === uid);
+        if (fromDirectory) {
+          const dirTier = resolveVipFrameTier(fromDirectory.vipTier, fromDirectory.vipFrame);
+          if (dirTier > 0) return dirTier;
+        }
+      }
+      const directTier = resolveVipFrameTier(user.vipTier, user.vipFrame);
+      if (directTier > 0) return directTier;
+      if (uid) {
+        const fromViewers = wsPartyViewers.find((v) => v.id === uid);
+        const viewerTier = resolveVipFrameTier(fromViewers?.vipTier);
+        if (viewerTier > 0) return viewerTier;
+        const fromVoice = activeVoiceParticipants.find((p) => p.userId === uid);
+        const voiceTier = resolveVipFrameTier(fromVoice?.vipTier);
+        if (voiceTier > 0) return voiceTier;
+        const fromCache = knownProfileByUserIdRef.current.get(uid);
+        const cacheTier = resolveVipFrameTier(fromCache?.vipTier);
+        if (cacheTier > 0) return cacheTier;
+      }
+      return 0;
+    },
+    [
+      currentUser.id,
+      currentUser.vipTier,
+      currentUser.vipFrame,
+      realUsers,
+      wsPartyViewers,
+      activeVoiceParticipants,
+    ]
   );
 
   const handleAvatarImgError = useCallback(
@@ -5948,7 +5994,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         ) : (
           <div
             ref={partyStageRef}
-            className={`relative z-10 w-full shrink-0 flex flex-col items-center px-2.5 pt-1 pb-0.5 overflow-y-auto scrollbar-none transition-[max-height] duration-300 ${
+            className={`relative z-10 w-full shrink-0 flex flex-col items-center px-2.5 pt-2.5 pb-0.5 overflow-y-auto scrollbar-none transition-[max-height] duration-300 ${
               partyLevel === 4 ? 'max-h-[58%]' : partyLevel === 3 ? 'max-h-[54%]' : 'max-h-[48%]'
             }`}
           >
@@ -5984,6 +6030,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                         theme={seatTheme}
                         role="host"
                         compact={partyLevel === 4}
+                        vipTier={resolveSeatVipTier(activePartyRoom.host)}
                         sizeClass={
                           partyLevel === 4
                             ? 'w-[50px] h-[50px] sm:w-[56px] sm:h-[56px]'
@@ -6074,7 +6121,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   )}
                 </div>
 
-                <span className="mt-1 text-[10px] font-bold text-white/95 truncate max-w-[76px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
+                <span
+                  className={`${
+                    isHostSeatedOnThrone && resolveSeatVipTier(activePartyRoom.host) > 0 ? 'mt-2' : 'mt-1'
+                  } text-[10px] font-bold text-white/95 truncate max-w-[76px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]`}
+                >
                   {isHostSeatedOnThrone
                     ? resolveSeatDisplayName(activePartyRoom.host, 'Host')
                     : 'Host'}
@@ -6114,6 +6165,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                     theme={seatTheme}
                     role="vip"
                     compact={partyLevel === 4}
+                    vipTier={vipGuestSeat.user ? resolveSeatVipTier(vipGuestSeat.user) : 0}
                     sizeClass={
                       partyLevel === 4
                         ? 'w-[50px] h-[50px] sm:w-[56px] sm:h-[56px]'
@@ -6182,7 +6234,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   )}
                 </div>
 
-                <span className="mt-1 text-[10px] font-bold text-amber-200/95 tracking-wide truncate max-w-[76px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]">
+                <span
+                  className={`${
+                    vipGuestSeat.user && resolveSeatVipTier(vipGuestSeat.user) > 0 ? 'mt-2' : 'mt-1'
+                  } text-[10px] font-bold text-amber-200/95 tracking-wide truncate max-w-[76px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]`}
+                >
                   {vipGuestSeat.user
                     ? resolveSeatDisplayName(vipGuestSeat.user, 'VIP 1')
                     : 'VIP 1'}
@@ -8610,6 +8666,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }[sizeVariant];
 
     const isCompact = sizeVariant === 'xs';
+    const seatVipTier = isOccupied ? resolveSeatVipTier(seat.user) : 0;
 
     return (
       <div
@@ -8626,12 +8683,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             </>
           )}
 
-          {/* Translucent Glass-Orb Circular Seat Button */}
+          {/* Translucent Glass-Orb Circular Seat Button (or User's Equipped Profile VIP Frame) */}
           <AnimatedSeatThemeFrame
             theme={seatTheme}
             sizeClass={circleSize}
             role="guest"
             compact={isCompact}
+            vipTier={seatVipTier}
           >
             {isOccupied ? (
               <div className="w-full h-full rounded-full overflow-hidden bg-[#120826]">
@@ -8706,7 +8764,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
         {/* Clean Unboxed Seat Number (matches reference) or Occupied Full Profile Name */}
         <span
-          className={`${
+          className={`${seatVipTier > 0 ? 'mt-1 ' : ''}${
             isCompact ? 'text-[10.5px]' : 'text-[11.5px] sm:text-[12px]'
           } font-semibold text-white/90 truncate text-center leading-tight tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] ${labelMaxWidth}`}
           title={isOccupied ? resolveSeatDisplayName(seat.user, 'Guest') : `Seat ${seat.seatIndex + 1}`}

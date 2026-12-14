@@ -1,9 +1,9 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $t as HardDrive, Gn as Check, Lt as LoaderCircle, N as Sparkles, Tn as Crown, c as VolumeX, cn as Flame, gr as require_react, it as RefreshCw, l as Volume2, yn as Download } from "./vendor-icons-DjymbC8y.js";
-import { R as isFirestoreGiftAssetUrl, _ as subscribeGiftMediaCache, a as formatCacheBytes, c as getGiftPrimaryAnimationUrl, d as isGiftAnimationCached, f as isGiftAnimationDownloading, g as retryGiftDownload, i as downloadMediaUrlToCache, k as normalizeDeployedAssetRuntimeUrl, n as downloadAllGiftsToLocalCache, o as getCachedGiftMediaUrlSync, p as isGiftAnimationFailed, r as downloadGiftToLocalCache, s as getGiftMediaCacheSnapshot, z as toFirestoreGiftAssetUrl } from "./giftMediaCache-CY6AVkEi.js";
-import { It as virtualGiftDatabase, Lt as audioManager } from "./AppContext-aZLSR726.js";
+import { R as isFirestoreGiftAssetUrl, _ as subscribeGiftMediaCache, a as formatCacheBytes, c as getGiftPrimaryAnimationUrl, d as isGiftAnimationCached, f as isGiftAnimationDownloading, g as retryGiftDownload, i as downloadMediaUrlToCache, k as normalizeDeployedAssetRuntimeUrl, n as downloadAllGiftsToLocalCache, o as getCachedGiftMediaUrlSync, p as isGiftAnimationFailed, r as downloadGiftToLocalCache, s as getGiftMediaCacheSnapshot, z as toFirestoreGiftAssetUrl } from "./giftMediaCache-BFNpXi4o.js";
+import { It as virtualGiftDatabase, Lt as audioManager } from "./AppContext-Bd7Q5fxA.js";
 import { r as require_jsx_runtime } from "./vendor-motion-C5HufC0Q.js";
-import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-DgsXlwwY.js";
+import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-oiBFctNM.js";
 // src/components/live/GiftAnimationOverlay.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

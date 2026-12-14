@@ -1,6 +1,6 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { N as Sparkles, O as Swords, U as Shield, b as Trophy, cn as Flame, dr as ArrowLeft, er as Bell, gr as require_react } from "./vendor-icons-DjymbC8y.js";
-import { n as useApp } from "./AppContext-aZLSR726.js";
+import { n as useApp } from "./AppContext-Bd7Q5fxA.js";
 import { r as require_jsx_runtime } from "./vendor-motion-C5HufC0Q.js";
 // src/screens/PKBattleScreen.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);

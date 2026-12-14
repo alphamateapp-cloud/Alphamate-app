@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-DGpPDpK2.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-Bg6JgUV9.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-mkMgDIYz.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-Bg6JgUV9.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
 import { $ as doc, B as orderBy, C as signInWithEmailAndPassword, D as updateCurrentUser, E as signOut, F as getDocFromServer, G as runTransaction, H as persistentMultipleTabManager, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, N as getDoc, O as updatePassword, P as getDocFromCache, Q as collection, R as memoryLocalCache, S as signInWithCustomToken, T as signInWithRedirect, U as persistentSingleTabManager, V as persistentLocalCache, W as query, Y as writeBatch, a as getFunctions, at as getApp, b as sendPasswordResetEmail, c as GoogleAuthProvider, d as getAuth, et as getFirestore, f as getRedirectResult, h as linkWithCredential, it as deleteApp, j as addDoc, k as FirebaseAuthentication, l as browserLocalPersistence, m as initializeAuth, nt as initializeFirestore, ot as getApps, p as indexedDBLocalPersistence, q as updateDoc, rt as serverTimestamp, s as EmailAuthProvider, st as initializeApp, tt as increment, u as createUserWithEmailAndPassword, v as reload, w as signInWithPopup, x as signInWithCredential, y as sendEmailVerification, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { a as __vitePreload, l as registerPlugin, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 var firebase_applet_config_default = {
@@ -3147,6 +3147,7 @@ async function syncPartyRoomToFirestore(room, options) {
 				avatar: sanitizeAvatarString(room.host?.avatar),
 				level: Number(room.host?.level ?? 0),
 				vipTier: Number(room.host?.vipTier ?? 0),
+				...typeof room.host?.vipFrame === "string" && room.host.vipFrame ? { vipFrame: room.host.vipFrame } : {},
 				isVerified: !!room.host?.isVerified
 			},
 			seats: (Array.isArray(room.seats) ? room.seats : []).map((s) => ({
@@ -3163,6 +3164,7 @@ async function syncPartyRoomToFirestore(room, options) {
 					avatar: sanitizeAvatarString(s.user.avatar),
 					level: Number(s.user.level ?? 0),
 					vipTier: Number(s.user.vipTier ?? 0),
+					...typeof s.user.vipFrame === "string" && s.user.vipFrame ? { vipFrame: s.user.vipFrame } : {},
 					isVerified: !!s.user.isVerified
 				} : null
 			})),
@@ -3533,6 +3535,7 @@ async function updatePartyRoomSeat(roomId, seatIndex, user, currentUserId, initi
 						avatar: sanitizeAvatarString(user.avatar),
 						level: Number(user.level ?? 0),
 						vipTier: Number(user.vipTier ?? 0),
+						...typeof user.vipFrame === "string" && user.vipFrame ? { vipFrame: user.vipFrame } : {},
 						isVerified: !!user.isVerified
 					},
 					isSpeaking: false,
@@ -4868,14 +4871,14 @@ async function executeSixtyFortyGiftTransaction(input) {
 				streamId: input.streamId,
 				reelId: input.reelId
 			}).catch((err) => console.warn("Gift notification dispatch warning:", err));
-			__vitePreload(() => import("./leaderboardService-DGpPDpK2.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
+			__vitePreload(() => import("./leaderboardService-mkMgDIYz.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
 				recipientId,
 				recipientName: input.recipientName,
 				giftCoins: totalCoins,
 				hostDiamonds
 			})), __vite__mapDeps([0,1,2,3])).catch((err) => console.warn("Leaderboard gift update warning:", err));
 		}
-		__vitePreload(() => import("./leaderboardService-DGpPDpK2.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
+		__vitePreload(() => import("./leaderboardService-mkMgDIYz.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
 			senderId: authUid,
 			senderName: input.senderName,
 			senderAvatar: input.senderAvatar,

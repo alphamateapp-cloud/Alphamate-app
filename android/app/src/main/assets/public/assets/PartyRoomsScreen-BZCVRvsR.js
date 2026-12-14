@@ -1,15 +1,15 @@
 const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/vendor-firebase-Bg6JgUV9.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { A as Star, B as SkipBack, C as Trash2, Ct as Mic, Dt as MessageCircle, F as Smartphone, Ft as Lock, Gn as Check, Hn as ChevronRight, Ht as LayoutGrid, It as LockOpen, J as Share2, Lt as LoaderCircle, Mn as Clock, N as Sparkles, Nt as LogOut, O as Swords, On as Copy, P as Smile, Q as Search, Qn as Bot, Rn as CircleCheck, S as TrendingUp, Sn as Dices, St as Minimize2, Tn as Crown, Tt as MessageSquare, Vn as ChevronUp, Vt as Link2, W as ShieldCheck, Wn as ChevronDown, Wt as KeyRound, Xt as Heart, Z as Send, Zt as Headphones, _n as ExternalLink, a as Waves, at as Radio, b as Trophy, c as VolumeX, cn as Flame, ct as Plus, en as Globe, f as Users, gn as EyeOff, gr as require_react, gt as Palette, hn as Eye, ht as Pause, in as FolderOpen, it as RefreshCw, j as Square, jt as Mail, kn as Coins, l as Volume2, lt as Play, m as UserX, n as X, nt as Reply, o as WandSparkles, or as AudioLines, pt as Pencil, qt as Image$1, rn as Gamepad2, rt as Repeat, st as Power, t as Zap, tn as Gift, tt as RotateCcw, v as Upload, vt as Music, wt as MicOff, xn as Disc3, yt as Music2, z as SkipForward, zt as ListMusic } from "./vendor-icons-DjymbC8y.js";
-import { A as uploadPartyRoomCover, G as resolvePartyMediaUrl, H as agoraPartyEngine, Ht as safeImageSrc, K as uploadPartyBackgroundToBackend, Lt as audioManager, Rt as DEFAULT_AVATAR_URL, U as configurePartyRoomPrivacy, Vt as isValidAvatarUrl, W as getPartyRoomAccessToken, X as audioFilter, Y as VOICE_FILTER_PRESETS, Z as realtimeSocket, n as useApp, ut as VIRTUAL_GIFTS, zt as getHdImageUrl } from "./AppContext-aZLSR726.js";
-import { B as isNativeShareSupported, C as searchPartyMusic, D as getLocalMusicBlobUrl, E as formatLocalMusicDuration, H as PullToRefresh, M as VipAvatarFrame, N as LevelBadgeIcon, O as loadSavedGalleryAudioTracks, R as buildPartyRoomDeepLink, S as sanitizePartyMusicTrackForFirestore, T as addGalleryAudioFilesDetailed, V as triggerNativePartyShare, _ as copyToClipboard, c as formatGiftNumber, f as PartyPrivatePasswordModal, g as isValidPartyBackgroundTheme, h as PartyRoomAtmosphere, j as VIP_TIER_CONFIGS, k as removeSavedGalleryAudioTrack, l as formatLeaderboardScore, m as PARTY_BACKGROUND_CATALOG, p as DEFAULT_PARTY_BACKGROUND_THEME, w as uploadLocalPartyMusicTrack, x as resolvePlayableStreamUrls, y as fetchTrendingPartyMusic, z as buildSocialShareUrls } from "./index-CfIU55Zb.js";
-import { $ as releaseDisconnectedPartyUserSeatAtomic, $t as calculateGiftProgression, A as handleSnapshotListenerError, Ht as togglePartySeatLockInFirestore, I as isFirestoreQuotaExceeded, K as mutatePartySeatsAtomic, Kt as updatePartyRoomFields, L as isFirestoreQuotaExceededError, N as incrementPartyParticipantCoinsAtomic, O as handleBackgroundWriteError, T as getCanonicalPartyRoomId, Yt as updatePartySeatMuteAtomic, i as OperationType, it as saveHostPartySettingsToFirestore, l as auth, lt as setAllPartySeatsLockInFirestore, m as db, q as notifyFirestoreQuotaExceeded, qt as updatePartyRoomHeartbeat, xn as sanitizeAvatarString } from "./firebase-FNXDv_ii.js";
+import { A as uploadPartyRoomCover, G as resolvePartyMediaUrl, H as agoraPartyEngine, Ht as safeImageSrc, K as uploadPartyBackgroundToBackend, Lt as audioManager, Rt as DEFAULT_AVATAR_URL, U as configurePartyRoomPrivacy, Vt as isValidAvatarUrl, W as getPartyRoomAccessToken, X as audioFilter, Y as VOICE_FILTER_PRESETS, Z as realtimeSocket, n as useApp, ut as VIRTUAL_GIFTS, zt as getHdImageUrl } from "./AppContext-Bd7Q5fxA.js";
+import { B as buildPartyRoomDeepLink, C as searchPartyMusic, D as getLocalMusicBlobUrl, E as formatLocalMusicDuration, F as LevelBadgeIcon, H as isNativeShareSupported, M as VipAvatarFrame, N as resolveVipFrameTier, O as loadSavedGalleryAudioTracks, P as VipFrameSvg, S as sanitizePartyMusicTrackForFirestore, T as addGalleryAudioFilesDetailed, U as triggerNativePartyShare, V as buildSocialShareUrls, W as PullToRefresh, _ as copyToClipboard, c as formatGiftNumber, f as PartyPrivatePasswordModal, g as isValidPartyBackgroundTheme, h as PartyRoomAtmosphere, j as VIP_TIER_CONFIGS, k as removeSavedGalleryAudioTrack, l as formatLeaderboardScore, m as PARTY_BACKGROUND_CATALOG, p as DEFAULT_PARTY_BACKGROUND_THEME, w as uploadLocalPartyMusicTrack, x as resolvePlayableStreamUrls, y as fetchTrendingPartyMusic } from "./index-BDrExtOB.js";
+import { $ as releaseDisconnectedPartyUserSeatAtomic, $t as calculateGiftProgression, A as handleSnapshotListenerError, Ht as togglePartySeatLockInFirestore, I as isFirestoreQuotaExceeded, K as mutatePartySeatsAtomic, Kt as updatePartyRoomFields, L as isFirestoreQuotaExceededError, N as incrementPartyParticipantCoinsAtomic, O as handleBackgroundWriteError, T as getCanonicalPartyRoomId, Yt as updatePartySeatMuteAtomic, i as OperationType, it as saveHostPartySettingsToFirestore, l as auth, lt as setAllPartySeatsLockInFirestore, m as db, q as notifyFirestoreQuotaExceeded, qt as updatePartyRoomHeartbeat, xn as sanitizeAvatarString } from "./firebase-CBwjPZH1.js";
 import { r as require_jsx_runtime } from "./vendor-motion-C5HufC0Q.js";
 import { $ as doc, B as orderBy, G as runTransaction, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, Q as collection, W as query, Y as writeBatch, j as addDoc, q as updateDoc, rt as serverTimestamp, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
-import { a as FastGiftDrawer, i as partyRoomDataService, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-DxGm-CJ7.js";
+import { a as FastGiftDrawer, i as partyRoomDataService, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-Bfr2BhiH.js";
 import { a as __vitePreload, l as registerPlugin, o as Capacitor, r as App } from "./vendor-capacitor-BGfyiHk1.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-Cft14BNF.js";
-import { j as resolveGiftWithOfficialCatalog, r as downloadGiftToLocalCache, u as hydrateGiftMediaCacheIndex } from "./giftMediaCache-CY6AVkEi.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-BIdlTTtE.js";
+import { j as resolveGiftWithOfficialCatalog, r as downloadGiftToLocalCache, u as hydrateGiftMediaCacheIndex } from "./giftMediaCache-BFNpXi4o.js";
 import "./geminiChatService-7okxSZpW.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-CcC_XUci.js";
 // src/components/party/PartySeatEmojiOverlay.tsx
@@ -177,14 +177,40 @@ var ORB_PALETTES = {
 };
 /**
 * Translucent Glass-Bubble / Crystal-Orb Party Seat Container.
-* Zero bulky ornate frames or overhanging borders — clean circular frosted glass
-* orb with a luminous theme-tinted iridescent crescent rim, subtle orbiting glint,
-* and Web Audio API energy reactivity (--party-audio-energy / --party-audio-bass).
+* When an occupied seat user has an equipped VIP Frame (vipTier 1-12),
+* renders their exact Profile VIP Frame around their circular DP while
+* preserving the seat's footprint, speaking rings, and action badges.
 */
-var AnimatedSeatThemeFrame = ({ theme, sizeClass, role = "guest", compact = false, children }) => {
+var AnimatedSeatThemeFrame = ({ theme, sizeClass, role = "guest", compact = false, vipTier = 0, children }) => {
 	const uid = (0, import_react.useId)().replace(/[^a-zA-Z0-9_-]/g, "");
 	const palette = ORB_PALETTES[theme];
 	const isHero = role !== "guest";
+	const normalizedVipTier = Number.isFinite(vipTier) && vipTier >= 1 ? Math.min(12, Math.floor(vipTier)) : 0;
+	const vipConfig = normalizedVipTier > 0 ? VIP_TIER_CONFIGS.find((c) => c.tier === normalizedVipTier) || null : null;
+	if (vipConfig && normalizedVipTier > 0) return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: `relative ${sizeClass} rounded-full flex items-center justify-center shrink-0 overflow-visible`,
+		title: `VIP ${normalizedVipTier} – ${vipConfig.name}`,
+		children: [
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				"aria-hidden": "true",
+				className: "pointer-events-none absolute -inset-1 rounded-full opacity-55 blur-[5px] z-0",
+				style: { background: `radial-gradient(circle, ${vipConfig.primaryGlow} 0%, transparent 72%)` }
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "relative z-10 w-[82%] h-[82%] rounded-full overflow-hidden bg-[#120826] shadow-inner",
+				style: { boxShadow: `0 0 12px ${vipConfig.secondaryGlow}` },
+				children
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				"aria-hidden": "true",
+				className: "pointer-events-none select-none absolute -inset-[29%] z-20 flex items-center justify-center overflow-visible",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VipFrameSvg, {
+					vipTier: normalizedVipTier,
+					idPrefix: `seat-vip-${uid}`
+				})
+			})
+		]
+	});
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 		className: `relative ${sizeClass} rounded-full flex items-center justify-center shrink-0`,
 		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -6189,7 +6215,7 @@ var RoomPKSplitStage = ({ myRoom, opponentRoom, mySeats, myPartyLevel, myRoomSco
 										isHostSpeaking && !isHostMicMuted && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute -inset-1 rounded-full border border-[#EC4899]/80 animate-ping opacity-75 pointer-events-none" }),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VipAvatarFrame, {
 											avatarUrl: myRoom.host.avatar,
-											vipTier: myRoom.host.vipTier ?? 0,
+											vipTier: resolveVipFrameTier(myRoom.host.vipTier, myRoom.host.vipFrame),
 											size: "xs"
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -6238,7 +6264,13 @@ var RoomPKSplitStage = ({ myRoom, opponentRoom, mySeats, myPartyLevel, myRoomSco
 											className: "relative",
 											children: [
 												seat.isSpeaking && !seat.isMuted && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute -inset-1 rounded-full border border-emerald-400 animate-ping opacity-80 pointer-events-none" }),
-												/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+												resolveVipFrameTier(seat.user.vipTier, seat.user.vipFrame) > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VipAvatarFrame, {
+													avatarUrl: seat.user.avatar,
+													vipTier: resolveVipFrameTier(seat.user.vipTier, seat.user.vipFrame),
+													size: "xs",
+													showCrownBadge: false,
+													animated: false
+												}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 													src: safeImageSrc(seat.user.avatar, DEFAULT_AVATAR_URL),
 													alt: seat.user.displayName,
 													className: `w-5 h-5 rounded-full object-cover border ${seat.isSpeaking && !seat.isMuted ? "border-emerald-400" : "border-pink-400"}`
@@ -6285,7 +6317,7 @@ var RoomPKSplitStage = ({ myRoom, opponentRoom, mySeats, myPartyLevel, myRoomSco
 									className: "relative shrink-0",
 									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VipAvatarFrame, {
 										avatarUrl: opponentRoom.host.avatar,
-										vipTier: opponentRoom.host.vipTier ?? 0,
+										vipTier: resolveVipFrameTier(opponentRoom.host.vipTier, opponentRoom.host.vipFrame),
 										size: "xs"
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 										className: "absolute -bottom-0.5 -right-0.5 w-3 h-3 rounded-full bg-emerald-500 text-black flex items-center justify-center border border-black text-[6px]",
@@ -6329,7 +6361,13 @@ var RoomPKSplitStage = ({ myRoom, opponentRoom, mySeats, myPartyLevel, myRoomSco
 										className: "relative p-1 rounded-xl border border-sky-500/20 bg-black/40 flex flex-col items-center justify-center",
 										children: hasUser ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "relative",
-											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+											children: [resolveVipFrameTier(seat.user.vipTier, seat.user.vipFrame) > 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VipAvatarFrame, {
+												avatarUrl: seat.user.avatar,
+												vipTier: resolveVipFrameTier(seat.user.vipTier, seat.user.vipFrame),
+												size: "xs",
+												showCrownBadge: false,
+												animated: false
+											}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 												src: safeImageSrc(seat.user.avatar, DEFAULT_AVATAR_URL),
 												alt: seat.user.displayName,
 												className: "w-5 h-5 rounded-full object-cover border border-sky-400"
@@ -6925,6 +6963,40 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 		}
 		return DEFAULT_AVATAR_URL;
 	}, [realUsers, wsPartyViewers]);
+	const resolveSeatVipTier = (0, import_react.useCallback)((user) => {
+		if (!user) return 0;
+		const uid = typeof user.id === "string" ? user.id.trim() : "";
+		const selfUid = auth.currentUser?.uid || currentUser.id;
+		if (uid && (uid === selfUid || uid === currentUser.id)) return resolveVipFrameTier(currentUser.vipTier, currentUser.vipFrame);
+		if (uid) {
+			const fromDirectory = realUsers.find((u) => u.id === uid);
+			if (fromDirectory) {
+				const dirTier = resolveVipFrameTier(fromDirectory.vipTier, fromDirectory.vipFrame);
+				if (dirTier > 0) return dirTier;
+			}
+		}
+		const directTier = resolveVipFrameTier(user.vipTier, user.vipFrame);
+		if (directTier > 0) return directTier;
+		if (uid) {
+			const fromViewers = wsPartyViewers.find((v) => v.id === uid);
+			const viewerTier = resolveVipFrameTier(fromViewers?.vipTier);
+			if (viewerTier > 0) return viewerTier;
+			const fromVoice = activeVoiceParticipants.find((p) => p.userId === uid);
+			const voiceTier = resolveVipFrameTier(fromVoice?.vipTier);
+			if (voiceTier > 0) return voiceTier;
+			const fromCache = knownProfileByUserIdRef.current.get(uid);
+			const cacheTier = resolveVipFrameTier(fromCache?.vipTier);
+			if (cacheTier > 0) return cacheTier;
+		}
+		return 0;
+	}, [
+		currentUser.id,
+		currentUser.vipTier,
+		currentUser.vipFrame,
+		realUsers,
+		wsPartyViewers,
+		activeVoiceParticipants
+	]);
 	const handleAvatarImgError = (0, import_react.useCallback)((userId) => (e) => {
 		const img = e.currentTarget;
 		if (Number(img.dataset.avatarRetry || "0") === 0 && userId) {
@@ -10799,7 +10871,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 						})
 					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						ref: partyStageRef,
-						className: `relative z-10 w-full shrink-0 flex flex-col items-center px-2.5 pt-1 pb-0.5 overflow-y-auto scrollbar-none transition-[max-height] duration-300 ${partyLevel === 4 ? "max-h-[58%]" : partyLevel === 3 ? "max-h-[54%]" : "max-h-[48%]"}`,
+						className: `relative z-10 w-full shrink-0 flex flex-col items-center px-2.5 pt-2.5 pb-0.5 overflow-y-auto scrollbar-none transition-[max-height] duration-300 ${partyLevel === 4 ? "max-h-[58%]" : partyLevel === 3 ? "max-h-[54%]" : "max-h-[48%]"}`,
 						children: [
 							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex items-start justify-center gap-7 sm:gap-10 w-full max-w-sm mx-auto shrink-0 pt-0.5",
@@ -10827,6 +10899,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 														theme: seatTheme,
 														role: "host",
 														compact: partyLevel === 4,
+														vipTier: resolveSeatVipTier(activePartyRoom.host),
 														sizeClass: partyLevel === 4 ? "w-[50px] h-[50px] sm:w-[56px] sm:h-[56px]" : "w-[58px] h-[58px] sm:w-[64px] sm:h-[64px]",
 														children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 															className: "w-full h-full rounded-full overflow-hidden bg-[#120826] transition-transform group-hover:scale-[1.03]",
@@ -10890,7 +10963,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 											]
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "mt-1 text-[10px] font-bold text-white/95 truncate max-w-[76px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]",
+											className: `${isHostSeatedOnThrone && resolveSeatVipTier(activePartyRoom.host) > 0 ? "mt-2" : "mt-1"} text-[10px] font-bold text-white/95 truncate max-w-[76px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]`,
 											children: isHostSeatedOnThrone ? resolveSeatDisplayName(activePartyRoom.host, "Host") : "Host"
 										}),
 										isHostSeatedOnThrone && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -10912,6 +10985,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 													theme: seatTheme,
 													role: "vip",
 													compact: partyLevel === 4,
+													vipTier: vipGuestSeat.user ? resolveSeatVipTier(vipGuestSeat.user) : 0,
 													sizeClass: partyLevel === 4 ? "w-[50px] h-[50px] sm:w-[56px] sm:h-[56px]" : "w-[58px] h-[58px] sm:w-[64px] sm:h-[64px]",
 													children: vipGuestSeat.user ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 														className: "w-full h-full rounded-full overflow-hidden bg-[#120826] transition-transform group-hover:scale-[1.03]",
@@ -10953,7 +11027,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 											]
 										}),
 										/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-											className: "mt-1 text-[10px] font-bold text-amber-200/95 tracking-wide truncate max-w-[76px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]",
+											className: `${vipGuestSeat.user && resolveSeatVipTier(vipGuestSeat.user) > 0 ? "mt-2" : "mt-1"} text-[10px] font-bold text-amber-200/95 tracking-wide truncate max-w-[76px] drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)]`,
 											children: vipGuestSeat.user ? resolveSeatDisplayName(vipGuestSeat.user, "VIP 1") : "VIP 1"
 										}),
 										vipGuestSeat.user && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -13005,6 +13079,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 			xs: "max-w-[58px]"
 		}[sizeVariant];
 		const isCompact = sizeVariant === "xs";
+		const seatVipTier = isOccupied ? resolveSeatVipTier(seat.user) : 0;
 		return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 			onClick: () => handleSeatClick(seat),
 			className: "flex flex-col items-center gap-1 cursor-pointer group",
@@ -13018,6 +13093,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 							sizeClass: circleSize,
 							role: "guest",
 							compact: isCompact,
+							vipTier: seatVipTier,
 							children: isOccupied ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 								className: "w-full h-full rounded-full overflow-hidden bg-[#120826]",
 								children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
@@ -13063,7 +13139,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 					]
 				}),
 				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-					className: `${isCompact ? "text-[10.5px]" : "text-[11.5px] sm:text-[12px]"} font-semibold text-white/90 truncate text-center leading-tight tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] ${labelMaxWidth}`,
+					className: `${seatVipTier > 0 ? "mt-1 " : ""}${isCompact ? "text-[10.5px]" : "text-[11.5px] sm:text-[12px]"} font-semibold text-white/90 truncate text-center leading-tight tabular-nums drop-shadow-[0_1px_3px_rgba(0,0,0,0.9)] ${labelMaxWidth}`,
 					title: isOccupied ? resolveSeatDisplayName(seat.user, "Guest") : `Seat ${seat.seatIndex + 1}`,
 					children: isOccupied ? isMe ? "You" : resolveSeatDisplayName(seat.user, "Guest") : `${seat.seatIndex + 1}`
 				}),

@@ -2,7 +2,7 @@ import { a as __toESM, r as __exportAll } from "./rolldown-runtime-DQp2zzRu.js";
 import { o as Capacitor, s as CapacitorHttp } from "./vendor-capacitor-BGfyiHk1.js";
 import { gr as require_react } from "./vendor-icons-DjymbC8y.js";
 import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, N as getDoc, Q as collection, Y as writeBatch, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
-import { Sn as firebase_applet_config_default, i as OperationType, k as handleFirestoreError, l as auth, m as db } from "./firebase-FNXDv_ii.js";
+import { Sn as firebase_applet_config_default, i as OperationType, k as handleFirestoreError, l as auth, m as db } from "./firebase-CBwjPZH1.js";
 // src/services/smartNetworkService.ts
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var POLICIES = {

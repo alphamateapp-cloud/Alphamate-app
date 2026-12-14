@@ -65,6 +65,7 @@ export function mapFirestoreDocToUser(docId: string, data: Record<string, any>):
     xp: Math.max(0, Number(data.xp ?? 0)),
     nextLevelXp: Math.max(50000, Number(data.nextLevelXp ?? 50000)),
     vipTier: Math.max(0, Number(data.vipTier ?? 0)),
+    vipFrame: typeof data.vipFrame === 'string' ? data.vipFrame : undefined,
     coins: Number(data.coins || 0),
     diamonds: Number(data.diamonds || 0),
     isVerified: resolveUserBlueTickVerified(data, false),

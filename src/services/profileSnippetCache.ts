@@ -19,6 +19,7 @@ export interface UserProfileSnippet {
   bio: string;
   level: number;
   vipTier: number;
+  vipFrame?: string;
   followersCount: number;
   followingCount: number;
   likesCount: number;
@@ -79,6 +80,9 @@ export function toProfileSnippet(user: Partial<User> & { id?: string }): UserPro
     ...(typeof user.countryFlag === 'string' && user.countryFlag
       ? { countryFlag: user.countryFlag.slice(0, 16) }
       : {}),
+    ...(typeof user.vipFrame === 'string' && user.vipFrame
+      ? { vipFrame: user.vipFrame.slice(0, 64) }
+      : {}),
     ...(typeof user.activeFrame === 'string' && user.activeFrame
       ? { activeFrame: user.activeFrame.slice(0, 64) }
       : {}),
@@ -112,6 +116,7 @@ export function snippetToUser(snippet: UserProfileSnippet): User {
     xp: 0,
     nextLevelXp: 50000,
     vipTier: snippet.vipTier,
+    vipFrame: snippet.vipFrame,
     coins: 0,
     diamonds: 0,
     isVerified: snippet.isVerified,

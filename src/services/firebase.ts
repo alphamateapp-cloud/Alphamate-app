@@ -1518,6 +1518,9 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
         avatar: sanitizeAvatarString(room.host?.avatar),
         level: Number(room.host?.level ?? 0),
         vipTier: Number(room.host?.vipTier ?? 0),
+        ...(typeof room.host?.vipFrame === 'string' && room.host.vipFrame
+          ? { vipFrame: room.host.vipFrame }
+          : {}),
         isVerified: !!room.host?.isVerified,
       },
       seats: (Array.isArray(room.seats) ? room.seats : []).map((s: any) => ({
@@ -1535,6 +1538,9 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
               avatar: sanitizeAvatarString(s.user.avatar),
               level: Number(s.user.level ?? 0),
               vipTier: Number(s.user.vipTier ?? 0),
+              ...(typeof s.user.vipFrame === 'string' && s.user.vipFrame
+                ? { vipFrame: s.user.vipFrame }
+                : {}),
               isVerified: !!s.user.isVerified,
             }
           : null,
@@ -2063,6 +2069,9 @@ export async function updatePartyRoomSeat(
             avatar: sanitizeAvatarString(user.avatar),
             level: Number(user.level ?? 0),
             vipTier: Number(user.vipTier ?? 0),
+            ...(typeof user.vipFrame === 'string' && user.vipFrame
+              ? { vipFrame: user.vipFrame }
+              : {}),
             isVerified: !!user.isVerified,
           },
           isSpeaking: false,

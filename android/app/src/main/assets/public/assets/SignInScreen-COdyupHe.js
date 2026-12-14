@@ -1,9 +1,9 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { Bn as CircleAlert, Ft as Lock, Hn as ChevronRight, Mn as Clock, N as Sparkles, Rn as CircleCheck, dr as ArrowLeft, f as Users, gn as EyeOff, gr as require_react, hn as Eye, jt as Mail } from "./vendor-icons-DjymbC8y.js";
-import { n as useApp } from "./AppContext-aZLSR726.js";
-import { I as AlphaMateLogo } from "./index-CfIU55Zb.js";
-import { t as LegalConsentCheckboxes } from "./LegalConsentCheckboxes-BpsZzwsv.js";
-import { st as sendPasswordReset } from "./firebase-FNXDv_ii.js";
+import { n as useApp } from "./AppContext-Bd7Q5fxA.js";
+import { R as AlphaMateLogo } from "./index-BDrExtOB.js";
+import { t as LegalConsentCheckboxes } from "./LegalConsentCheckboxes-CphOY4S9.js";
+import { st as sendPasswordReset } from "./firebase-CBwjPZH1.js";
 import { r as require_jsx_runtime } from "./vendor-motion-C5HufC0Q.js";
 // src/screens/SignInScreen.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);

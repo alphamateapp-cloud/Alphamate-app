@@ -1,9 +1,9 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $t as HardDrive, C as Trash2, En as CreditCard, F as Smartphone, Gn as Check, Gt as Info, Hn as ChevronRight, In as CircleQuestionMark, Nt as LogOut, On as Copy, Rn as CircleCheck, U as Shield, W as ShieldCheck, _t as Package, at as Radio, bt as Moon, ct as Plus, dn as FileText, dr as ArrowLeft, en as Globe, er as Bell, f as Users, gr as require_react, k as Sun, m as UserX, n as X, p as User, qt as Image$1, tt as RotateCcw, yn as Download } from "./vendor-icons-DjymbC8y.js";
-import { F as usePWAInstall, G as getLanguageOption, H as PullToRefresh, I as AlphaMateLogo, K as SUPPORTED_LANGUAGES, L as ThemeToggle, P as PWAInstallButton, W as useTheme, _ as copyToClipboard, q as useTranslation } from "./index-CfIU55Zb.js";
-import { Ht as safeImageSrc, P as clearProfileSnippetCache, Rt as DEFAULT_AVATAR_URL, bt as isAuthorizedSuperAdminEmail, n as useApp } from "./AppContext-aZLSR726.js";
+import { I as PWAInstallButton, J as SUPPORTED_LANGUAGES, K as useTheme, L as usePWAInstall, R as AlphaMateLogo, W as PullToRefresh, Y as useTranslation, _ as copyToClipboard, q as getLanguageOption, z as ThemeToggle } from "./index-BDrExtOB.js";
+import { Ht as safeImageSrc, P as clearProfileSnippetCache, Rt as DEFAULT_AVATAR_URL, bt as isAuthorizedSuperAdminEmail, n as useApp } from "./AppContext-Bd7Q5fxA.js";
 import { r as require_jsx_runtime } from "./vendor-motion-C5HufC0Q.js";
-import { l as auth } from "./firebase-FNXDv_ii.js";
+import { l as auth } from "./firebase-CBwjPZH1.js";
 // src/components/modals/AndroidSetupModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

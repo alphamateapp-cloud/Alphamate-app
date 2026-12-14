@@ -1,16 +1,16 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/giftMediaCache-CY6AVkEi.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-capacitor-BGfyiHk1.js","assets/vendor-icons-DjymbC8y.js","assets/vendor-firebase-Bg6JgUV9.js","assets/firebase-FNXDv_ii.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/giftMediaCache-BFNpXi4o.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-capacitor-BGfyiHk1.js","assets/vendor-icons-DjymbC8y.js","assets/vendor-firebase-Bg6JgUV9.js","assets/firebase-CBwjPZH1.js"])))=>i.map(i=>d[i]);
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { C as Trash2, Ct as Mic, Gn as Check, Hn as ChevronRight, J as Share2, L as SlidersVertical, N as Sparkles, P as Smile, S as TrendingUp, Tn as Crown, Xt as Heart, Y as Settings, Z as Send, at as Radio, b as Trophy, c as VolumeX, cn as Flame, d as VideoOff, f as Users, gr as require_react, hn as Eye, i as WifiOff, l as Volume2, n as X, nt as Reply, o as WandSparkles, on as FlipHorizontal, t as Zap, tn as Gift, tt as RotateCcw, u as Video, wt as MicOff } from "./vendor-icons-DjymbC8y.js";
 import { a as __vitePreload, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
-import { H as agoraPartyEngine, Ht as safeImageSrc, J as p2pStreamingEngine, Lt as audioManager, Rt as DEFAULT_AVATAR_URL, Z as realtimeSocket, n as useApp, ut as VIRTUAL_GIFTS, zt as getHdImageUrl } from "./AppContext-aZLSR726.js";
-import { H as PullToRefresh, M as VipAvatarFrame, N as LevelBadgeIcon, U as RefreshScopeButton, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-CfIU55Zb.js";
+import { H as agoraPartyEngine, Ht as safeImageSrc, J as p2pStreamingEngine, Lt as audioManager, Rt as DEFAULT_AVATAR_URL, Z as realtimeSocket, n as useApp, ut as VIRTUAL_GIFTS, zt as getHdImageUrl } from "./AppContext-Bd7Q5fxA.js";
+import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-BDrExtOB.js";
 import { r as require_jsx_runtime } from "./vendor-motion-C5HufC0Q.js";
-import { B as joinLiveStreamViewer, Gt as updateLiveStreamFields, Ot as subscribeToLiveStreamMessages, V as leaveLiveStreamViewer, h as deleteLiveStreamFromFirestore, kt as subscribeToLiveStreamViewers, l as auth, m as db, ot as sendLiveStreamMessage } from "./firebase-FNXDv_ii.js";
+import { B as joinLiveStreamViewer, Gt as updateLiveStreamFields, Ot as subscribeToLiveStreamMessages, V as leaveLiveStreamViewer, h as deleteLiveStreamFromFirestore, kt as subscribeToLiveStreamViewers, l as auth, m as db, ot as sendLiveStreamMessage } from "./firebase-CBwjPZH1.js";
 import { $ as doc, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-CcC_XUci.js";
-import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-DxGm-CJ7.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-Cft14BNF.js";
-import { j as resolveGiftWithOfficialCatalog, u as hydrateGiftMediaCacheIndex } from "./giftMediaCache-CY6AVkEi.js";
+import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-Bfr2BhiH.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-BIdlTTtE.js";
+import { j as resolveGiftWithOfficialCatalog, u as hydrateGiftMediaCacheIndex } from "./giftMediaCache-BFNpXi4o.js";
 import { i as GEMINI_ASSISTANT_NAME, t as GEMINI_ASSISTANT_AVATAR } from "./geminiChatService-7okxSZpW.js";
 // src/components/common/NetworkLatencyMonitor.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
@@ -1384,7 +1384,7 @@ var LiveStreamScreen = () => {
 	}, []);
 	const enqueueLiveGiftAnimation = (0, import_react.useCallback)((incoming) => {
 		__vitePreload(async () => {
-			const { downloadGiftToLocalCache } = await import("./giftMediaCache-CY6AVkEi.js").then((n) => n.l);
+			const { downloadGiftToLocalCache } = await import("./giftMediaCache-BFNpXi4o.js").then((n) => n.l);
 			return { downloadGiftToLocalCache };
 		}, __vite__mapDeps([0,1,2,3,4,5])).then(({ downloadGiftToLocalCache }) => {
 			downloadGiftToLocalCache(incoming.gift);
@@ -1422,7 +1422,7 @@ var LiveStreamScreen = () => {
 			}
 			const upcoming = giftQueueRef.current[0];
 			if (upcoming) __vitePreload(async () => {
-				const { downloadGiftToLocalCache } = await import("./giftMediaCache-CY6AVkEi.js").then((n) => n.l);
+				const { downloadGiftToLocalCache } = await import("./giftMediaCache-BFNpXi4o.js").then((n) => n.l);
 				return { downloadGiftToLocalCache };
 			}, __vite__mapDeps([0,1,2,3,4,5])).then(({ downloadGiftToLocalCache }) => {
 				downloadGiftToLocalCache(upcoming.gift);

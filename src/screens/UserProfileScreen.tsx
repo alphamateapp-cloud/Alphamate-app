@@ -7,7 +7,7 @@ import { EditProfileModal } from '../components/modals/EditProfileModal';
 import { ShareProfileModal } from '../components/modals/ShareProfileModal';
 import { JoinAgencyModal } from '../components/modals/JoinAgencyModal';
 import { TopAchievementsModal } from '../components/modals/TopAchievementsModal';
-import { VipAvatarFrame } from '../components/brand/VipAvatarFrame';
+import { VipAvatarFrame, resolveVipFrameTier } from '../components/brand/VipAvatarFrame';
 import { copyToClipboard } from '../utils/clipboard';
 import { compressImage } from '../utils/imageCompressor';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
@@ -633,7 +633,7 @@ export const UserProfileScreen: React.FC = () => {
             <div className="relative group shrink-0 mb-2">
               <VipAvatarFrame
                 avatarUrl={currentUser.avatar}
-                vipTier={currentUser.vipTier}
+                vipTier={resolveVipFrameTier(currentUser.vipTier, currentUser.vipFrame)}
                 size="xl"
                 showCrownBadge={true}
               />

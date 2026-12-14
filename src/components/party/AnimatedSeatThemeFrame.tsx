@@ -1,4 +1,6 @@
 import React, { useId } from 'react';
+import { VipFrameSvg } from '../brand/VipFrameSvg';
+import { VIP_TIER_CONFIGS } from '../brand/VipAvatarFrame';
 
 export type PartySeatThemeId = 'royal_gold_diya' | 'royal_purple_lotus' | 'diamond_ice_blue';
 
@@ -122,26 +124,70 @@ interface AnimatedSeatThemeFrameProps {
   sizeClass: string;
   role?: 'host' | 'vip' | 'guest';
   compact?: boolean;
+  vipTier?: number;
   children: React.ReactNode;
 }
 
 /**
  * Translucent Glass-Bubble / Crystal-Orb Party Seat Container.
- * Zero bulky ornate frames or overhanging borders — clean circular frosted glass
- * orb with a luminous theme-tinted iridescent crescent rim, subtle orbiting glint,
- * and Web Audio API energy reactivity (--party-audio-energy / --party-audio-bass).
+ * When an occupied seat user has an equipped VIP Frame (vipTier 1-12),
+ * renders their exact Profile VIP Frame around their circular DP while
+ * preserving the seat's footprint, speaking rings, and action badges.
  */
 export const AnimatedSeatThemeFrame: React.FC<AnimatedSeatThemeFrameProps> = ({
   theme,
   sizeClass,
   role = 'guest',
   compact = false,
+  vipTier = 0,
   children,
 }) => {
   const rawId = useId();
   const uid = rawId.replace(/[^a-zA-Z0-9_-]/g, '');
   const palette = ORB_PALETTES[theme];
   const isHero = role !== 'guest';
+  const normalizedVipTier =
+    Number.isFinite(vipTier) && vipTier >= 1 ? Math.min(12, Math.floor(vipTier)) : 0;
+  const vipConfig =
+    normalizedVipTier > 0
+      ? VIP_TIER_CONFIGS.find((c) => c.tier === normalizedVipTier) || null
+      : null;
+
+  if (vipConfig && normalizedVipTier > 0) {
+    return (
+      <div
+        className={`relative ${sizeClass} rounded-full flex items-center justify-center shrink-0 overflow-visible`}
+        title={`VIP ${normalizedVipTier} – ${vipConfig.name}`}
+      >
+        {/* Subtle VIP Radial Aura Glow behind avatar */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute -inset-1 rounded-full opacity-55 blur-[5px] z-0"
+          style={{
+            background: `radial-gradient(circle, ${vipConfig.primaryGlow} 0%, transparent 72%)`,
+          }}
+        />
+
+        {/* Circular Avatar Cutout sized to hug the VipFrameSvg inner ring (r≈47-53 out of 200) */}
+        <div
+          className="relative z-10 w-[82%] h-[82%] rounded-full overflow-hidden bg-[#120826] shadow-inner"
+          style={{
+            boxShadow: `0 0 12px ${vipConfig.secondaryGlow}`,
+          }}
+        >
+          {children}
+        </div>
+
+        {/* High-Fidelity Profile VIP SVG Frame Overlay */}
+        <div
+          aria-hidden="true"
+          className="pointer-events-none select-none absolute -inset-[29%] z-20 flex items-center justify-center overflow-visible"
+        >
+          <VipFrameSvg vipTier={normalizedVipTier} idPrefix={`seat-vip-${uid}`} />
+        </div>
+      </div>
+    );
+  }
 
   return (
     <div

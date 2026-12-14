@@ -1,9 +1,9 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $n as Bookmark, A as Star, Bn as CircleAlert, Cn as Diamond, Dt as MessageCircle, E as Target, Fn as CircleX, Ft as Lock, Gn as Check, Hn as ChevronRight, J as Share2, Mn as Clock, N as Sparkles, Nt as LogOut, O as Swords, On as Copy, Qt as Hash, Rn as CircleCheck, Tn as Crown, Tt as MessageSquare, U as Shield, Un as ChevronLeft, Xn as Calendar, Xt as Heart, Y as Settings, Yn as Camera, Z as Send, Zn as Building2, _ as UserCheck, _n as ExternalLink, ar as Award, at as Radio, b as Trophy, cn as Flame, en as Globe, f as Users, gr as require_react, hn as Eye, it as RefreshCw, l as Volume2, lt as Play, mt as PenLine, n as X, ot as QrCode, p as User, qn as ChartColumn, qt as Image, s as Wallet, sr as AtSign, t as Zap, u as Video, vt as Music } from "./vendor-icons-DjymbC8y.js";
-import { Ht as safeImageSrc, Rt as DEFAULT_AVATAR_URL, bt as isAuthorizedSuperAdminEmail, ct as buildWhatsAppUrl, lt as openExternalWhatsApp, n as useApp, ot as subscribeToCreatorReels } from "./AppContext-aZLSR726.js";
-import { bn as compressImage, l as auth, rn as getLevelProgressStats } from "./firebase-FNXDv_ii.js";
+import { Ht as safeImageSrc, Rt as DEFAULT_AVATAR_URL, bt as isAuthorizedSuperAdminEmail, ct as buildWhatsAppUrl, lt as openExternalWhatsApp, n as useApp, ot as subscribeToCreatorReels } from "./AppContext-Bd7Q5fxA.js";
+import { bn as compressImage, l as auth, rn as getLevelProgressStats } from "./firebase-CBwjPZH1.js";
 import { r as require_jsx_runtime } from "./vendor-motion-C5HufC0Q.js";
-import { M as VipAvatarFrame, N as LevelBadgeIcon, _ as copyToClipboard, a as ProfileBadgeShowcase, d as UserBadgeStrip, i as VerificationTicksInfoModal, n as VerificationBadge, t as LinkedBioText } from "./index-CfIU55Zb.js";
+import { F as LevelBadgeIcon, M as VipAvatarFrame, N as resolveVipFrameTier, _ as copyToClipboard, a as ProfileBadgeShowcase, d as UserBadgeStrip, i as VerificationTicksInfoModal, n as VerificationBadge, t as LinkedBioText } from "./index-BDrExtOB.js";
 // src/components/modals/EditProfileModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();
@@ -2489,7 +2489,7 @@ var UserProfileScreen = () => {
 								children: [
 									/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VipAvatarFrame, {
 										avatarUrl: currentUser.avatar,
-										vipTier: currentUser.vipTier,
+										vipTier: resolveVipFrameTier(currentUser.vipTier, currentUser.vipFrame),
 										size: "xl",
 										showCrownBadge: true
 									}),
