@@ -135,13 +135,50 @@ function getTimestampMillis(val: any): number {
   return 0;
 }
 
+async function compressImageForUpload(file: File, maxDimension = 1440, quality = 0.86): Promise<Blob | File> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') return file;
+  if (file.type === 'image/gif' || file.size <= 1.2 * 1024 * 1024) return file;
+  try {
+    const dataUrl = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result || ''));
+      reader.onerror = () => reject(new Error('Failed to read image'));
+      reader.readAsDataURL(file);
+    });
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error('Failed to decode image'));
+      el.src = dataUrl;
+    });
+    const maxSide = Math.max(img.width || 1, img.height || 1);
+    const scale = Math.min(1, maxDimension / maxSide);
+    const canvas = document.createElement('canvas');
+    canvas.width = Math.max(1, Math.round(img.width * scale));
+    canvas.height = Math.max(1, Math.round(img.height * scale));
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return file;
+    ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+    const blob = await new Promise<Blob | null>((resolve) =>
+      canvas.toBlob((b) => resolve(b), 'image/jpeg', quality)
+    );
+    return blob && blob.size > 0 && blob.size < file.size ? blob : file;
+  } catch {
+    return file;
+  }
+}
+
 export async function uploadPartyRoomCover(file: File): Promise<string> {
   const me = uid();
   if (!file.type.startsWith('image/')) throw new Error('Please choose an image file.');
-  if (file.size > 5 * 1024 * 1024) throw new Error('Room cover must be 5 MB or smaller.');
-  const path = `partyRoomCovers/${me}/${Date.now()}_${safeChatIdSegment(file.name)}`;
+  if (file.size > 12 * 1024 * 1024) throw new Error('Image must be 12 MB or smaller.');
+  const uploadBody = await compressImageForUpload(file);
+  const contentType = uploadBody instanceof File ? file.type : uploadBody.type || 'image/jpeg';
+  const ext = contentType === 'image/png' ? 'png' : contentType === 'image/webp' ? 'webp' : contentType === 'image/gif' ? 'gif' : 'jpg';
+  const baseName = safeChatIdSegment(file.name.replace(/\.[^.]+$/, '')) || 'bg';
+  const path = `partyRoomCovers/${me}/${Date.now()}_${baseName}.${ext}`;
   const objectRef = ref(storage, path);
-  await uploadBytes(objectRef, file, { contentType: file.type });
+  await uploadBytes(objectRef, uploadBody, { contentType });
   return getDownloadURL(objectRef);
 }
 

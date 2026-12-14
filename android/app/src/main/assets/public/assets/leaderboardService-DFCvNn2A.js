@@ -1,6 +1,6 @@
 import { r as __exportAll } from "./rolldown-runtime-DQp2zzRu.js";
 import { $ as doc, B as orderBy, G as runTransaction, I as getDocs, L as limit, Q as collection, W as query, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
-import { A as handleSnapshotListenerError, I as isFirestoreQuotaExceeded, O as handleBackgroundWriteError, i as OperationType, l as auth, m as db, xn as sanitizeAvatarString } from "./firebase-BYPit3nW.js";
+import { A as handleSnapshotListenerError, I as isFirestoreQuotaExceeded, O as handleBackgroundWriteError, i as OperationType, l as auth, m as db, xn as sanitizeAvatarString } from "./firebase-Brnq1lIQ.js";
 // src/services/leaderboardService.ts
 var leaderboardService_exports = /* @__PURE__ */ __exportAll({
 	recordLeaderboardGiftReceived: () => recordLeaderboardGiftReceived,

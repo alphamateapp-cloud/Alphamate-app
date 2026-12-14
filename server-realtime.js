@@ -1,10 +1,11 @@
 import { WebSocketServer } from 'ws';
 
-const LIVE_TTL_MS = 28_000;
-const PARTY_TTL_MS = 30_000;
+const LIVE_TTL_MS = 90_000;
+const PARTY_TTL_MS = 90_000;
 const HEARTBEAT_INTERVAL_MS = 5_000;
 const DISCOVERY_PRUNE_INTERVAL_MS = 2_000;
 const HOST_LEFT_AUTO_CLOSE_MS = 5_000;
+const LIVE_HOST_DISCONNECT_GRACE_MS = 25_000;
 const ROOM_BATCH_WINDOW_MS = 55;
 const ROOM_BATCH_MAX_EVENTS = 24;
 const MAX_INCOMING_BATCH_EVENTS = 50;
@@ -12,12 +13,12 @@ const MAX_HEART_BATCH_COUNT = 25;
 const ROOM_REPLAY_BUFFER_SIZE = 120;
 const ROOM_REPLAY_MAX_AGE_MS = 60_000;
 const ROOM_RECONNECT_REPLAY_AGE_MS = 25_000;
-const RECONNECT_GRACE_MS = 45_000;
-const SEATED_RECONNECT_GRACE_MS = 90_000;
-const BACKGROUND_RECONNECT_GRACE_MS = 180_000;
-const BACKGROUND_HOST_TTL_MS = 180_000;
-const MAX_FOREGROUND_MISSED_PONGS = 4;
-const MAX_BACKGROUND_MISSED_PONGS = 6;
+const RECONNECT_GRACE_MS = 60_000;
+const SEATED_RECONNECT_GRACE_MS = 180_000;
+const BACKGROUND_RECONNECT_GRACE_MS = 300_000;
+const BACKGROUND_HOST_TTL_MS = 300_000;
+const MAX_FOREGROUND_MISSED_PONGS = 6;
+const MAX_BACKGROUND_MISSED_PONGS = 10;
 const MAX_SYNC_RESPONSE_EVENTS = 60;
 const MAX_VIEWER_PROFILES_SNAPSHOT = 80;
 const VIEWERS_THROTTLE_SMALL_MS = 250;
@@ -481,11 +482,36 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     pendingPartyHostLeftTimers.set(roomId, timer);
   }
 
-  function scheduleLiveHostAutoClose(streamId, hostUid, explicitHostLeftAtMs) {
+  function scheduleLiveHostAutoClose(streamId, hostUid, explicitHostLeftAtMs, isNetworkDisconnect = false) {
     const entry = activeLiveStreams.get(streamId);
     if (!entry || !entry.data) return;
 
     const now = Date.now();
+    // On unexpected network disconnect (not explicit host end), give the host a generous
+    // 25s silent reconnect grace window BEFORE marking isHostPresent: false or kicking viewers!
+    if (isNetworkDisconnect) {
+      clearHostDisconnectTimer(streamId);
+      entry.updatedAtMs = now;
+      const timer = setTimeout(() => {
+        pendingLiveHostDisconnectTimers.delete(streamId);
+        const currentEntry = activeLiveStreams.get(streamId);
+        if (!currentEntry) return;
+        const currentRoom = rooms.get(`live:${streamId}`);
+        const effectiveHostId = hostUid || currentEntry.data?.host?.id || '';
+        const hostEntry = effectiveHostId ? currentRoom?.viewers?.get(effectiveHostId) : null;
+        const hostRejoined = Boolean(
+          effectiveHostId &&
+            ((hostEntry && hostEntry.sockets.size > 0) ||
+              (Date.now() - (Number(currentEntry.data?.lastHeartbeatMs) || 0) < LIVE_HOST_DISCONNECT_GRACE_MS))
+        );
+        if (!hostRejoined) {
+          scheduleLiveHostAutoClose(streamId, effectiveHostId, Date.now(), false);
+        }
+      }, LIVE_HOST_DISCONNECT_GRACE_MS);
+      pendingLiveHostDisconnectTimers.set(streamId, timer);
+      return;
+    }
+
     const hostLeftAtMs =
       typeof explicitHostLeftAtMs === 'number' && explicitHostLeftAtMs > 0
         ? explicitHostLeftAtMs
@@ -514,6 +540,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
       signal: { type: 'host_left', hostLeftAtMs, autoCloseAtMs },
       ts: now,
     });
+    flushRoomBroadcastQueue(`live:${streamId}`);
 
     if (remainingMs <= 0) {
       closeLiveStreamImmediately(streamId);
@@ -1300,7 +1327,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           if (roomType === 'live') {
             const liveEntry = activeLiveStreams.get(roomId);
             if (liveEntry && liveEntry.data?.host?.id === uid) {
-              scheduleLiveHostAutoClose(roomId, uid);
+              scheduleLiveHostAutoClose(roomId, uid, undefined, true);
             }
           } else if (roomType === 'party') {
             const partyEntry = activePartyRooms.get(roomId);
@@ -1635,9 +1662,35 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
             : roomState
               ? getRoomParticipantGiftCoinsObject(roomState)
               : existing.participantGiftCoins || {};
+          // Monotonic background reconciliation so partial/older host heartbeats never wipe live custom backgrounds
+          const existingBgTs = Number(existing.backgroundUpdatedAtMs || 0);
+          const incomingBgTs = Number(room.backgroundUpdatedAtMs || 0);
+          const hasIncomingBgField =
+            room.backgroundTheme !== undefined || room.customBackgroundUrl !== undefined;
+          const keepExistingBg =
+            !isNewHostSession &&
+            existingBgTs > 0 &&
+            (!hasIncomingBgField || (incomingBgTs > 0 && incomingBgTs < existingBgTs) || (incomingBgTs === 0 && hasIncomingBgField));
+          const resolvedBgTheme = keepExistingBg
+            ? existing.backgroundTheme
+            : room.backgroundTheme !== undefined
+              ? room.backgroundTheme
+              : existing.backgroundTheme;
+          const resolvedCustomBg = keepExistingBg
+            ? existing.customBackgroundUrl
+            : room.customBackgroundUrl !== undefined
+              ? room.customBackgroundUrl
+              : existing.customBackgroundUrl;
+          const resolvedBgTs = isNewHostSession
+            ? Math.max(0, incomingBgTs)
+            : Math.max(existingBgTs, incomingBgTs);
+
           const normalized = {
             ...existing,
             ...room,
+            ...(resolvedBgTheme !== undefined ? { backgroundTheme: resolvedBgTheme } : {}),
+            ...(resolvedCustomBg !== undefined ? { customBackgroundUrl: resolvedCustomBg } : {}),
+            ...(resolvedBgTs > 0 ? { backgroundUpdatedAtMs: resolvedBgTs } : {}),
             seats: finalSeats,
             participantGiftCoins: preservedCoins,
             ...(finalSeatVersion > 0 ? { seatVersion: finalSeatVersion } : {}),
@@ -1659,7 +1712,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           activePartyRooms.set(room.id, { data: normalized, updatedAtMs: now });
           broadcastAll({ type: 'party:upsert', room: normalized });
         } else {
-          // Allow Acting Owner to manage room fields when the original host is temporarily away,
+          // Allow Acting Owner and Room Moderators to manage room appearance/music/metadata,
           // and allow bounded monotonic seat/viewer sync from active participants.
           if (existing.autoCloseAtMs && now >= existing.autoCloseAtMs) {
             break;
@@ -1669,7 +1722,10 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
               existing.actingHostId &&
               existing.actingHostId === uid
           );
-          if (existing.isHostPresent === false && !isActingOwner) {
+          const isRoomModerator = Boolean(
+            Array.isArray(existing.moderatorIds) && existing.moderatorIds.includes(uid)
+          );
+          if (existing.isHostPresent === false && !isActingOwner && !isRoomModerator) {
             // Regular guests may still sync monotonic seats while room stays open under an Acting Owner
             if (!existing.ownerAway) {
               break;
@@ -1677,7 +1733,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           }
           const partial = { ...existing };
           let changed = false;
-          if (isActingOwner) {
+          if (isActingOwner || isRoomModerator) {
             if (typeof room.title === 'string' && room.title.trim()) {
               const nextTitle = room.title.trim().slice(0, 60);
               if (nextTitle !== partial.title) {
@@ -1704,18 +1760,31 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
               'nowPlaying',
               'backgroundTheme',
               'customBackgroundUrl',
+              'backgroundUpdatedAtMs',
               'seatTheme',
-              'allSeatsLocked',
+              ...(isActingOwner ? ['allSeatsLocked'] : []),
             ];
+            const existingBgTs = Number(partial.backgroundUpdatedAtMs || 0);
+            const incomingBgTs = Number(room.backgroundUpdatedAtMs || 0);
             for (const key of managedKeys) {
+              if (
+                (key === 'backgroundTheme' || key === 'customBackgroundUrl' || key === 'backgroundUpdatedAtMs') &&
+                existingBgTs > 0 &&
+                incomingBgTs > 0 &&
+                incomingBgTs < existingBgTs
+              ) {
+                continue;
+              }
               if (room[key] !== undefined && room[key] !== partial[key]) {
                 partial[key] = room[key];
                 changed = true;
               }
             }
-            // Refresh heartbeat so room stays alive while Acting Owner is managing it
-            partial.lastSeenAtMs = now;
-            changed = true;
+            if (isActingOwner) {
+              // Refresh heartbeat so room stays alive while Acting Owner is managing it
+              partial.lastSeenAtMs = now;
+              changed = true;
+            }
           }
           if (incomingSeats && incomingSeatVersion > currentAuthSeatVersion) {
             partial.seats = incomingSeats;
@@ -2289,6 +2358,54 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         const roomId = msg.roomId;
         if (!roomType || !isValidId(roomId) || !msg.signal || typeof msg.signal !== 'object') return;
         const roomKey = `${roomType}:${roomId}`;
+        const now = Date.now();
+        // Keep authoritative server Party Room metadata synced on live background changes
+        // so both active viewers AND late joiners immediately receive the custom background!
+        if (roomType === 'party' && msg.signal.type === 'party_background_sync') {
+          const activeEntry = activePartyRooms.get(roomId);
+          if (activeEntry && activeEntry.data) {
+            const d = activeEntry.data;
+            const isAuthorized =
+              d.host?.id === uid ||
+              (d.isHostPresent === false && d.actingHostId === uid) ||
+              (Array.isArray(d.moderatorIds) && d.moderatorIds.includes(uid));
+            if (isAuthorized) {
+              const rawCustomUrl =
+                typeof msg.signal.customBackgroundUrl === 'string'
+                  ? msg.signal.customBackgroundUrl.trim()
+                  : undefined;
+              const safeCustomUrl =
+                rawCustomUrl === undefined
+                  ? d.customBackgroundUrl
+                  : rawCustomUrl === '' ||
+                      rawCustomUrl.startsWith('https://') ||
+                      rawCustomUrl.startsWith('/uploads/party-backgrounds/')
+                    ? rawCustomUrl.slice(0, 2048)
+                    : d.customBackgroundUrl;
+              const nextTheme =
+                typeof msg.signal.backgroundTheme === 'string' && msg.signal.backgroundTheme.trim()
+                  ? msg.signal.backgroundTheme.trim().slice(0, 64)
+                  : d.backgroundTheme;
+              const nextBgTs = Math.max(
+                now,
+                Number(msg.signal.updatedAtMs || 0),
+                Number(d.backgroundUpdatedAtMs || 0)
+              );
+              const updatedData = {
+                ...d,
+                backgroundTheme: nextTheme,
+                customBackgroundUrl: safeCustomUrl || '',
+                backgroundUpdatedAtMs: nextBgTs,
+                lastSeenAtMs: now,
+              };
+              activePartyRooms.set(roomId, { data: updatedData, updatedAtMs: activeEntry.updatedAtMs });
+              if (app?.locals?.invalidatePartyRoomCache) {
+                app.locals.invalidatePartyRoomCache(roomId);
+              }
+              broadcastAll({ type: 'party:upsert', room: updatedData });
+            }
+          }
+        }
         enqueueRoomBroadcast(
           roomKey,
           {
@@ -2297,10 +2414,13 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
             roomId,
             senderId: uid,
             signal: msg.signal,
-            ts: Date.now(),
+            ts: now,
           },
           ws
         );
+        if (msg.signal.type === 'party_background_sync') {
+          flushRoomBroadcastQueue(roomKey);
+        }
         break;
       }
 
@@ -2402,8 +2522,9 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           if (entry.data?.host?.id === disconnectedUid) {
             const roomState = rooms.get(`live:${streamId}`);
             const hostEntry = roomState?.viewers?.get(disconnectedUid);
-            if (!hostEntry || hostEntry.sockets.size === 0) {
-              scheduleLiveHostAutoClose(streamId, disconnectedUid);
+            const hasActiveGrace = pendingLiveHostDisconnectTimers.has(streamId);
+            if ((!hostEntry || hostEntry.sockets.size === 0) && !hasActiveGrace) {
+              scheduleLiveHostAutoClose(streamId, disconnectedUid, undefined, true);
             }
           }
         }

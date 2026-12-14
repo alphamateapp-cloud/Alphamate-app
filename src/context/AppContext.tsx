@@ -493,6 +493,10 @@ interface AppContextType {
   ) => Promise<{ success: boolean; alreadyExists?: boolean; room?: PartyRoom; error?: string }>;
   updateActivePartyRoomLevel: (level: 1 | 2 | 3 | 4) => void;
   updateActivePartyRoomTitle: (newTitle: string) => Promise<boolean>;
+  updateActivePartyRoomBackground: (
+    roomId: string,
+    patch: { backgroundTheme?: string; customBackgroundUrl?: string; backgroundUpdatedAtMs?: number }
+  ) => void;
   toggleSeat: (
     seatIndex: number,
     options?: { allowVipInvite?: boolean }
@@ -1546,12 +1550,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           : rawTs >= existingTs && typeof raw.isHostPresent === 'boolean'
             ? raw.isHostPresent
             : existing?.isHostPresent;
-        // Strict monotonic seatVersion reconciliation between Firestore and authoritative WS seat sync.
+        const rawBgTs = Number((raw as any).backgroundUpdatedAtMs || 0);
+        const existingBgTs = Number((existing as any)?.backgroundUpdatedAtMs || 0);
+        const wsHasNewerBg =
+          rawBgTs > existingBgTs ||
+          (rawBgTs === existingBgTs && rawTs > existingTs && (raw.customBackgroundUrl !== undefined || raw.backgroundTheme !== undefined));
+        // Strict monotonic seatVersion & backgroundUpdatedAtMs reconciliation between Firestore and authoritative WS sync.
         const mergedCandidate = existing
           ? {
               ...raw,
               ...existing,
               title: rawTs >= existingTs && typeof raw.title === 'string' && raw.title.trim() ? raw.title : existing.title,
+              backgroundTheme:
+                wsHasNewerBg && typeof raw.backgroundTheme === 'string' && raw.backgroundTheme.trim()
+                  ? raw.backgroundTheme
+                  : existing.backgroundTheme,
+              customBackgroundUrl:
+                wsHasNewerBg && typeof raw.customBackgroundUrl === 'string'
+                  ? raw.customBackgroundUrl
+                  : existing.customBackgroundUrl,
+              backgroundUpdatedAtMs: Math.max(existingBgTs, rawBgTs) || undefined,
               seats: wsHasNewerSeats ? raw.seats : existing.seats,
               seatVersion: Math.max(existingSeatVer, rawSeatVer),
               activeViewers:
@@ -1675,10 +1693,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           (currentSeatVer > 0 && freshSeatVer < currentSeatVer) ||
           freshHasEmptySeatsUnversioned ||
           (freshSeatVer === currentSeatVer && freshTs < currentTs);
+        const currentBgTs = Number((currentActive as any).backgroundUpdatedAtMs || 0);
+        const freshBgTs = Number((fresh as any).backgroundUpdatedAtMs || 0);
+        const keepCurrentBg = sameSession && currentBgTs > 0 && freshBgTs < currentBgTs;
+        const bgFields = keepCurrentBg
+          ? {
+              backgroundTheme: currentActive.backgroundTheme,
+              customBackgroundUrl: currentActive.customBackgroundUrl,
+              backgroundUpdatedAtMs: currentBgTs,
+            }
+          : {
+              backgroundUpdatedAtMs: Math.max(currentBgTs, freshBgTs) || undefined,
+            };
         if (isStaleSeatsSnapshot) {
           return {
             ...currentActive,
             ...fresh,
+            ...bgFields,
             seats: currentActive.seats,
             seatVersion: Math.max(currentSeatVer, freshSeatVer),
             ...(mergedGiftCoins ? { participantGiftCoins: mergedGiftCoins } : {}),
@@ -1688,6 +1719,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return {
           ...currentActive,
           ...fresh,
+          ...bgFields,
           seatVersion: Math.max(currentSeatVer, freshSeatVer),
           ...(mergedGiftCoins ? { participantGiftCoins: mergedGiftCoins } : {}),
         } as PartyRoom;
@@ -1854,7 +1886,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       for (const id of Array.from(wsPartyMap.keys())) {
         if (!activeIds.has(id) && !isFirestoreQuotaExceeded()) {
           const item = wsPartyMap.get(id);
-          if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > 25_000) {
+          if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > PARTY_ROOM_STALE_MS) {
             wsPartyMap.delete(id);
           }
         }
@@ -1869,7 +1901,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       for (const id of Array.from(wsLiveMap.keys())) {
         if (!activeIds.has(id) && !isFirestoreQuotaExceeded()) {
           const item = wsLiveMap.get(id);
-          if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > 25_000) {
+          if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > LIVE_STREAM_STALE_MS) {
             wsLiveMap.delete(id);
           }
         }
@@ -1878,7 +1910,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
 
     // 1-second local discovery sweeper so expired 5s host-left cards and stale ghost cards
-    // vanish automatically at the exact second without needing a manual refresh or new snapshot.
+    // vanish automatically without ever self-deleting our currently active room or stream.
     const discoverySweepInterval = setInterval(() => {
       const now = Date.now();
       let roomsChanged = false;
@@ -1894,7 +1926,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const keep = Boolean(normalizePartyItem(raw, now));
         if (!keep) {
           roomsChanged = true;
-          if (myUid && raw?.host?.id === myUid && !isFirestoreQuotaExceeded()) {
+          const isMyCurrentlyOpenParty = activePartyRoomRef.current?.id === raw?.id;
+          if (myUid && raw?.host?.id === myUid && !isMyCurrentlyOpenParty && !isFirestoreQuotaExceeded()) {
             deletePartyRoomFromFirestore(raw.id, raw.sessionId).catch(() => {});
           }
         }
@@ -1914,7 +1947,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const keep = Boolean(normalizeLiveItem(raw, now));
         if (!keep) {
           streamsChanged = true;
-          if (myUid && raw?.host?.id === myUid && !isFirestoreQuotaExceeded()) {
+          const isMyCurrentlyOpenStream = activeStreamIdRef.current === raw?.id;
+          if (myUid && raw?.host?.id === myUid && !isMyCurrentlyOpenStream && !isFirestoreQuotaExceeded()) {
             deleteLiveStreamFromFirestore(raw.id).catch(() => {});
           }
         }
@@ -6989,6 +7023,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         host: nextRoom.host,
         title: nextRoom.title,
         level: nextRoom.level,
+        backgroundTheme: nextRoom.backgroundTheme,
+        customBackgroundUrl: nextRoom.customBackgroundUrl || '',
+        ...(typeof nextRoom.backgroundUpdatedAtMs === 'number'
+          ? { backgroundUpdatedAtMs: nextRoom.backgroundUpdatedAtMs }
+          : {}),
         isActive: true,
         isHostPresent: true,
         ownerAway: false,
@@ -7277,6 +7316,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       room.customBackgroundUrl !== undefined
         ? room.customBackgroundUrl
         : hostSettings?.customBackgroundUrl || '';
+    const bgUpdatedAtMs = Date.now();
 
     const normalizedRoom: PartyRoom = {
       ...room,
@@ -7293,6 +7333,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       kickedUserIds: [],
       blockedUserIds: [],
       customBackgroundUrl: hydratedCustomBg,
+      backgroundUpdatedAtMs: bgUpdatedAtMs,
       isPrivate: Boolean(room.isPrivate),
       ...(typeof room.passwordVersion === 'number' ? { passwordVersion: room.passwordVersion } : {}),
       seats: cleanSeats,
@@ -7389,6 +7430,36 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return false;
     }
   };
+
+  const updateActivePartyRoomBackground = useCallback(
+    (
+      roomId: string,
+      patch: { backgroundTheme?: string; customBackgroundUrl?: string; backgroundUpdatedAtMs?: number }
+    ) => {
+      if (!roomId) return;
+      const nextTs =
+        typeof patch.backgroundUpdatedAtMs === 'number' && Number.isFinite(patch.backgroundUpdatedAtMs)
+          ? patch.backgroundUpdatedAtMs
+          : Date.now();
+      const applyPatch = (room: PartyRoom): PartyRoom => {
+        const prevTs = Number(room.backgroundUpdatedAtMs || 0);
+        if (prevTs > nextTs) return room;
+        return {
+          ...room,
+          ...(typeof patch.backgroundTheme === 'string' && patch.backgroundTheme.trim()
+            ? { backgroundTheme: patch.backgroundTheme }
+            : {}),
+          ...(patch.customBackgroundUrl !== undefined
+            ? { customBackgroundUrl: patch.customBackgroundUrl }
+            : {}),
+          backgroundUpdatedAtMs: nextTs,
+        };
+      };
+      setActivePartyRoom((prev) => (prev && prev.id === roomId ? applyPatch(prev) : prev));
+      setPartyRooms((prev) => prev.map((r) => (r.id === roomId ? applyPatch(r) : r)));
+    },
+    []
+  );
 
   const toggleSeat = async (
     seatIndex: number,
@@ -8665,6 +8736,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         createPartyRoom,
         updateActivePartyRoomLevel,
         updateActivePartyRoomTitle,
+        updateActivePartyRoomBackground,
         toggleSeat,
         applyAuthoritativePartySeats,
         userSeatIndex,

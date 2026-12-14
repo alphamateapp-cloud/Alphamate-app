@@ -1,13 +1,13 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/RegisterScreen-CvbzFBdC.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-icons-CXYAPVy5.js","assets/AppContext-B-mDnWOG.js","assets/giftMediaCache-CVCt622W.js","assets/vendor-capacitor-BGfyiHk1.js","assets/vendor-firebase-Bg6JgUV9.js","assets/firebase-BYPit3nW.js","assets/leaderboardService-Dl_6TSKR.js","assets/vendor-motion-CJEgEZs5.js","assets/LegalConsentCheckboxes-DHau93U1.js","assets/SignInScreen-wT9GQf3W.js","assets/LiveStreamScreen-DW2fI6GL.js","assets/chatTextHelper-DdJE0hrE.js","assets/liveHeartService-Dl-qnB1X.js","assets/GiftBoxMedia-ZkVh6zdO.js","assets/UniversalGiftPlayer-H4r6taNv.js","assets/vendor-svga-BQr-DHsV.js","assets/geminiChatService-7okxSZpW.js","assets/PKBattleScreen-DBKbkGj1.js","assets/PartyRoomsScreen-BImv88ZI.js","assets/ChatScreen-DbSrvIFs.js","assets/VideoUploadScreen-DHM5vPwB.js","assets/storeAudio-3aSVjyw0.js","assets/UserProfileScreen-dNfg4ELc.js","assets/WalletScreen-BQKCS06M.js","assets/LevelSystemScreen-CPzBhIfX.js","assets/NotificationsScreen-CKwsP3l_.js","assets/SearchScreen-w2k2lqSe.js","assets/SettingsScreen-gAHuOGFX.js","assets/MomentsScreen-DgTHK_XK.js","assets/StoreScreen-DIogK4xm.js","assets/AdminDashboard-C-zcYQBf.js","assets/RtcEngineManagementPanel-BYpWv7v3.js","assets/SuperAdminScreen-CW2LpU3O.js","assets/AgencyManagementScreen-CLDgAp8n.js","assets/PrivacyPolicyScreen-C_dWjXzJ.js","assets/TermsConditionsScreen-DsuffG_c.js","assets/DeleteAccountScreen-CDqhYWBN.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/RegisterScreen-Cxr84Sv6.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-icons-CXYAPVy5.js","assets/AppContext-NqganFqC.js","assets/giftMediaCache-CJS1WRgy.js","assets/vendor-capacitor-BGfyiHk1.js","assets/vendor-firebase-Bg6JgUV9.js","assets/firebase-Brnq1lIQ.js","assets/leaderboardService-DFCvNn2A.js","assets/vendor-motion-CJEgEZs5.js","assets/LegalConsentCheckboxes-9BuVa4vu.js","assets/SignInScreen-Wsf5ibfd.js","assets/LiveStreamScreen-CotltozW.js","assets/chatTextHelper-DdJE0hrE.js","assets/liveHeartService-DOckmnoY.js","assets/GiftBoxMedia-C_ExnHPp.js","assets/UniversalGiftPlayer-8luto4G_.js","assets/vendor-svga-BQr-DHsV.js","assets/geminiChatService-7okxSZpW.js","assets/PKBattleScreen-CtiYKswk.js","assets/PartyRoomsScreen-kpcp8jQS.js","assets/ChatScreen-BFrxijJa.js","assets/VideoUploadScreen-qsjBKO-y.js","assets/storeAudio-3aSVjyw0.js","assets/UserProfileScreen-dkCfhLGs.js","assets/WalletScreen-DG7KMiuY.js","assets/LevelSystemScreen-Baou1Dj-.js","assets/NotificationsScreen-RHYxpW7u.js","assets/SearchScreen-CPaIAC5K.js","assets/SettingsScreen-Jd8gLCCN.js","assets/MomentsScreen-D3xNB-6G.js","assets/StoreScreen-CaWk6Yya.js","assets/AdminDashboard-Cmm-BtgI.js","assets/RtcEngineManagementPanel-DNRqDLMk.js","assets/SuperAdminScreen-DFk8HXWY.js","assets/AgencyManagementScreen-BmFIJ0C_.js","assets/PrivacyPolicyScreen-Bi4f2b_9.js","assets/TermsConditionsScreen-DfmW8Nv8.js","assets/DeleteAccountScreen-NHLOas__.js"])))=>i.map(i=>d[i]);
 import { a as __toESM, r as __exportAll } from "./rolldown-runtime-DQp2zzRu.js";
 import { n as require_react_dom, t as require_client } from "./vendor-react-DOoJvnzH.js";
 import { $ as Search, $t as Hash, An as Coins, At as Maximize2, Bn as CircleCheckBig, C as Trash2, Dt as MessageSquareText, En as Crown, Et as MessageSquare, F as Smartphone, Ft as LogIn, G as ShieldCheck, It as Lock, J as Share, Jt as Image, K as ShieldBan, Kn as Check, M as SquarePlus, Mt as Mail, N as Sparkles, Nn as Clock, O as Swords, Ot as MessageCircle, Pn as Clapperboard, Pt as LogOut, Q as Send, Rn as CirclePause, Rt as LoaderCircle, St as Monitor, Tt as MicOff, U as ShoppingBag, Un as ChevronRight, V as Signal, Vn as CircleAlert, W as Shield, Wn as ChevronLeft, Xn as Camera, Yt as House, Zn as Calendar, Zt as Heart, _ as UserCheck, _n as EyeOff, _r as require_react, ar as BadgeCheck, at as RefreshCw, b as Trophy, c as VolumeX, cr as AtSign, dn as Film, dr as ArrowRight, f as Users, fn as FileText, fr as ArrowLeft, g as UserPlus, gn as Eye, gt as Pause, hn as FileCheck, i as WifiOff, jn as Cloud, jt as MapPin, k as Sun, kn as Copy, l as Volume2, ln as Flame, lt as Plus, mr as ArrowDownToLine, n as X, nn as Gift, nr as Battery, nt as RotateCcw, or as Award, ot as Radio, p as User, pr as ArrowDown, q as ShieldAlert, r as Wifi, rr as BatteryWarning, t as Zap, tn as Globe, tr as Bell, tt as Save, u as Video, ur as ArrowUpRight, ut as Play, v as Upload, vn as ExternalLink, wt as Mic, x as TriangleAlert, xn as DollarSign, xt as Moon, yn as EllipsisVertical, yt as Music, zn as CircleCheck } from "./vendor-icons-CXYAPVy5.js";
-import { B as isOfficialAdminNotificationType, Bt as virtualGiftDatabase, F as getCachedUserProfileSnippet, Ht as DEFAULT_AVATAR_URL, I as BADGE_BY_ID, J as getPartyRoomAccessToken, Kt as safeImageSrc, L as subscribeToUserBadgeStats, N as cacheUserProfileSnippet, R as NOTIFICATION_CATEGORY_META, Ut as getHdImageUrl, V as pushService, Vt as audioManager, Wt as getThumbnailImageUrl, Z as verifyPartyRoomPassword, ft as buildWhatsAppUrl, j as fetchUserFollowCounts, n as useApp, pt as openExternalWhatsApp, t as AppProvider, ut as subscribeToCreatorReels } from "./AppContext-B-mDnWOG.js";
+import { B as isOfficialAdminNotificationType, Bt as virtualGiftDatabase, F as getCachedUserProfileSnippet, Ht as DEFAULT_AVATAR_URL, I as BADGE_BY_ID, J as getPartyRoomAccessToken, Kt as safeImageSrc, L as subscribeToUserBadgeStats, N as cacheUserProfileSnippet, R as NOTIFICATION_CATEGORY_META, Ut as getHdImageUrl, V as pushService, Vt as audioManager, Wt as getThumbnailImageUrl, Z as verifyPartyRoomPassword, ft as buildWhatsAppUrl, j as fetchUserFollowCounts, n as useApp, pt as openExternalWhatsApp, t as AppProvider, ut as subscribeToCreatorReels } from "./AppContext-NqganFqC.js";
 import { n as AnimatePresence, r as require_jsx_runtime, t as motion } from "./vendor-motion-CJEgEZs5.js";
 import { a as __vitePreload, l as registerPlugin, n as Style, o as Capacitor, r as App$1, t as StatusBar } from "./vendor-capacitor-BGfyiHk1.js";
-import { Et as subscribeToFirestoreQuotaExceeded, Ft as subscribeToPublicUserProfile, Gt as updateLiveStreamFields, Kt as updatePartyRoomFields, P as isDiscoveryCardExpired, Vt as syncUserProfileToFirestore, _n as resolveUserBlueTickVerified, bn as compressImage, dn as formatRemainingTime, l as auth, n as FIRESTORE_PROJECT_ID, on as getTierGroupForLevel, t as FIRESTORE_DATABASE_ID, un as formatAdminDateTime, vn as resolveUserGreenTickVerified, w as getCanonicalLiveStreamId } from "./firebase-BYPit3nW.js";
-import { M as resolvePlayableGiftUrl, V as smartNetworkService, h as resolveCachedGiftMediaUrl, m as isWeakNetworkConnection, o as getCachedGiftMediaUrlSync, u as hydrateGiftMediaCacheIndex } from "./giftMediaCache-CVCt622W.js";
-import { a as formatDurationMinutes, c as formatWeekLabel, d as getCountdownUntilWeekReset, f as getCurrentHourKey, l as getCountdownUntilHourReset, o as formatHourLabel, r as buildMergedLeaderboardList, s as formatMonthLabel, u as getCountdownUntilMonthReset } from "./leaderboardService-Dl_6TSKR.js";
+import { Et as subscribeToFirestoreQuotaExceeded, Ft as subscribeToPublicUserProfile, Gt as updateLiveStreamFields, Kt as updatePartyRoomFields, P as isDiscoveryCardExpired, Vt as syncUserProfileToFirestore, _n as resolveUserBlueTickVerified, bn as compressImage, dn as formatRemainingTime, l as auth, n as FIRESTORE_PROJECT_ID, on as getTierGroupForLevel, t as FIRESTORE_DATABASE_ID, un as formatAdminDateTime, vn as resolveUserGreenTickVerified, w as getCanonicalLiveStreamId } from "./firebase-Brnq1lIQ.js";
+import { M as resolvePlayableGiftUrl, V as smartNetworkService, h as resolveCachedGiftMediaUrl, m as isWeakNetworkConnection, o as getCachedGiftMediaUrlSync, u as hydrateGiftMediaCacheIndex } from "./giftMediaCache-CJS1WRgy.js";
+import { a as formatDurationMinutes, c as formatWeekLabel, d as getCountdownUntilWeekReset, f as getCurrentHourKey, l as getCountdownUntilHourReset, o as formatHourLabel, r as buildMergedLeaderboardList, s as formatMonthLabel, u as getCountdownUntilMonthReset } from "./leaderboardService-DFCvNn2A.js";
 // \0vite/modulepreload-polyfill.js
 (function polyfill() {
 	const relList = document.createElement("link").relList;
@@ -11391,14 +11391,18 @@ var FLOATING_PARTICLES = [
 	}
 ];
 var PartyRoomAtmosphere = ({ isMusicPlaying = true, theme = DEFAULT_PARTY_BACKGROUND_THEME, customBackgroundUrl }) => {
-	const [imageError, setImageError] = (0, import_react.useState)(false);
+	const [customImageError, setCustomImageError] = (0, import_react.useState)(false);
+	const [themeImageError, setThemeImageError] = (0, import_react.useState)(false);
 	const activeConfig = PARTY_BACKGROUND_CATALOG.find((item) => item.id === theme) || PARTY_BACKGROUND_CATALOG[0];
 	const trimmedCustomUrl = typeof customBackgroundUrl === "string" ? customBackgroundUrl.trim() : "";
-	const isCustomActive = Boolean(trimmedCustomUrl);
+	const isCustomActive = Boolean(trimmedCustomUrl) && !customImageError;
 	const resolvedImageSrc = isCustomActive ? trimmedCustomUrl : activeConfig.imageUrl;
 	(0, import_react.useEffect)(() => {
-		setImageError(false);
-	}, [theme, resolvedImageSrc]);
+		setCustomImageError(false);
+	}, [trimmedCustomUrl]);
+	(0, import_react.useEffect)(() => {
+		setThemeImageError(false);
+	}, [theme, activeConfig.imageUrl]);
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 		"data-keep-dark": "true",
 		className: "absolute inset-0 pointer-events-none overflow-hidden z-0 select-none bg-[#070311]",
@@ -11407,11 +11411,14 @@ var PartyRoomAtmosphere = ({ isMusicPlaying = true, theme = DEFAULT_PARTY_BACKGR
 			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "absolute inset-0 overflow-hidden",
 				children: [
-					resolvedImageSrc && !imageError && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+					resolvedImageSrc && !(isCustomActive ? customImageError : themeImageError) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
 						src: resolvedImageSrc,
 						alt: isCustomActive ? "Custom Party Room Background" : activeConfig.name,
 						referrerPolicy: "no-referrer",
-						onError: () => setImageError(true),
+						onError: () => {
+							if (isCustomActive) setCustomImageError(true);
+							else setThemeImageError(true);
+						},
 						className: `absolute inset-0 w-full h-full object-cover transition-all duration-700 ${isCustomActive ? "brightness-[0.88] contrast-[1.04]" : activeConfig.imageClass}`
 					}, `${isCustomActive ? "custom" : activeConfig.id}-${resolvedImageSrc.slice(0, 80)}`),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: `absolute inset-0 bg-gradient-to-b ${isCustomActive ? "from-black/35 via-black/15 to-black/80" : activeConfig.overlayGradient} transition-all duration-700` }),
@@ -12106,7 +12113,7 @@ var HomeScreen = () => {
 		for (const stream of liveStreams) {
 			if (!stream?.id || seenIds.has(stream.id)) continue;
 			if (!stream.host?.id || stream.isActive === false) continue;
-			if (isDiscoveryCardExpired(stream, 28e3, now)) continue;
+			if (isDiscoveryCardExpired(stream, 75e3, now)) continue;
 			seenIds.add(stream.id);
 			result.push(stream);
 		}
@@ -12120,7 +12127,7 @@ var HomeScreen = () => {
 			if (!room?.id || seenIds.has(room.id)) continue;
 			if (!room.host?.id || room.isActive === false) continue;
 			if (room.roomStatus === "ended") continue;
-			if (isDiscoveryCardExpired(room, 28e3, now)) continue;
+			if (isDiscoveryCardExpired(room, 9e4, now)) continue;
 			seenIds.add(room.id);
 			result.push(room);
 		}
@@ -18107,27 +18114,27 @@ var ModerationGuard = ({ children, scope = "app", onRestrictedClose }) => {
 	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)(import_jsx_runtime.Fragment, { children });
 };
 // src/App.tsx
-var RegisterScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./RegisterScreen-CvbzFBdC.js").then((m) => ({ default: m.RegisterScreen })), __vite__mapDeps([0,1,2,3,4,5,6,7,8,9,10])));
-var SignInScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SignInScreen-wT9GQf3W.js").then((m) => ({ default: m.SignInScreen })), __vite__mapDeps([11,1,2,3,4,5,6,7,8,9,10])));
-var LiveStreamScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LiveStreamScreen-DW2fI6GL.js").then((m) => ({ default: m.LiveStreamScreen })), __vite__mapDeps([12,1,2,5,3,4,6,7,8,9,13,14,15,16,17,18])));
-var PKBattleScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PKBattleScreen-DBKbkGj1.js").then((m) => ({ default: m.PKBattleScreen })), __vite__mapDeps([19,1,2,3,4,5,6,7,8,9])));
-var PartyRoomsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PartyRoomsScreen-BImv88ZI.js").then((m) => ({ default: m.PartyRoomsScreen })), __vite__mapDeps([20,1,2,3,4,5,6,7,8,9,14,15,16,17,18,13])));
-var ChatScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./ChatScreen-DbSrvIFs.js").then((m) => ({ default: m.ChatScreen })), __vite__mapDeps([21,1,2,3,4,5,6,7,8,9,13,18])));
-var VideoUploadScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./VideoUploadScreen-DHM5vPwB.js").then((m) => ({ default: m.VideoUploadScreen })), __vite__mapDeps([22,1,2,3,4,5,6,7,8,9,23])));
-var UserProfileScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./UserProfileScreen-dNfg4ELc.js").then((m) => ({ default: m.UserProfileScreen })), __vite__mapDeps([24,1,2,3,4,5,6,7,8,9])));
-var WalletScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./WalletScreen-BQKCS06M.js").then((m) => ({ default: m.WalletScreen })), __vite__mapDeps([25,1,2,3,4,5,6,7,8,9])));
-var LevelSystemScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LevelSystemScreen-CPzBhIfX.js").then((m) => ({ default: m.LevelSystemScreen })), __vite__mapDeps([26,1,2,3,4,5,6,7,8,9])));
-var NotificationsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./NotificationsScreen-CKwsP3l_.js").then((m) => ({ default: m.NotificationsScreen })), __vite__mapDeps([27,1,2,3,4,5,6,7,8,9])));
-var SearchScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SearchScreen-w2k2lqSe.js").then((m) => ({ default: m.SearchScreen })), __vite__mapDeps([28,1,2,3,4,5,6,7,8,9])));
-var SettingsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SettingsScreen-gAHuOGFX.js").then((m) => ({ default: m.SettingsScreen })), __vite__mapDeps([29,1,2,3,4,5,6,7,8,9])));
-var MomentsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./MomentsScreen-DgTHK_XK.js").then((m) => ({ default: m.MomentsScreen })), __vite__mapDeps([30,1,2,3,4,5,6,7,8,9,15,16,17,13])));
-var StoreScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./StoreScreen-DIogK4xm.js").then((m) => ({ default: m.StoreScreen })), __vite__mapDeps([31,1,2,3,4,5,6,7,8,9,23])));
-var AdminDashboard = (0, import_react.lazy)(() => __vitePreload(() => import("./AdminDashboard-C-zcYQBf.js").then((m) => ({ default: m.AdminDashboard })), __vite__mapDeps([32,1,2,3,4,5,6,7,8,9,16,17,33])));
-var SuperAdminScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SuperAdminScreen-CW2LpU3O.js").then((m) => ({ default: m.SuperAdminScreen })), __vite__mapDeps([34,1,2,3,4,5,6,7,8,9,16,17,33])));
-var AgencyManagementScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./AgencyManagementScreen-CLDgAp8n.js").then((m) => ({ default: m.AgencyManagementScreen })), __vite__mapDeps([35,1,2,3,4,5,6,7,8,9])));
-var PrivacyPolicyScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PrivacyPolicyScreen-C_dWjXzJ.js").then((m) => ({ default: m.PrivacyPolicyScreen })), __vite__mapDeps([36,1,2,3,4,5,6,7,8,9])));
-var TermsConditionsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./TermsConditionsScreen-DsuffG_c.js").then((m) => ({ default: m.TermsConditionsScreen })), __vite__mapDeps([37,1,2,3,4,5,6,7,8,9])));
-var DeleteAccountScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./DeleteAccountScreen-CDqhYWBN.js").then((m) => ({ default: m.DeleteAccountScreen })), __vite__mapDeps([38,1,2,3,4,5,6,7,8,9])));
+var RegisterScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./RegisterScreen-Cxr84Sv6.js").then((m) => ({ default: m.RegisterScreen })), __vite__mapDeps([0,1,2,3,4,5,6,7,8,9,10])));
+var SignInScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SignInScreen-Wsf5ibfd.js").then((m) => ({ default: m.SignInScreen })), __vite__mapDeps([11,1,2,3,4,5,6,7,8,9,10])));
+var LiveStreamScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LiveStreamScreen-CotltozW.js").then((m) => ({ default: m.LiveStreamScreen })), __vite__mapDeps([12,1,2,5,3,4,6,7,8,9,13,14,15,16,17,18])));
+var PKBattleScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PKBattleScreen-CtiYKswk.js").then((m) => ({ default: m.PKBattleScreen })), __vite__mapDeps([19,1,2,3,4,5,6,7,8,9])));
+var PartyRoomsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PartyRoomsScreen-kpcp8jQS.js").then((m) => ({ default: m.PartyRoomsScreen })), __vite__mapDeps([20,1,2,3,4,5,6,7,8,9,14,15,16,17,18,13])));
+var ChatScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./ChatScreen-BFrxijJa.js").then((m) => ({ default: m.ChatScreen })), __vite__mapDeps([21,1,2,3,4,5,6,7,8,9,13,18])));
+var VideoUploadScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./VideoUploadScreen-qsjBKO-y.js").then((m) => ({ default: m.VideoUploadScreen })), __vite__mapDeps([22,1,2,3,4,5,6,7,8,9,23])));
+var UserProfileScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./UserProfileScreen-dkCfhLGs.js").then((m) => ({ default: m.UserProfileScreen })), __vite__mapDeps([24,1,2,3,4,5,6,7,8,9])));
+var WalletScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./WalletScreen-DG7KMiuY.js").then((m) => ({ default: m.WalletScreen })), __vite__mapDeps([25,1,2,3,4,5,6,7,8,9])));
+var LevelSystemScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./LevelSystemScreen-Baou1Dj-.js").then((m) => ({ default: m.LevelSystemScreen })), __vite__mapDeps([26,1,2,3,4,5,6,7,8,9])));
+var NotificationsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./NotificationsScreen-RHYxpW7u.js").then((m) => ({ default: m.NotificationsScreen })), __vite__mapDeps([27,1,2,3,4,5,6,7,8,9])));
+var SearchScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SearchScreen-CPaIAC5K.js").then((m) => ({ default: m.SearchScreen })), __vite__mapDeps([28,1,2,3,4,5,6,7,8,9])));
+var SettingsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SettingsScreen-Jd8gLCCN.js").then((m) => ({ default: m.SettingsScreen })), __vite__mapDeps([29,1,2,3,4,5,6,7,8,9])));
+var MomentsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./MomentsScreen-D3xNB-6G.js").then((m) => ({ default: m.MomentsScreen })), __vite__mapDeps([30,1,2,3,4,5,6,7,8,9,15,16,17,13])));
+var StoreScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./StoreScreen-CaWk6Yya.js").then((m) => ({ default: m.StoreScreen })), __vite__mapDeps([31,1,2,3,4,5,6,7,8,9,23])));
+var AdminDashboard = (0, import_react.lazy)(() => __vitePreload(() => import("./AdminDashboard-Cmm-BtgI.js").then((m) => ({ default: m.AdminDashboard })), __vite__mapDeps([32,1,2,3,4,5,6,7,8,9,16,17,33])));
+var SuperAdminScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./SuperAdminScreen-DFk8HXWY.js").then((m) => ({ default: m.SuperAdminScreen })), __vite__mapDeps([34,1,2,3,4,5,6,7,8,9,16,17,33])));
+var AgencyManagementScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./AgencyManagementScreen-BmFIJ0C_.js").then((m) => ({ default: m.AgencyManagementScreen })), __vite__mapDeps([35,1,2,3,4,5,6,7,8,9])));
+var PrivacyPolicyScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./PrivacyPolicyScreen-Bi4f2b_9.js").then((m) => ({ default: m.PrivacyPolicyScreen })), __vite__mapDeps([36,1,2,3,4,5,6,7,8,9])));
+var TermsConditionsScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./TermsConditionsScreen-DfmW8Nv8.js").then((m) => ({ default: m.TermsConditionsScreen })), __vite__mapDeps([37,1,2,3,4,5,6,7,8,9])));
+var DeleteAccountScreen = (0, import_react.lazy)(() => __vitePreload(() => import("./DeleteAccountScreen-NHLOas__.js").then((m) => ({ default: m.DeleteAccountScreen })), __vite__mapDeps([38,1,2,3,4,5,6,7,8,9])));
 var AccountRecoveryScreen = (0, import_react.lazy)(() => __vitePreload(() => Promise.resolve().then(() => AccountRecoveryScreen_exports).then((m) => ({ default: m.AccountRecoveryScreen })), void 0));
 /**
 * Keeps native platform integrations (screen wake lock, FCM push setup, Android StatusBar & hardware back button)

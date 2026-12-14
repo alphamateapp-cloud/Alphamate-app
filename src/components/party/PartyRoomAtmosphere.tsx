@@ -568,19 +568,24 @@ export const PartyRoomAtmosphere: React.FC<PartyRoomAtmosphereProps> = ({
   theme = DEFAULT_PARTY_BACKGROUND_THEME,
   customBackgroundUrl,
 }) => {
-  const [imageError, setImageError] = useState(false);
+  const [customImageError, setCustomImageError] = useState(false);
+  const [themeImageError, setThemeImageError] = useState(false);
 
   const activeConfig =
     PARTY_BACKGROUND_CATALOG.find((item) => item.id === theme) || PARTY_BACKGROUND_CATALOG[0];
 
   const trimmedCustomUrl =
     typeof customBackgroundUrl === 'string' ? customBackgroundUrl.trim() : '';
-  const isCustomActive = Boolean(trimmedCustomUrl);
+  const isCustomActive = Boolean(trimmedCustomUrl) && !customImageError;
   const resolvedImageSrc = isCustomActive ? trimmedCustomUrl : activeConfig.imageUrl;
 
   useEffect(() => {
-    setImageError(false);
-  }, [theme, resolvedImageSrc]);
+    setCustomImageError(false);
+  }, [trimmedCustomUrl]);
+
+  useEffect(() => {
+    setThemeImageError(false);
+  }, [theme, activeConfig.imageUrl]);
 
   return (
     <div
@@ -594,13 +599,19 @@ export const PartyRoomAtmosphere: React.FC<PartyRoomAtmosphereProps> = ({
 
       {/* ACTIVE BACKGROUND ARTWORK LAYER (Custom Gallery Photo or PNG Themes) */}
       <div className="absolute inset-0 overflow-hidden">
-        {resolvedImageSrc && !imageError && (
+        {resolvedImageSrc && !(isCustomActive ? customImageError : themeImageError) && (
           <img
             key={`${isCustomActive ? 'custom' : activeConfig.id}-${resolvedImageSrc.slice(0, 80)}`}
             src={resolvedImageSrc}
             alt={isCustomActive ? 'Custom Party Room Background' : activeConfig.name}
             referrerPolicy="no-referrer"
-            onError={() => setImageError(true)}
+            onError={() => {
+              if (isCustomActive) {
+                setCustomImageError(true);
+              } else {
+                setThemeImageError(true);
+              }
+            }}
             className={`absolute inset-0 w-full h-full object-cover transition-all duration-700 ${
               isCustomActive ? 'brightness-[0.88] contrast-[1.04]' : activeConfig.imageClass
             }`}

@@ -1,11 +1,11 @@
 const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/vendor-agora-s_PzoQ8w.js","assets/rolldown-runtime-DQp2zzRu.js"])))=>i.map(i=>d[i]);
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { _r as require_react } from "./vendor-icons-CXYAPVy5.js";
-import { B as ALPHA_MATE_10_ANIMATED_GIFTS, E as deleteUnifiedGiftFromFirestore, F as unifiedGiftToGift, L as validateGiftSendOnServer, N as saveUnifiedGiftToFirestore, O as migrateLegacyGiftsToUnifiedCatalog, P as subscribeToUnifiedGiftCatalog, V as smartNetworkService, b as DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG, v as syncAdminGiftsCache, w as catalogGiftToAdvancedDraft } from "./giftMediaCache-CVCt622W.js";
+import { B as ALPHA_MATE_10_ANIMATED_GIFTS, E as deleteUnifiedGiftFromFirestore, F as unifiedGiftToGift, L as validateGiftSendOnServer, N as saveUnifiedGiftToFirestore, O as migrateLegacyGiftsToUnifiedCatalog, P as subscribeToUnifiedGiftCatalog, V as smartNetworkService, b as DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG, v as syncAdminGiftsCache, w as catalogGiftToAdvancedDraft } from "./giftMediaCache-CJS1WRgy.js";
 import { a as __vitePreload, i as PushNotifications, l as registerPlugin, o as Capacitor, s as CapacitorHttp } from "./vendor-capacitor-BGfyiHk1.js";
 import { $ as doc, B as orderBy, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, N as getDoc, Q as collection, W as query, X as arrayRemove, Y as writeBatch, Z as arrayUnion, _ as onIdTokenChanged, g as onAuthStateChanged, i as uploadBytes, j as addDoc, n as getStorage, o as httpsCallable, q as updateDoc, r as ref, rt as serverTimestamp, t as getDownloadURL, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
-import { $t as calculateGiftProgression, A as handleSnapshotListenerError, At as subscribeToLiveStreams, Bt as syncPartyRoomToFirestore, C as functions, Ct as subscribeToAllHostAgencyRequests, D as getUserProfileFromFirestore, Dt as subscribeToGiftTransactions, E as getHostPartySettingsFromFirestore, F as isFirebaseUserVerified, G as markFirestoreNotificationRead, H as linkOrSetUserPassword, I as isFirestoreQuotaExceeded, It as subscribeToUserNotifications, J as purgeStaleHostCardsInFirestore, Jt as updatePartyRoomSeat, Kt as updatePartyRoomFields, L as isFirestoreQuotaExceededError, Lt as subscribeToUserProfile, M as hydrateFirebaseUserOnDefaultAuth, Nt as subscribeToMyHostAgencyRequests, O as handleBackgroundWriteError, P as isDiscoveryCardExpired, Pt as subscribeToPartyRooms, Q as registerWithEmail, R as isGoogleSignInCancelledError, Rt as subscribeToUserWalletTransactions, S as findRealUserInFirestore, Sn as firebase_applet_config_default, St as subscribeToAllAgencyApplications, T as getCanonicalPartyRoomId, Tt as subscribeToBroadAdminConfig, U as logoutUser, Ut as transferAgencyCoinsAtomicInFirestore, Vt as syncUserProfileToFirestore, W as markAllFirestoreNotificationsRead, Wt as updateApprovedAgencySettingsInFirestore, X as recoverFirestoreNetwork, Xt as updateUserNotificationPreferencesFirestore, Y as recoverAccountLifecycleFirestore, Z as registerPartySeatSyncPublisher, _ as exchangeDiamondsToCoinsFirestore, _n as resolveUserBlueTickVerified, _t as submitPermanentDeletionRequestFirestore, at as sendFirestoreNotification, b as fetchLiveStreamFromServer, bt as subscribeToAgencyOwnerHostRequests, c as adminReviewAgencyApplicationInFirestore, cn as resolveCanonicalAgencyBalance, ct as serializeFirebaseUserBlob, d as clearDefaultAuthCurrentUser, dt as signInWithFirebaseCustomToken, et as reloadCurrentFirebaseUser, f as clearFirestoreQuotaExceeded, fn as markAdminActionItemRead, ft as signInWithGoogle, g as deletePartyRoomFromFirestore, gt as submitHostAgencyRequestToFirestore, h as deleteLiveStreamFromFirestore, hn as parseFirestoreTimestampMs, i as OperationType, j as hasFirebasePasswordProvider, jt as subscribeToMyAgencyApplications, k as handleFirestoreError, l as auth, ln as buildProfileTransitionNotifications, m as db, mn as parseAdminModerationState, mt as submitAgencyApplicationToFirestore, nt as reviewHostAgencyRequestInFirestore, o as adminAllocateAgencyCoinsInFirestore, p as consumeGoogleRedirectResult, pn as mergeAndDeduplicateNotifications, pt as submitAccountDeactivationFirestore, q as notifyFirestoreQuotaExceeded, rn as getLevelProgressStats, sn as buildIdempotentTxId, tn as getEffectiveCoinsSpent, tt as resendVerificationEmail, u as checkUsernameAvailabilityFirestore, ut as signInWithEmail, v as executeSixtyFortyGiftTransaction, vn as resolveUserGreenTickVerified, wt as subscribeToApprovedAgencies, x as fetchPartyRoomFromServer, xn as sanitizeAvatarString, xt as subscribeToAgencyTransactions, y as fetchBroadcastRecipientIds, yn as subscribeToUserAdminActionCollections, yt as subscribeToAgencyHostMembers, z as isLegacyErrorCardId, zt as syncLiveStreamToFirestore } from "./firebase-BYPit3nW.js";
-import { _ as loadLocalLeaderboardOverrides, b as syncUserTimeSpentToLeaderboard, h as getPreviousMonthKey, i as fetchMonthlyLeaderboardOnce, m as getCurrentWeekKey, n as applyLocalLeaderboardTime, p as getCurrentMonthKey, r as buildMergedLeaderboardList, t as applyLocalLeaderboardGift, v as pruneExpiredLocalLeaderboardMonths, y as subscribeToMonthlyLeaderboard } from "./leaderboardService-Dl_6TSKR.js";
+import { $t as calculateGiftProgression, A as handleSnapshotListenerError, At as subscribeToLiveStreams, Bt as syncPartyRoomToFirestore, C as functions, Ct as subscribeToAllHostAgencyRequests, D as getUserProfileFromFirestore, Dt as subscribeToGiftTransactions, E as getHostPartySettingsFromFirestore, F as isFirebaseUserVerified, G as markFirestoreNotificationRead, H as linkOrSetUserPassword, I as isFirestoreQuotaExceeded, It as subscribeToUserNotifications, J as purgeStaleHostCardsInFirestore, Jt as updatePartyRoomSeat, Kt as updatePartyRoomFields, L as isFirestoreQuotaExceededError, Lt as subscribeToUserProfile, M as hydrateFirebaseUserOnDefaultAuth, Nt as subscribeToMyHostAgencyRequests, O as handleBackgroundWriteError, P as isDiscoveryCardExpired, Pt as subscribeToPartyRooms, Q as registerWithEmail, R as isGoogleSignInCancelledError, Rt as subscribeToUserWalletTransactions, S as findRealUserInFirestore, Sn as firebase_applet_config_default, St as subscribeToAllAgencyApplications, T as getCanonicalPartyRoomId, Tt as subscribeToBroadAdminConfig, U as logoutUser, Ut as transferAgencyCoinsAtomicInFirestore, Vt as syncUserProfileToFirestore, W as markAllFirestoreNotificationsRead, Wt as updateApprovedAgencySettingsInFirestore, X as recoverFirestoreNetwork, Xt as updateUserNotificationPreferencesFirestore, Y as recoverAccountLifecycleFirestore, Z as registerPartySeatSyncPublisher, _ as exchangeDiamondsToCoinsFirestore, _n as resolveUserBlueTickVerified, _t as submitPermanentDeletionRequestFirestore, at as sendFirestoreNotification, b as fetchLiveStreamFromServer, bt as subscribeToAgencyOwnerHostRequests, c as adminReviewAgencyApplicationInFirestore, cn as resolveCanonicalAgencyBalance, ct as serializeFirebaseUserBlob, d as clearDefaultAuthCurrentUser, dt as signInWithFirebaseCustomToken, et as reloadCurrentFirebaseUser, f as clearFirestoreQuotaExceeded, fn as markAdminActionItemRead, ft as signInWithGoogle, g as deletePartyRoomFromFirestore, gt as submitHostAgencyRequestToFirestore, h as deleteLiveStreamFromFirestore, hn as parseFirestoreTimestampMs, i as OperationType, j as hasFirebasePasswordProvider, jt as subscribeToMyAgencyApplications, k as handleFirestoreError, l as auth, ln as buildProfileTransitionNotifications, m as db, mn as parseAdminModerationState, mt as submitAgencyApplicationToFirestore, nt as reviewHostAgencyRequestInFirestore, o as adminAllocateAgencyCoinsInFirestore, p as consumeGoogleRedirectResult, pn as mergeAndDeduplicateNotifications, pt as submitAccountDeactivationFirestore, q as notifyFirestoreQuotaExceeded, rn as getLevelProgressStats, sn as buildIdempotentTxId, tn as getEffectiveCoinsSpent, tt as resendVerificationEmail, u as checkUsernameAvailabilityFirestore, ut as signInWithEmail, v as executeSixtyFortyGiftTransaction, vn as resolveUserGreenTickVerified, wt as subscribeToApprovedAgencies, x as fetchPartyRoomFromServer, xn as sanitizeAvatarString, xt as subscribeToAgencyTransactions, y as fetchBroadcastRecipientIds, yn as subscribeToUserAdminActionCollections, yt as subscribeToAgencyHostMembers, z as isLegacyErrorCardId, zt as syncLiveStreamToFirestore } from "./firebase-Brnq1lIQ.js";
+import { _ as loadLocalLeaderboardOverrides, b as syncUserTimeSpentToLeaderboard, h as getPreviousMonthKey, i as fetchMonthlyLeaderboardOnce, m as getCurrentWeekKey, n as applyLocalLeaderboardTime, p as getCurrentMonthKey, r as buildMergedLeaderboardList, t as applyLocalLeaderboardGift, v as pruneExpiredLocalLeaderboardMonths, y as subscribeToMonthlyLeaderboard } from "./leaderboardService-DFCvNn2A.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
 // src/utils/imageHd.ts
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
@@ -12958,13 +12958,47 @@ function getTimestampMillis(val) {
 	}
 	return 0;
 }
+async function compressImageForUpload(file, maxDimension = 1440, quality = .86) {
+	if (typeof window === "undefined" || typeof document === "undefined") return file;
+	if (file.type === "image/gif" || file.size <= 1258291.2) return file;
+	try {
+		const dataUrl = await new Promise((resolve, reject) => {
+			const reader = new FileReader();
+			reader.onload = () => resolve(String(reader.result || ""));
+			reader.onerror = () => reject(/* @__PURE__ */ new Error("Failed to read image"));
+			reader.readAsDataURL(file);
+		});
+		const img = await new Promise((resolve, reject) => {
+			const el = new Image();
+			el.onload = () => resolve(el);
+			el.onerror = () => reject(/* @__PURE__ */ new Error("Failed to decode image"));
+			el.src = dataUrl;
+		});
+		const maxSide = Math.max(img.width || 1, img.height || 1);
+		const scale = Math.min(1, maxDimension / maxSide);
+		const canvas = document.createElement("canvas");
+		canvas.width = Math.max(1, Math.round(img.width * scale));
+		canvas.height = Math.max(1, Math.round(img.height * scale));
+		const ctx = canvas.getContext("2d");
+		if (!ctx) return file;
+		ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+		const blob = await new Promise((resolve) => canvas.toBlob((b) => resolve(b), "image/jpeg", quality));
+		return blob && blob.size > 0 && blob.size < file.size ? blob : file;
+	} catch {
+		return file;
+	}
+}
 async function uploadPartyRoomCover(file) {
 	const me = uid();
 	if (!file.type.startsWith("image/")) throw new Error("Please choose an image file.");
-	if (file.size > 5242880) throw new Error("Room cover must be 5 MB or smaller.");
-	const path = `partyRoomCovers/${me}/${Date.now()}_${safeChatIdSegment(file.name)}`;
+	if (file.size > 12582912) throw new Error("Image must be 12 MB or smaller.");
+	const uploadBody = await compressImageForUpload(file);
+	const contentType = uploadBody instanceof File ? file.type : uploadBody.type || "image/jpeg";
+	const ext = contentType === "image/png" ? "png" : contentType === "image/webp" ? "webp" : contentType === "image/gif" ? "gif" : "jpg";
+	const baseName = safeChatIdSegment(file.name.replace(/\.[^.]+$/, "")) || "bg";
+	const path = `partyRoomCovers/${me}/${Date.now()}_${baseName}.${ext}`;
 	const objectRef = ref(storage, path);
-	await uploadBytes(objectRef, file, { contentType: file.type });
+	await uploadBytes(objectRef, uploadBody, { contentType });
 	return getDownloadURL(objectRef);
 }
 function mapDocToChatProfile(id, data) {
@@ -14538,8 +14572,8 @@ var AppProvider = ({ children }) => {
 				...r,
 				lastSeenAtMs: Math.max(Number(r.lastSeenAtMs || 0), r._localReceivedAtMs)
 			} : r;
-			if (isDiscoveryCardExpired(effectiveCandidate, 28e3, now)) return null;
-			if (typeof r._localReceivedAtMs === "number" && now - r._localReceivedAtMs > 33e3) return null;
+			if (isDiscoveryCardExpired(effectiveCandidate, 9e4, now)) return null;
+			if (typeof r._localReceivedAtMs === "number" && now - r._localReceivedAtMs > 95e3) return null;
 			const { _localReceivedAtMs, ...clean } = r;
 			return {
 				...clean,
@@ -14560,8 +14594,8 @@ var AppProvider = ({ children }) => {
 				...s,
 				lastSeenAtMs: Math.max(Number(s.lastSeenAtMs || 0), s._localReceivedAtMs)
 			} : s;
-			if (isDiscoveryCardExpired(effectiveCandidate, 28e3, now)) return null;
-			if (typeof s._localReceivedAtMs === "number" && now - s._localReceivedAtMs > 33e3) return null;
+			if (isDiscoveryCardExpired(effectiveCandidate, 75e3, now)) return null;
+			if (typeof s._localReceivedAtMs === "number" && now - s._localReceivedAtMs > 8e4) return null;
 			const { _localReceivedAtMs, ...clean } = s;
 			return {
 				...clean,
@@ -14591,10 +14625,16 @@ var AppProvider = ({ children }) => {
 				const wsHasNewerSeats = Array.isArray(raw.seats) && raw.seats.length > 0 && rawSeatVer > existingSeatVer;
 				const wsIndicatesHostLeft = raw.isHostPresent === false && rawTs >= existingTs - 2e3;
 				const resolvedIsHostPresent = wsIndicatesHostLeft ? false : rawTs >= existingTs && typeof raw.isHostPresent === "boolean" ? raw.isHostPresent : existing?.isHostPresent;
+				const rawBgTs = Number(raw.backgroundUpdatedAtMs || 0);
+				const existingBgTs = Number(existing?.backgroundUpdatedAtMs || 0);
+				const wsHasNewerBg = rawBgTs > existingBgTs || rawBgTs === existingBgTs && rawTs > existingTs && (raw.customBackgroundUrl !== void 0 || raw.backgroundTheme !== void 0);
 				const mergedCandidate = existing ? {
 					...raw,
 					...existing,
 					title: rawTs >= existingTs && typeof raw.title === "string" && raw.title.trim() ? raw.title : existing.title,
+					backgroundTheme: wsHasNewerBg && typeof raw.backgroundTheme === "string" && raw.backgroundTheme.trim() ? raw.backgroundTheme : existing.backgroundTheme,
+					customBackgroundUrl: wsHasNewerBg && typeof raw.customBackgroundUrl === "string" ? raw.customBackgroundUrl : existing.customBackgroundUrl,
+					backgroundUpdatedAtMs: Math.max(existingBgTs, rawBgTs) || void 0,
 					seats: wsHasNewerSeats ? raw.seats : existing.seats,
 					seatVersion: Math.max(existingSeatVer, rawSeatVer),
 					activeViewers: rawTs >= existingTs && typeof raw.activeViewers === "number" ? raw.activeViewers : existing.activeViewers,
@@ -14652,9 +14692,18 @@ var AppProvider = ({ children }) => {
 				const freshSeatVer = Number(fresh.seatVersion || 0);
 				const currentHasSeatedUsers = Array.isArray(currentActive.seats) && currentActive.seats.some((s) => Boolean(s?.user?.id));
 				const freshHasEmptySeatsUnversioned = freshSeatVer === 0 && currentHasSeatedUsers && (!Array.isArray(fresh.seats) || !fresh.seats.some((s) => Boolean(s?.user?.id)));
-				if (seatMutationInFlightRef.current.has(currentActive.id) || currentSeatVer > 0 && freshSeatVer < currentSeatVer || freshHasEmptySeatsUnversioned || freshSeatVer === currentSeatVer && freshTs < currentTs) return {
+				const isStaleSeatsSnapshot = seatMutationInFlightRef.current.has(currentActive.id) || currentSeatVer > 0 && freshSeatVer < currentSeatVer || freshHasEmptySeatsUnversioned || freshSeatVer === currentSeatVer && freshTs < currentTs;
+				const currentBgTs = Number(currentActive.backgroundUpdatedAtMs || 0);
+				const freshBgTs = Number(fresh.backgroundUpdatedAtMs || 0);
+				const bgFields = sameSession && currentBgTs > 0 && freshBgTs < currentBgTs ? {
+					backgroundTheme: currentActive.backgroundTheme,
+					customBackgroundUrl: currentActive.customBackgroundUrl,
+					backgroundUpdatedAtMs: currentBgTs
+				} : { backgroundUpdatedAtMs: Math.max(currentBgTs, freshBgTs) || void 0 };
+				if (isStaleSeatsSnapshot) return {
 					...currentActive,
 					...fresh,
+					...bgFields,
 					seats: currentActive.seats,
 					seatVersion: Math.max(currentSeatVer, freshSeatVer),
 					...mergedGiftCoins ? { participantGiftCoins: mergedGiftCoins } : {},
@@ -14663,6 +14712,7 @@ var AppProvider = ({ children }) => {
 				return {
 					...currentActive,
 					...fresh,
+					...bgFields,
 					seatVersion: Math.max(currentSeatVer, freshSeatVer),
 					...mergedGiftCoins ? { participantGiftCoins: mergedGiftCoins } : {}
 				};
@@ -14815,7 +14865,7 @@ var AppProvider = ({ children }) => {
 			const localNow = Date.now();
 			for (const id of Array.from(wsPartyMap.keys())) if (!activeIds.has(id) && !isFirestoreQuotaExceeded()) {
 				const item = wsPartyMap.get(id);
-				if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > 25e3) wsPartyMap.delete(id);
+				if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > 9e4) wsPartyMap.delete(id);
 			}
 			mergeAndPublishRooms();
 		});
@@ -14825,7 +14875,7 @@ var AppProvider = ({ children }) => {
 			const localNow = Date.now();
 			for (const id of Array.from(wsLiveMap.keys())) if (!activeIds.has(id) && !isFirestoreQuotaExceeded()) {
 				const item = wsLiveMap.get(id);
-				if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > 25e3) wsLiveMap.delete(id);
+				if (item?._localReceivedAtMs && localNow - item._localReceivedAtMs > 75e3) wsLiveMap.delete(id);
 			}
 			mergeAndPublishStreams();
 		});
@@ -14841,7 +14891,8 @@ var AppProvider = ({ children }) => {
 				const keep = Boolean(normalizePartyItem(raw, now));
 				if (!keep) {
 					roomsChanged = true;
-					if (myUid && raw?.host?.id === myUid && !isFirestoreQuotaExceeded()) deletePartyRoomFromFirestore(raw.id, raw.sessionId).catch(() => {});
+					const isMyCurrentlyOpenParty = activePartyRoomRef.current?.id === raw?.id;
+					if (myUid && raw?.host?.id === myUid && !isMyCurrentlyOpenParty && !isFirestoreQuotaExceeded()) deletePartyRoomFromFirestore(raw.id, raw.sessionId).catch(() => {});
 				}
 				return keep;
 			});
@@ -14854,7 +14905,8 @@ var AppProvider = ({ children }) => {
 				const keep = Boolean(normalizeLiveItem(raw, now));
 				if (!keep) {
 					streamsChanged = true;
-					if (myUid && raw?.host?.id === myUid && !isFirestoreQuotaExceeded()) deleteLiveStreamFromFirestore(raw.id).catch(() => {});
+					const isMyCurrentlyOpenStream = activeStreamIdRef.current === raw?.id;
+					if (myUid && raw?.host?.id === myUid && !isMyCurrentlyOpenStream && !isFirestoreQuotaExceeded()) deleteLiveStreamFromFirestore(raw.id).catch(() => {});
 				}
 				return keep;
 			});
@@ -18789,7 +18841,7 @@ var AppProvider = ({ children }) => {
 		}
 		const uid = auth.currentUser?.uid || currentUser.id;
 		const isOwnerHost = Boolean(uid && room.host?.id === uid);
-		if (!isOwnerHost && isDiscoveryCardExpired(room, 28e3, Date.now())) {
+		if (!isOwnerHost && isDiscoveryCardExpired(room, 9e4, Date.now())) {
 			setPartyRooms((prev) => prev.filter((r) => r.id !== room.id));
 			return;
 		}
@@ -18828,6 +18880,9 @@ var AppProvider = ({ children }) => {
 				host: nextRoom.host,
 				title: nextRoom.title,
 				level: nextRoom.level,
+				backgroundTheme: nextRoom.backgroundTheme,
+				customBackgroundUrl: nextRoom.customBackgroundUrl || "",
+				...typeof nextRoom.backgroundUpdatedAtMs === "number" ? { backgroundUpdatedAtMs: nextRoom.backgroundUpdatedAtMs } : {},
 				isActive: true,
 				isHostPresent: true,
 				ownerAway: false,
@@ -19062,6 +19117,7 @@ var AppProvider = ({ children }) => {
 		const hostSettings = await getHostPartySettingsFromFirestore(firebaseUid).catch(() => null);
 		const hydratedModerators = Array.from(/* @__PURE__ */ new Set([...Array.isArray(room.moderatorIds) ? room.moderatorIds : [], ...Array.isArray(hostSettings?.permanentModeratorIds) ? hostSettings.permanentModeratorIds : []])).filter((id) => typeof id === "string" && id.trim() && id !== firebaseUid).slice(0, 10);
 		const hydratedCustomBg = room.customBackgroundUrl !== void 0 ? room.customBackgroundUrl : hostSettings?.customBackgroundUrl || "";
+		const bgUpdatedAtMs = Date.now();
 		const normalizedRoom = {
 			...room,
 			id: canonicalId,
@@ -19077,6 +19133,7 @@ var AppProvider = ({ children }) => {
 			kickedUserIds: [],
 			blockedUserIds: [],
 			customBackgroundUrl: hydratedCustomBg,
+			backgroundUpdatedAtMs: bgUpdatedAtMs,
 			isPrivate: Boolean(room.isPrivate),
 			...typeof room.passwordVersion === "number" ? { passwordVersion: room.passwordVersion } : {},
 			seats: cleanSeats,
@@ -19181,6 +19238,21 @@ var AppProvider = ({ children }) => {
 			return false;
 		}
 	};
+	const updateActivePartyRoomBackground = (0, import_react.useCallback)((roomId, patch) => {
+		if (!roomId) return;
+		const nextTs = typeof patch.backgroundUpdatedAtMs === "number" && Number.isFinite(patch.backgroundUpdatedAtMs) ? patch.backgroundUpdatedAtMs : Date.now();
+		const applyPatch = (room) => {
+			if (Number(room.backgroundUpdatedAtMs || 0) > nextTs) return room;
+			return {
+				...room,
+				...typeof patch.backgroundTheme === "string" && patch.backgroundTheme.trim() ? { backgroundTheme: patch.backgroundTheme } : {},
+				...patch.customBackgroundUrl !== void 0 ? { customBackgroundUrl: patch.customBackgroundUrl } : {},
+				backgroundUpdatedAtMs: nextTs
+			};
+		};
+		setActivePartyRoom((prev) => prev && prev.id === roomId ? applyPatch(prev) : prev);
+		setPartyRooms((prev) => prev.map((r) => r.id === roomId ? applyPatch(r) : r));
+	}, []);
 	const toggleSeat = async (seatIndex, options) => {
 		if (!activePartyRoom || !currentUser?.id) return {
 			success: false,
@@ -20234,6 +20306,7 @@ var AppProvider = ({ children }) => {
 			createPartyRoom,
 			updateActivePartyRoomLevel,
 			updateActivePartyRoomTitle,
+			updateActivePartyRoomBackground,
 			toggleSeat,
 			applyAuthoritativePartySeats,
 			userSeatIndex,

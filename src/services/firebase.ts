@@ -1495,6 +1495,9 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
           room.customBackgroundUrl.startsWith('/uploads/party-backgrounds/'))
           ? room.customBackgroundUrl.slice(0, 2048)
           : '',
+      ...(typeof room.backgroundUpdatedAtMs === 'number' && Number.isFinite(room.backgroundUpdatedAtMs)
+        ? { backgroundUpdatedAtMs: room.backgroundUpdatedAtMs }
+        : { backgroundUpdatedAtMs: Date.now() }),
       seatTheme: room.seatTheme || 'royal_gold_diya',
       nowPlaying: room.nowPlaying || '',
       isMusicPlaying: typeof room.isMusicPlaying === 'boolean' ? room.isMusicPlaying : false,
@@ -1633,6 +1636,14 @@ export async function updatePartyRoomFields(roomId: string, fields: Record<strin
         ? trimmedBg.slice(0, 2048)
         : '';
   }
+  if (
+    Object.prototype.hasOwnProperty.call(safeFields, 'customBackgroundUrl') ||
+    Object.prototype.hasOwnProperty.call(safeFields, 'backgroundTheme')
+  ) {
+    if (typeof safeFields.backgroundUpdatedAtMs !== 'number' || !Number.isFinite(safeFields.backgroundUpdatedAtMs)) {
+      safeFields.backgroundUpdatedAtMs = Date.now();
+    }
+  }
   try {
     await updateDoc(doc(db, 'partyRooms', roomId), stripUndefinedFields({
       ...safeFields,
@@ -1734,7 +1745,7 @@ export async function deletePartyRoomFromFirestore(roomId: string, sessionId?: s
 }
 
 export const HOST_LEFT_AUTO_CLOSE_MS = 5_000;
-export const PARTY_ROOM_STALE_MS = 28_000;
+export const PARTY_ROOM_STALE_MS = 90_000;
 
 export function getCardServerHeartbeatMs(raw: any): number | null {
   if (!raw) return null;
@@ -1761,11 +1772,27 @@ export function isDiscoveryCardExpired(raw: any, staleMs: number, now: number = 
     return true;
   }
 
+  // Respect Host background protection grace window (never expire active room while host app is minimized)
+  const hostBgGraceUntilMs =
+    typeof raw.hostBackgroundGraceUntilMs === 'number' && Number.isFinite(raw.hostBackgroundGraceUntilMs)
+      ? raw.hostBackgroundGraceUntilMs
+      : 0;
+  if (hostBgGraceUntilMs > now) {
+    return false;
+  }
+
+  // Respect Party Room Continuity: when original owner steps away while Acting Host or viewers remain,
+  // room stays active with ownerAway: true and autoCloseAtMs: null — NEVER expire it after 5s!
+  const isContinuityRoom =
+    raw.ownerAway === true &&
+    autoCloseAtMs === null &&
+    (Boolean(raw.actingHostId) || Number(raw.activeViewers || 0) > 0);
+
   const hostLeftAtMs =
     typeof raw.hostLeftAtMs === 'number' && Number.isFinite(raw.hostLeftAtMs) && raw.hostLeftAtMs > 0
       ? raw.hostLeftAtMs
       : null;
-  if (raw.isHostPresent === false) {
+  if (raw.isHostPresent === false && !isContinuityRoom) {
     if (hostLeftAtMs !== null) {
       if (now - hostLeftAtMs >= HOST_LEFT_AUTO_CLOSE_MS) return true;
     } else if (autoCloseAtMs === null) {
@@ -1787,7 +1814,7 @@ export function isDiscoveryCardExpired(raw: any, staleMs: number, now: number = 
   if (!clientTs || !Number.isFinite(clientTs)) {
     return true;
   }
-  if (now - clientTs > staleMs + 15_000) {
+  if (now - clientTs > staleMs + 20_000) {
     return true;
   }
   return false;
@@ -1823,7 +1850,15 @@ export function subscribeToPartyRooms(onUpdate: (rooms: any[]) => void) {
           raw?.roomStatus === 'ended' ||
           isDiscoveryCardExpired(raw, PARTY_ROOM_STALE_MS, now)
         ) {
-          if (myUid && hostId === myUid && !isFirestoreQuotaExceeded()) {
+          // Only auto-purge our own genuinely dead/abandoned cards (>3 min stale or explicitly ended),
+          // NEVER self-delete an active room during a brief network hiccup or background switch!
+          const veryStale = isDiscoveryCardExpired(raw, PARTY_ROOM_STALE_MS * 2.5, now);
+          if (
+            myUid &&
+            hostId === myUid &&
+            !isFirestoreQuotaExceeded() &&
+            (isLegacyErrorCardId(id) || raw?.isActive !== true || raw?.roomStatus === 'ended' || veryStale)
+          ) {
             deleteDoc(doc(db, 'partyRooms', id)).catch(() => {});
           }
           return;
@@ -2622,7 +2657,7 @@ export async function saveBroadAdminConfigToFirestore(config: {
 // REAL-TIME LIVE STREAMS (SOLO & PK BROADCASTS)
 // =========================================================================
 
-export const LIVE_STREAM_STALE_MS = 28_000;
+export const LIVE_STREAM_STALE_MS = 75_000;
 
 /**
  * Sync active Live Stream to Firestore ONLY with verified SFU session metadata
@@ -2863,7 +2898,13 @@ export function subscribeToLiveStreams(onUpdate: (streams: any[]) => void) {
           !hasActiveSession ||
           isDiscoveryCardExpired(s, LIVE_STREAM_STALE_MS, now)
         ) {
-          if (myUid && hostId === myUid && !isFirestoreQuotaExceeded()) {
+          const veryStale = isDiscoveryCardExpired(s, LIVE_STREAM_STALE_MS * 2.5, now);
+          if (
+            myUid &&
+            hostId === myUid &&
+            !isFirestoreQuotaExceeded() &&
+            (isLegacyErrorCardId(s.id) || s.isActive !== true || !hasActiveSession || veryStale)
+          ) {
             deleteDoc(doc(db, 'liveStreams', s.id)).catch(() => {});
           }
           return;

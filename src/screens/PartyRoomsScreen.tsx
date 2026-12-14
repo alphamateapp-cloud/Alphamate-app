@@ -31,7 +31,7 @@ import {
   SeatEmojiFloater,
   SeatEmojiPickerModal,
 } from '../components/party/PartySeatEmojiOverlay';
-import { deleteDoc, doc, updateDoc } from 'firebase/firestore';
+import { deleteDoc, doc, onSnapshot, updateDoc } from 'firebase/firestore';
 import {
   PartyRoomAtmosphere,
   PartyBackgroundTheme,
@@ -291,6 +291,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     createPartyRoom,
     updateActivePartyRoomLevel,
     updateActivePartyRoomTitle,
+    updateActivePartyRoomBackground,
     toggleSeat,
     applyAuthoritativePartySeats,
     userSeatIndex,
@@ -478,6 +479,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const customPartyBgInputRef = useRef<HTMLInputElement>(null);
   const createCustomBgInputRef = useRef<HTMLInputElement>(null);
   const hostLiveCoverInputRef = useRef<HTMLInputElement>(null);
+  const customBgUploadSeqRef = useRef<number>(0);
+  const pendingCustomBgUploadRef = useRef<Promise<string | null> | null>(null);
+  const lastBgSignalAtRef = useRef<number>(0);
+  const activePartySessionIdRef = useRef<string | undefined>(activePartyRoom?.sessionId);
+  activePartySessionIdRef.current = activePartyRoom?.sessionId;
 
   // Subscribe to real-time Gift Boxes inside the active Party Room
   useEffect(() => {
@@ -555,23 +561,47 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   ]);
 
   const handleClearCustomPartyBg = () => {
+    customBgUploadSeqRef.current += 1;
+    pendingCustomBgUploadRef.current = null;
+    setIsUploadingCustomBg(false);
     setCustomPartyBg(null);
     try {
       window.localStorage.removeItem('alphamate_custom_party_bg');
     } catch {}
+    const myEffectiveUid = auth.currentUser?.uid || currentUser.id;
     const isRoomMod =
       !!activePartyRoom &&
-      (activePartyRoom.host?.id === currentUser.id ||
-        (activePartyRoom.moderatorIds || []).includes(currentUser.id));
+      (activePartyRoom.host?.id === myEffectiveUid ||
+        (activePartyRoom.isHostPresent === false && activePartyRoom.actingHostId === myEffectiveUid) ||
+        (activePartyRoom.moderatorIds || []).includes(myEffectiveUid));
     if (activePartyRoom?.id && isRoomMod) {
-      updatePartyRoomFields(activePartyRoom.id, { customBackgroundUrl: '' }).catch(() => {});
+      const nowMs = Date.now();
+      lastBgSignalAtRef.current = nowMs;
+      updateActivePartyRoomBackground(activePartyRoom.id, {
+        backgroundTheme: roomBackground,
+        customBackgroundUrl: '',
+        backgroundUpdatedAtMs: nowMs,
+      });
+      updatePartyRoomFields(activePartyRoom.id, {
+        customBackgroundUrl: '',
+        backgroundTheme: roomBackground,
+        backgroundUpdatedAtMs: nowMs,
+      }).catch(() => {});
       realtimeSocket.sendRoomSignal('party', activePartyRoom.id, {
         type: 'party_background_sync',
         customBackgroundUrl: '',
         backgroundTheme: roomBackground,
-        updatedAtMs: Date.now(),
+        updatedAtMs: nowMs,
       });
-      if (activePartyRoom.host?.id === (auth.currentUser?.uid || currentUser.id)) {
+      realtimeSocket.announcePartyRoom({
+        id: activePartyRoom.id,
+        ...(activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {}),
+        backgroundTheme: roomBackground,
+        customBackgroundUrl: '',
+        backgroundUpdatedAtMs: nowMs,
+        lastSeenAtMs: nowMs,
+      });
+      if (activePartyRoom.host?.id === myEffectiveUid) {
         saveHostPartySettingsToFirestore(activePartyRoom.host.id, {
           customBackgroundUrl: '',
           backgroundTheme: roomBackground,
@@ -588,22 +618,30 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       showToast('Please choose an image from your gallery.');
       return;
     }
-    if (file.size > 8 * 1024 * 1024) {
-      showToast('Background image must be 8 MB or smaller.');
+    if (file.size > 12 * 1024 * 1024) {
+      showToast('Background image must be 12 MB or smaller.');
       return;
     }
 
+    const uploadSeq = ++customBgUploadSeqRef.current;
+    let cloudResolved = false;
     const activeRoomId = activePartyRoom?.id || null;
+    const activeRoomSessionId = activePartyRoom?.sessionId;
+    const activeHostId = activePartyRoom?.host?.id || '';
+    const myEffectiveUid = auth.currentUser?.uid || currentUser.id;
     const isRoomMod =
       !!activePartyRoom &&
-      (activePartyRoom.host?.id === currentUser.id ||
-        (activePartyRoom.moderatorIds || []).includes(currentUser.id));
+      (activeHostId === myEffectiveUid ||
+        (activePartyRoom.isHostPresent === false && activePartyRoom.actingHostId === myEffectiveUid) ||
+        (activePartyRoom.moderatorIds || []).includes(myEffectiveUid));
 
-    // 1. Instant local preview so the background appears immediately without waiting
+    // 1. Instant local preview (guarded by uploadSeq & cloudResolved so it NEVER overwrites the cloud URL)
     const reader = new FileReader();
     reader.onload = () => {
+      if (uploadSeq !== customBgUploadSeqRef.current || cloudResolved) return;
       const img = new Image();
       img.onload = () => {
+        if (uploadSeq !== customBgUploadSeqRef.current || cloudResolved) return;
         try {
           const maxDim = 1280;
           const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
@@ -614,10 +652,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           if (!ctx) return;
           ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
           const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
-          setCustomPartyBg(dataUrl);
-          try {
-            window.localStorage.setItem('alphamate_custom_party_bg', dataUrl);
-          } catch {}
+          if (uploadSeq === customBgUploadSeqRef.current && !cloudResolved) {
+            setCustomPartyBg(dataUrl);
+          }
         } catch {
           // Ignore canvas preview fallback errors; cloud upload still runs
         }
@@ -626,40 +663,80 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     };
     reader.readAsDataURL(file);
 
-    // 2. Upload to Alpha Mate backend (synced across ALL participants) with Firebase Storage fallback
+    // 2. Upload FIRST to persistent global Firebase Storage CDN (visible across all Web & Android clients),
+    //    falling back to Alpha Mate backend upload if Storage is unavailable.
     setIsUploadingCustomBg(true);
-    const uploadPromise = uploadPartyBackgroundToBackend(file, activeRoomId || undefined).catch(() =>
-      uploadPartyRoomCover(file)
-    );
-    uploadPromise
+    const uploadPromise: Promise<string | null> = uploadPartyRoomCover(file)
+      .catch(() => uploadPartyBackgroundToBackend(file, activeRoomId || undefined))
       .then((uploadedUrl) => {
         const resolvedUrl = resolvePartyMediaUrl(uploadedUrl);
+        if (!resolvedUrl) {
+          throw new Error('Could not generate a reachable background URL.');
+        }
+        cloudResolved = true;
+        if (uploadSeq !== customBgUploadSeqRef.current) {
+          return null;
+        }
         setCustomPartyBg(resolvedUrl);
+        try {
+          window.localStorage.setItem('alphamate_custom_party_bg', resolvedUrl);
+        } catch {}
         if (activeRoomId && isRoomMod) {
-          updatePartyRoomFields(activeRoomId, { customBackgroundUrl: resolvedUrl }).catch(() => {});
+          const nowMs = Date.now();
+          lastBgSignalAtRef.current = nowMs;
+          updateActivePartyRoomBackground(activeRoomId, {
+            backgroundTheme: roomBackground,
+            customBackgroundUrl: resolvedUrl,
+            backgroundUpdatedAtMs: nowMs,
+          });
+          updatePartyRoomFields(activeRoomId, {
+            customBackgroundUrl: resolvedUrl,
+            backgroundTheme: roomBackground,
+            backgroundUpdatedAtMs: nowMs,
+          }).catch(() => {});
           realtimeSocket.sendRoomSignal('party', activeRoomId, {
             type: 'party_background_sync',
             customBackgroundUrl: resolvedUrl,
             backgroundTheme: roomBackground,
-            updatedAtMs: Date.now(),
+            updatedAtMs: nowMs,
           });
-          if (activePartyRoom?.host?.id === (auth.currentUser?.uid || currentUser.id)) {
-            saveHostPartySettingsToFirestore(activePartyRoom.host.id, {
+          realtimeSocket.announcePartyRoom({
+            id: activeRoomId,
+            ...(activeRoomSessionId ? { sessionId: activeRoomSessionId } : {}),
+            backgroundTheme: roomBackground,
+            customBackgroundUrl: resolvedUrl,
+            backgroundUpdatedAtMs: nowMs,
+            lastSeenAtMs: nowMs,
+          });
+          if (activeHostId === myEffectiveUid) {
+            saveHostPartySettingsToFirestore(activeHostId, {
               customBackgroundUrl: resolvedUrl,
+              backgroundTheme: roomBackground,
             }).catch(() => {});
           }
           setShowBackgroundModal(false);
           showToast('Gallery background synced live for everyone! 🖼️');
         } else {
-          showToast('Gallery background ready! 🖼️');
+          showToast('Gallery background ready for everyone! 🖼️');
         }
+        return resolvedUrl;
       })
       .catch((err) => {
-        showToast(err instanceof Error ? err.message : 'Could not sync gallery background. Please retry.');
+        if (uploadSeq === customBgUploadSeqRef.current) {
+          showToast(err instanceof Error ? err.message : 'Could not upload gallery background. Please retry.');
+        }
+        return null;
       })
       .finally(() => {
-        setIsUploadingCustomBg(false);
+        if (uploadSeq === customBgUploadSeqRef.current) {
+          setIsUploadingCustomBg(false);
+        }
+        if (pendingCustomBgUploadRef.current === uploadPromise) {
+          pendingCustomBgUploadRef.current = null;
+        }
       });
+
+    pendingCustomBgUploadRef.current = uploadPromise;
   };
 
   const handleChangeLiveRoomCover = (e: React.ChangeEvent<HTMLInputElement>) => {
@@ -1607,8 +1684,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     setLiveRoomTitleOverride(null);
   }, [activePartyRoom?.id, activePartyRoom?.title]);
 
-  // Hydrate room-wide synced Seat Theme, Background Theme, and Music state from Firestore
-  // so viewers & guests always see the Host/Moderator's live selections.
+  // Reset monotonic background guard when entering a different room
+  useEffect(() => {
+    lastBgSignalAtRef.current = 0;
+  }, [activePartyRoom?.id]);
+
+  // Hydrate room-wide synced Seat Theme, Background Theme, and Music state from Firestore/WS
+  // so viewers & guests always see the Host/Moderator's live selections without stale rollbacks.
   useEffect(() => {
     if (!activePartyRoom?.id) return;
     if (isValidPartySeatTheme(activePartyRoom.seatTheme)) {
@@ -1616,21 +1698,30 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     } else {
       setSeatTheme('royal_gold_diya');
     }
-    if (isValidPartyBackgroundTheme(activePartyRoom.backgroundTheme)) {
-      setRoomBackground(activePartyRoom.backgroundTheme);
-    } else {
-      setRoomBackground(DEFAULT_PARTY_BACKGROUND_THEME);
-    }
-    const syncedBg = typeof activePartyRoom.customBackgroundUrl === 'string'
-      ? activePartyRoom.customBackgroundUrl.trim()
-      : '';
-    if (
-      syncedBg &&
-      (syncedBg.startsWith('https://') || syncedBg.startsWith('/uploads/party-backgrounds/'))
-    ) {
-      setCustomPartyBg(resolvePartyMediaUrl(syncedBg));
-    } else {
-      setCustomPartyBg(null);
+    const incomingBgTs = Number(activePartyRoom.backgroundUpdatedAtMs || 0);
+    const isStaleBgSnapshot =
+      lastBgSignalAtRef.current > 0 &&
+      ((incomingBgTs > 0 && incomingBgTs < lastBgSignalAtRef.current) ||
+        (incomingBgTs === 0 && Date.now() - lastBgSignalAtRef.current < 15_000));
+    if (!isStaleBgSnapshot && !isUploadingCustomBg) {
+      if (isValidPartyBackgroundTheme(activePartyRoom.backgroundTheme)) {
+        setRoomBackground(activePartyRoom.backgroundTheme);
+      } else {
+        setRoomBackground(DEFAULT_PARTY_BACKGROUND_THEME);
+      }
+      const syncedBg = typeof activePartyRoom.customBackgroundUrl === 'string'
+        ? activePartyRoom.customBackgroundUrl.trim()
+        : '';
+      if (
+        syncedBg &&
+        (syncedBg.startsWith('https://') ||
+          syncedBg.startsWith('http://') ||
+          syncedBg.startsWith('/uploads/party-backgrounds/'))
+      ) {
+        setCustomPartyBg(resolvePartyMediaUrl(syncedBg));
+      } else {
+        setCustomPartyBg(null);
+      }
     }
     const incomingTrack =
       activePartyRoom.musicTrack && activePartyRoom.musicTrack.id
@@ -1664,6 +1755,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     activePartyRoom?.seatTheme,
     activePartyRoom?.backgroundTheme,
     activePartyRoom?.customBackgroundUrl,
+    activePartyRoom?.backgroundUpdatedAtMs,
+    isUploadingCustomBg,
     activePartyRoom?.isMusicPlaying,
     activePartyRoom?.musicTrack,
     activePartyRoom?.musicStartedAtMs,
@@ -1773,6 +1866,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         showToast('Only Host & Moderators can change room themes 🔒');
         return;
       }
+      customBgUploadSeqRef.current += 1;
+      pendingCustomBgUploadRef.current = null;
+      setIsUploadingCustomBg(false);
+      const nowMs = Date.now();
+      lastBgSignalAtRef.current = nowMs;
       setRoomBackground(bgId);
       setCustomPartyBg(null);
       try {
@@ -1781,15 +1879,29 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       } catch {
         // Ignore storage errors
       }
+      updateActivePartyRoomBackground(activePartyRoom.id, {
+        backgroundTheme: bgId,
+        customBackgroundUrl: '',
+        backgroundUpdatedAtMs: nowMs,
+      });
       updatePartyRoomFields(activePartyRoom.id, {
         backgroundTheme: bgId,
         customBackgroundUrl: '',
+        backgroundUpdatedAtMs: nowMs,
       }).catch(() => {});
       realtimeSocket.sendRoomSignal('party', activePartyRoom.id, {
         type: 'party_background_sync',
         customBackgroundUrl: '',
         backgroundTheme: bgId,
-        updatedAtMs: Date.now(),
+        updatedAtMs: nowMs,
+      });
+      realtimeSocket.announcePartyRoom({
+        id: activePartyRoom.id,
+        ...(activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {}),
+        backgroundTheme: bgId,
+        customBackgroundUrl: '',
+        backgroundUpdatedAtMs: nowMs,
+        lastSeenAtMs: nowMs,
       });
       if (activePartyRoom.host?.id === (auth.currentUser?.uid || currentUser.id)) {
         saveHostPartySettingsToFirestore(activePartyRoom.host.id, {
@@ -1797,10 +1909,10 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           customBackgroundUrl: '',
         }).catch(() => {});
       }
-      showToast(`Background applied: ${bgName}`);
+      showToast(`Background applied for everyone: ${bgName}`);
       setShowBackgroundModal(false);
     },
-    [canModerate, activePartyRoom?.id, activePartyRoom?.host?.id, currentUser.id]
+    [canModerate, activePartyRoom?.id, activePartyRoom?.sessionId, activePartyRoom?.host?.id, currentUser.id, updateActivePartyRoomBackground]
   );
 
   const localMusicBlobUrlsRef = useRef<Map<string, string>>(new Map());
@@ -2370,25 +2482,98 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }
   }, [activePartyRoom?.id, blockedUserIds, kickedUserIds, effectiveUserId]);
 
-  // Auto-exit remote guests if Host permanently closes this lounge
+  // Auto-exit remote guests ONLY when the Party Room is genuinely closed in Firestore
+  // or confirmed removed via WebSocket (NEVER on transient discovery list flickers or network hiccups!)
   useEffect(() => {
-    if (!activePartyRoom?.id) {
+    const roomId = activePartyRoom?.id;
+    const hostId = activePartyRoom?.host?.id;
+    if (!roomId || hostId === effectiveUserId) {
       roomSeenInListRef.current = false;
       return;
     }
-    const roomStillExists = partyRooms.some((r) => r.id === activePartyRoom.id);
-    if (roomStillExists) {
-      roomSeenInListRef.current = true;
-      return;
-    }
-    const isCurrentHost = activePartyRoom.host?.id === effectiveUserId;
-    if (!isCurrentHost && roomSeenInListRef.current) {
-      showToast('Host left — Party room closed automatically 🚪');
-      closePartyRoom(false);
-    }
-  }, [partyRooms, activePartyRoom?.id, effectiveUserId]);
 
-  // Continuous Host Heartbeat (6s WS + 10s Firestore) so active rooms stay fresh and dead/crashed host cards vanish automatically
+    let closedAlready = false;
+    let firestoreDocSeen = false;
+    let pendingCloseTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cancelPendingClose = () => {
+      if (pendingCloseTimer) {
+        clearTimeout(pendingCloseTimer);
+        pendingCloseTimer = null;
+      }
+    };
+
+    const scheduleConfirmedRoomClose = (delayMs: number) => {
+      if (closedAlready || pendingCloseTimer) return;
+      pendingCloseTimer = setTimeout(() => {
+        pendingCloseTimer = null;
+        if (closedAlready) return;
+        closedAlready = true;
+        showToast('Host closed the Party Room 🚪');
+        closePartyRoom(false);
+      }, delayMs);
+    };
+
+    const unsubRoomDoc = onSnapshot(
+      doc(db, 'partyRooms', roomId),
+      (snap) => {
+        if (snap.exists()) {
+          firestoreDocSeen = true;
+          roomSeenInListRef.current = true;
+          const data = snap.data() as any;
+          // Keep live background synced directly from authoritative Firestore room document
+          if (data?.isActive !== false && data?.roomStatus !== 'ended') {
+            cancelPendingClose();
+            const docBgTs = Number(data?.backgroundUpdatedAtMs || 0);
+            const docCustomBg =
+              typeof data?.customBackgroundUrl === 'string' ? data.customBackgroundUrl.trim() : undefined;
+            const docTheme = isValidPartyBackgroundTheme(data?.backgroundTheme)
+              ? data.backgroundTheme
+              : undefined;
+            if (docCustomBg !== undefined || docTheme !== undefined) {
+              if (docBgTs === 0 || docBgTs >= lastBgSignalAtRef.current) {
+                if (docBgTs > lastBgSignalAtRef.current) {
+                  lastBgSignalAtRef.current = docBgTs;
+                }
+                updateActivePartyRoomBackground(roomId, {
+                  ...(docTheme ? { backgroundTheme: docTheme } : {}),
+                  ...(docCustomBg !== undefined
+                    ? { customBackgroundUrl: docCustomBg ? resolvePartyMediaUrl(docCustomBg) : '' }
+                    : {}),
+                  ...(docBgTs > 0 ? { backgroundUpdatedAtMs: docBgTs } : {}),
+                });
+              }
+            }
+          } else {
+            scheduleConfirmedRoomClose(600);
+          }
+        } else if (firestoreDocSeen && !snap.metadata.fromCache) {
+          // Document existed and was confirmed deleted on server (permanent room close)
+          scheduleConfirmedRoomClose(1500);
+        }
+      },
+      () => {
+        // Ignore transient Firestore listener network errors — NEVER kick users on offline blips!
+      }
+    );
+
+    const unsubWsDiscovery = realtimeSocket.onDiscoveryUpdate((ev) => {
+      if (ev.type === 'party:remove' && ev.roomId === roomId) {
+        scheduleConfirmedRoomClose(3000);
+      } else if (ev.type === 'party:upsert' && ev.room?.id === roomId && ev.room.isActive !== false) {
+        cancelPendingClose();
+      }
+    });
+
+    return () => {
+      closedAlready = true;
+      cancelPendingClose();
+      unsubRoomDoc();
+      unsubWsDiscovery();
+    };
+  }, [activePartyRoom?.id, activePartyRoom?.host?.id, effectiveUserId]);
+
+  // Continuous Host Heartbeat (6s WS + 15s foreground / 30s background Firestore) so active rooms stay fresh
   const activeViewersRef = useRef(0);
   useEffect(() => {
     activeViewersRef.current = activeViewers;
@@ -2409,10 +2594,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }
 
     const wsHeartbeat = setInterval(() => {
+      const currentSessionId = activePartySessionIdRef.current;
       if (isHost) {
         realtimeSocket.announcePartyRoom({
           id: roomId,
-          ...(activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {}),
+          ...(currentSessionId ? { sessionId: currentSessionId } : {}),
           isActive: true,
           isHostPresent: true,
           ownerAway: false,
@@ -2426,7 +2612,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       } else if (isActingHost) {
         realtimeSocket.announcePartyRoom({
           id: roomId,
-          ...(activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {}),
+          ...(currentSessionId ? { sessionId: currentSessionId } : {}),
           isActive: true,
           isHostPresent: false,
           ownerAway: true,
@@ -2440,11 +2626,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }, 6_000);
 
     const fsHeartbeat = setInterval(() => {
-      // Avoid redundant Firestore writes while backgrounded; WS background presence keeps room alive,
-      // and foreground resume immediately refreshes Firestore if stale.
-      if (partyBackgroundLifecycle.isCurrentlyBackgrounded()) return;
       const now = Date.now();
-      if (now - lastHostFsHeartbeatAtRef.current < 14_000) return;
+      const minGapMs = partyBackgroundLifecycle.isCurrentlyBackgrounded() ? 28_000 : 14_000;
+      if (now - lastHostFsHeartbeatAtRef.current < minGapMs) return;
       lastHostFsHeartbeatAtRef.current = now;
       if (isHost) {
         updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
@@ -2460,7 +2644,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       clearInterval(wsHeartbeat);
       clearInterval(fsHeartbeat);
     };
-  }, [activePartyRoom?.id, activePartyRoom?.sessionId, isHost, isActingHost, effectiveUserId, currentUser.displayName]);
+  }, [activePartyRoom?.id, isHost, isActingHost, effectiveUserId, currentUser.displayName]);
 
   // Countdown timer for incoming Seat Invitation approval prompt (auto-expires after 30 seconds)
   useEffect(() => {
@@ -2498,6 +2682,23 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       showToast('آپ کا پارٹی روم پہلے سے چل رہا ہے! آپ کو اسی روم میں لے جایا جا رہا ہے 🎙️');
       openPartyRoom(existingMyRoom);
       return;
+    }
+    try {
+      const savedBgUrl = window.localStorage.getItem('alphamate_custom_party_bg')?.trim() || '';
+      if (
+        savedBgUrl &&
+        (savedBgUrl.startsWith('https://') || savedBgUrl.startsWith('/uploads/party-backgrounds/'))
+      ) {
+        setCustomPartyBg(resolvePartyMediaUrl(savedBgUrl));
+      } else {
+        setCustomPartyBg(null);
+      }
+      const savedTheme = window.localStorage.getItem('alphamate_party_bg_theme')?.trim() || '';
+      if (isValidPartyBackgroundTheme(savedTheme)) {
+        setRoomBackground(savedTheme);
+      }
+    } catch {
+      // ignore storage read errors
     }
     setCreateRoomError(null);
     setShowCreateModal(true);
@@ -3719,7 +3920,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         ],
         onError: (err) => {
           if (cancelled) return;
-          if (err?.code === 'USER_RESTRICTED' || err?.code === 'ROOM_NOT_FOUND') {
+          if (err?.code === 'USER_RESTRICTED') {
             setPartyVoiceReconnecting(null);
             showToast(err?.message || 'Unable to access this Party Room.');
             closePartyRoom(false);
@@ -3811,7 +4012,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           setPartyVoiceError('Microphone permission is disabled. Enable Microphone in Settings to speak.');
           return;
         }
-        if (error?.code === 'USER_RESTRICTED' || error?.code === 'ROOM_NOT_FOUND') {
+        if (error?.code === 'USER_RESTRICTED') {
           showToast(error?.message || 'Unable to access this Party Room.');
           closePartyRoom(false);
           return;
@@ -3823,8 +4024,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         }
 
         const isRetryableStartup =
-          !error?.nonRetryable &&
-          (error?.code === 'AGORA_BACKEND_UNREACHABLE' ||
+          (!error?.nonRetryable || error?.code === 'ROOM_NOT_FOUND') &&
+          (error?.code === 'ROOM_NOT_FOUND' ||
+            error?.code === 'AGORA_BACKEND_UNREACHABLE' ||
             error?.code === 'SFU_BACKEND_UNREACHABLE' ||
             error?.code === 'AGORA_TOKEN_FAILED' ||
             (typeof error?.status === 'number' && error.status >= 500));
@@ -4446,13 +4648,24 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           ev.senderId !== effectiveUserId
         ) {
           const sig = ev.signal;
+          const sigUpdatedAtMs = Math.max(Date.now(), Number(sig.updatedAtMs || 0));
+          lastBgSignalAtRef.current = sigUpdatedAtMs;
+          let resolvedCustomBg: string | undefined;
           if (typeof sig.customBackgroundUrl === 'string') {
             const url = sig.customBackgroundUrl.trim();
-            setCustomPartyBg(url ? resolvePartyMediaUrl(url) : null);
+            resolvedCustomBg = url ? resolvePartyMediaUrl(url) : '';
+            setCustomPartyBg(resolvedCustomBg || null);
           }
+          let resolvedTheme: PartyBackgroundTheme | undefined;
           if (isValidPartyBackgroundTheme(sig.backgroundTheme)) {
-            setRoomBackground(sig.backgroundTheme);
+            resolvedTheme = sig.backgroundTheme;
+            setRoomBackground(resolvedTheme);
           }
+          updateActivePartyRoomBackground(roomId, {
+            ...(resolvedTheme ? { backgroundTheme: resolvedTheme } : {}),
+            ...(resolvedCustomBg !== undefined ? { customBackgroundUrl: resolvedCustomBg } : {}),
+            backgroundUpdatedAtMs: sigUpdatedAtMs,
+          });
         } else if (
           ev.type === 'room:signal' &&
           ev.roomId === roomId &&
@@ -4548,7 +4761,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       window.removeEventListener('online', handleNetworkOnline);
       partyRtcRouter.stopPartyVoice(roomId).catch(() => {});
     };
-  }, [activePartyRoom?.id, activePartyRoom?.sessionId, effectiveUserId]);
+    // CRITICAL: Depend ONLY on activePartyRoom?.id & effectiveUserId (NOT sessionId) so async sessionId hydration
+    // NEVER triggers effect cleanup -> leavePartyRoom() -> accidental explicit room:leave & seat release!
+  }, [activePartyRoom?.id, effectiveUserId]);
 
   // Keep Android foreground notification metadata synced whenever seat/mute/title changes
   useEffect(() => {
@@ -9398,6 +9613,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                         key={bg.id}
                         type="button"
                         onClick={() => {
+                          customBgUploadSeqRef.current += 1;
+                          pendingCustomBgUploadRef.current = null;
+                          setIsUploadingCustomBg(false);
                           setRoomBackground(bg.id);
                           setCustomPartyBg(null);
                           try {
@@ -9706,6 +9924,30 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                         setHostLastSavedRoomPassword('');
                       }
 
+                      // Wait for any in-flight gallery background upload so custom backgrounds at launch
+                      // ALWAYS get their permanent cloud URL and NEVER get silently stripped to ''!
+                      let resolvedCustomBgForLaunch =
+                        customPartyBg &&
+                        (customPartyBg.startsWith('https://') ||
+                          customPartyBg.startsWith('/uploads/party-backgrounds/'))
+                          ? resolvePartyMediaUrl(customPartyBg)
+                          : '';
+                      if (pendingCustomBgUploadRef.current) {
+                        showToast('Uploading custom background…');
+                        const awaitedUrl = await pendingCustomBgUploadRef.current.catch(() => null);
+                        if (
+                          awaitedUrl &&
+                          (awaitedUrl.startsWith('https://') ||
+                            awaitedUrl.startsWith('/uploads/party-backgrounds/'))
+                        ) {
+                          resolvedCustomBgForLaunch = resolvePartyMediaUrl(awaitedUrl);
+                        }
+                      }
+
+                      const selectedBgTheme = isValidPartyBackgroundTheme(roomBackground)
+                        ? roomBackground
+                        : DEFAULT_PARTY_BACKGROUND_THEME;
+
                       const newParty: PartyRoom = {
                         id: canonicalRoomId,
                         title: newRoomTitle || `${normalizedHost.displayName}'s Lounge 💜`,
@@ -9714,15 +9956,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                         category: createCategory,
                         activeViewers: 1,
                         isHostPresent: true,
-                        backgroundTheme: isValidPartyBackgroundTheme(roomBackground)
-                          ? roomBackground
-                          : DEFAULT_PARTY_BACKGROUND_THEME,
-                        customBackgroundUrl:
-                          customPartyBg &&
-                          (customPartyBg.startsWith('https://') ||
-                            customPartyBg.startsWith('/uploads/party-backgrounds/'))
-                            ? customPartyBg
-                            : '',
+                        backgroundTheme: selectedBgTheme,
+                        customBackgroundUrl: resolvedCustomBgForLaunch,
+                        backgroundUpdatedAtMs: Date.now(),
                         seatTheme: isValidPartySeatTheme(seatTheme) ? seatTheme : 'diamond_ice_blue',
                         isMusicPlaying: false,
                         musicTrackIndex: 0,
@@ -9736,6 +9972,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                       };
 
                       const res = await createPartyRoom(newParty);
+                      if (res.success) {
+                        saveHostPartySettingsToFirestore(fbUser.uid, {
+                          backgroundTheme: selectedBgTheme,
+                          customBackgroundUrl: resolvedCustomBgForLaunch,
+                        }).catch(() => {});
+                      }
                       if (!res.success) {
                         const errMsg = res.error || 'Could not launch Party Room.';
                         setCreateRoomError(errMsg);

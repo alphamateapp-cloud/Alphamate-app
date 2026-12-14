@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-Dl_6TSKR.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-Bg6JgUV9.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-DFCvNn2A.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-Bg6JgUV9.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
 import { $ as doc, B as orderBy, C as signInWithEmailAndPassword, D as updateCurrentUser, E as signOut, F as getDocFromServer, G as runTransaction, H as persistentMultipleTabManager, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, N as getDoc, O as updatePassword, P as getDocFromCache, Q as collection, R as memoryLocalCache, S as signInWithCustomToken, T as signInWithRedirect, U as persistentSingleTabManager, V as persistentLocalCache, W as query, Y as writeBatch, a as getFunctions, at as getApp, b as sendPasswordResetEmail, c as GoogleAuthProvider, d as getAuth, et as getFirestore, f as getRedirectResult, h as linkWithCredential, it as deleteApp, j as addDoc, k as FirebaseAuthentication, l as browserLocalPersistence, m as initializeAuth, nt as initializeFirestore, ot as getApps, p as indexedDBLocalPersistence, q as updateDoc, rt as serverTimestamp, s as EmailAuthProvider, st as initializeApp, tt as increment, u as createUserWithEmailAndPassword, v as reload, w as signInWithPopup, x as signInWithCredential, y as sendEmailVerification, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { a as __vitePreload, l as registerPlugin, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 var firebase_applet_config_default = {
@@ -3125,6 +3125,7 @@ async function syncPartyRoomToFirestore(room, options) {
 			coverImageUrl: typeof room.coverImageUrl === "string" && room.coverImageUrl.startsWith("https://") ? room.coverImageUrl : "",
 			backgroundTheme: room.backgroundTheme || "moon_express",
 			customBackgroundUrl: typeof room.customBackgroundUrl === "string" && (room.customBackgroundUrl.startsWith("https://") || room.customBackgroundUrl.startsWith("/uploads/party-backgrounds/")) ? room.customBackgroundUrl.slice(0, 2048) : "",
+			...typeof room.backgroundUpdatedAtMs === "number" && Number.isFinite(room.backgroundUpdatedAtMs) ? { backgroundUpdatedAtMs: room.backgroundUpdatedAtMs } : { backgroundUpdatedAtMs: Date.now() },
 			seatTheme: room.seatTheme || "royal_gold_diya",
 			nowPlaying: room.nowPlaying || "",
 			isMusicPlaying: typeof room.isMusicPlaying === "boolean" ? room.isMusicPlaying : false,
@@ -3232,6 +3233,9 @@ async function updatePartyRoomFields(roomId, fields) {
 		const trimmedBg = safeFields.customBackgroundUrl.trim();
 		safeFields.customBackgroundUrl = trimmedBg === "" || trimmedBg.startsWith("https://") || trimmedBg.startsWith("/uploads/party-backgrounds/") ? trimmedBg.slice(0, 2048) : "";
 	}
+	if (Object.prototype.hasOwnProperty.call(safeFields, "customBackgroundUrl") || Object.prototype.hasOwnProperty.call(safeFields, "backgroundTheme")) {
+		if (typeof safeFields.backgroundUpdatedAtMs !== "number" || !Number.isFinite(safeFields.backgroundUpdatedAtMs)) safeFields.backgroundUpdatedAtMs = Date.now();
+	}
 	try {
 		await updateDoc(doc(db, "partyRooms", roomId), stripUndefinedFields({
 			...safeFields,
@@ -3314,7 +3318,7 @@ async function deletePartyRoomFromFirestore(roomId, sessionId) {
 		console.warn("Error deleting party room from Firestore:", error);
 	}
 }
-var PARTY_ROOM_STALE_MS = 28e3;
+var PARTY_ROOM_STALE_MS = 9e4;
 function getCardServerHeartbeatMs(raw) {
 	if (!raw) return null;
 	if (typeof raw._serverHeartbeatMs === "number" && Number.isFinite(raw._serverHeartbeatMs)) return raw._serverHeartbeatMs;
@@ -3326,8 +3330,10 @@ function isDiscoveryCardExpired(raw, staleMs, now = Date.now()) {
 	if (!raw || raw.isActive === false || raw.roomStatus === "ended") return true;
 	const autoCloseAtMs = typeof raw.autoCloseAtMs === "number" && Number.isFinite(raw.autoCloseAtMs) && raw.autoCloseAtMs > 0 ? raw.autoCloseAtMs : null;
 	if (autoCloseAtMs !== null && now >= autoCloseAtMs) return true;
+	if ((typeof raw.hostBackgroundGraceUntilMs === "number" && Number.isFinite(raw.hostBackgroundGraceUntilMs) ? raw.hostBackgroundGraceUntilMs : 0) > now) return false;
+	const isContinuityRoom = raw.ownerAway === true && autoCloseAtMs === null && (Boolean(raw.actingHostId) || Number(raw.activeViewers || 0) > 0);
 	const hostLeftAtMs = typeof raw.hostLeftAtMs === "number" && Number.isFinite(raw.hostLeftAtMs) && raw.hostLeftAtMs > 0 ? raw.hostLeftAtMs : null;
-	if (raw.isHostPresent === false) {
+	if (raw.isHostPresent === false && !isContinuityRoom) {
 		if (hostLeftAtMs !== null) {
 			if (now - hostLeftAtMs >= 5e3) return true;
 		} else if (autoCloseAtMs === null) return true;
@@ -3339,7 +3345,7 @@ function isDiscoveryCardExpired(raw, staleMs, now = Date.now()) {
 	}
 	const clientTs = Number(raw.lastHeartbeatMs || raw.lastSeenAtMs || 0);
 	if (!clientTs || !Number.isFinite(clientTs)) return true;
-	if (now - clientTs > staleMs + 15e3) return true;
+	if (now - clientTs > staleMs + 2e4) return true;
 	return false;
 }
 /**
@@ -3356,8 +3362,9 @@ function subscribeToPartyRooms(onUpdate) {
 			const raw = docSnap.data();
 			const id = docSnap.id;
 			const hostId = String(raw?.host?.id || "").trim();
-			if (!id || isLegacyErrorCardId(id) || !hostId || raw?.isActive !== true || raw?.roomStatus === "ended" || isDiscoveryCardExpired(raw, 28e3, now)) {
-				if (myUid && hostId === myUid && !isFirestoreQuotaExceeded()) deleteDoc(doc(db, "partyRooms", id)).catch(() => {});
+			if (!id || isLegacyErrorCardId(id) || !hostId || raw?.isActive !== true || raw?.roomStatus === "ended" || isDiscoveryCardExpired(raw, 9e4, now)) {
+				const veryStale = isDiscoveryCardExpired(raw, PARTY_ROOM_STALE_MS * 2.5, now);
+				if (myUid && hostId === myUid && !isFirestoreQuotaExceeded() && (isLegacyErrorCardId(id) || raw?.isActive !== true || raw?.roomStatus === "ended" || veryStale)) deleteDoc(doc(db, "partyRooms", id)).catch(() => {});
 				return;
 			}
 			const serverHeartbeatMs = getCardServerHeartbeatMs(raw);
@@ -3964,7 +3971,7 @@ async function saveBroadAdminConfigToFirestore(config) {
 		return false;
 	}
 }
-var LIVE_STREAM_STALE_MS = 28e3;
+var LIVE_STREAM_STALE_MS = 75e3;
 /**
 * Sync active Live Stream to Firestore ONLY with verified SFU session metadata
 */
@@ -4118,8 +4125,9 @@ function subscribeToLiveStreams(onUpdate) {
 			};
 			const hostId = String(s.host?.id || "").trim();
 			const hasActiveSession = typeof s.sfuSessionId === "string" && s.sfuSessionId.trim().length > 0 || typeof s.agoraChannelName === "string" && s.agoraChannelName.trim().length > 0;
-			if (!s.id || isLegacyErrorCardId(s.id) || !hostId || s.isActive !== true || !hasActiveSession || isDiscoveryCardExpired(s, 28e3, now)) {
-				if (myUid && hostId === myUid && !isFirestoreQuotaExceeded()) deleteDoc(doc(db, "liveStreams", s.id)).catch(() => {});
+			if (!s.id || isLegacyErrorCardId(s.id) || !hostId || s.isActive !== true || !hasActiveSession || isDiscoveryCardExpired(s, 75e3, now)) {
+				const veryStale = isDiscoveryCardExpired(s, LIVE_STREAM_STALE_MS * 2.5, now);
+				if (myUid && hostId === myUid && !isFirestoreQuotaExceeded() && (isLegacyErrorCardId(s.id) || s.isActive !== true || !hasActiveSession || veryStale)) deleteDoc(doc(db, "liveStreams", s.id)).catch(() => {});
 				return;
 			}
 			const serverHeartbeatMs = getCardServerHeartbeatMs(s);
@@ -4877,14 +4885,14 @@ async function executeSixtyFortyGiftTransaction(input) {
 				streamId: input.streamId,
 				reelId: input.reelId
 			}).catch((err) => console.warn("Gift notification dispatch warning:", err));
-			__vitePreload(() => import("./leaderboardService-Dl_6TSKR.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
+			__vitePreload(() => import("./leaderboardService-DFCvNn2A.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
 				recipientId,
 				recipientName: input.recipientName,
 				giftCoins: totalCoins,
 				hostDiamonds
 			})), __vite__mapDeps([0,1,2,3])).catch((err) => console.warn("Leaderboard gift update warning:", err));
 		}
-		__vitePreload(() => import("./leaderboardService-Dl_6TSKR.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
+		__vitePreload(() => import("./leaderboardService-DFCvNn2A.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
 			senderId: authUid,
 			senderName: input.senderName,
 			senderAvatar: input.senderAvatar,

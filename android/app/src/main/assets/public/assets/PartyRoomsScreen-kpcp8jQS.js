@@ -1,15 +1,15 @@
 const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/vendor-firebase-Bg6JgUV9.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $ as Search, $n as Bot, A as Star, An as Coins, B as SkipBack, Bt as ListMusic, C as Trash2, Cn as Dices, Ct as Minimize2, En as Crown, Et as MessageSquare, F as Smartphone, G as ShieldCheck, Gn as ChevronDown, Gt as KeyRound, Hn as ChevronUp, Ht as Link2, It as Lock, Jt as Image$1, Kn as Check, Lt as LockOpen, Mt as Mail, N as Sparkles, Nn as Clock, O as Swords, Ot as MessageCircle, P as Smile, Pt as LogOut, Q as Send, Qt as Headphones, Rt as LoaderCircle, S as TrendingUp, Sn as Disc3, Tt as MicOff, Un as ChevronRight, Ut as LayoutGrid, Y as Share2, Zt as Heart, _n as EyeOff, _r as require_react, _t as Palette, a as Waves, an as FolderOpen, at as RefreshCw, b as Trophy, bt as Music2, c as VolumeX, ct as Power, f as Users, gn as Eye, gt as Pause, in as Gamepad2, it as Repeat, j as Square, kn as Copy, l as Volume2, ln as Flame, lt as Plus, m as UserX, mt as Pencil, n as X, nn as Gift, nt as RotateCcw, o as WandSparkles, ot as Radio, rt as Reply, sr as AudioLines, t as Zap, tn as Globe, ut as Play, v as Upload, vn as ExternalLink, wt as Mic, yt as Music, z as SkipForward, zn as CircleCheck } from "./vendor-icons-CXYAPVy5.js";
-import { $ as VOICE_FILTER_PRESETS, A as uploadPartyRoomCover, Gt as isValidAvatarUrl, Ht as DEFAULT_AVATAR_URL, J as getPartyRoomAccessToken, K as agoraPartyEngine, Kt as safeImageSrc, U as partyRtcRouter, Ut as getHdImageUrl, Vt as audioManager, X as uploadPartyBackgroundToBackend, Y as resolvePartyMediaUrl, et as audioFilter, mt as VIRTUAL_GIFTS, n as useApp, q as configurePartyRoomPrivacy, tt as realtimeSocket } from "./AppContext-B-mDnWOG.js";
-import { B as buildPartyRoomDeepLink, C as searchPartyMusic, D as getLocalMusicBlobUrl, E as formatLocalMusicDuration, F as LevelBadgeIcon, H as isNativeShareSupported, M as VipAvatarFrame, N as resolveVipFrameTier, O as loadSavedGalleryAudioTracks, P as VipFrameSvg, S as sanitizePartyMusicTrackForFirestore, T as addGalleryAudioFilesDetailed, U as triggerNativePartyShare, V as buildSocialShareUrls, W as PullToRefresh, _ as copyToClipboard, c as formatGiftNumber, f as PartyPrivatePasswordModal, g as isValidPartyBackgroundTheme, h as PartyRoomAtmosphere, j as VIP_TIER_CONFIGS, k as removeSavedGalleryAudioTrack, l as formatLeaderboardScore, m as PARTY_BACKGROUND_CATALOG, p as DEFAULT_PARTY_BACKGROUND_THEME, w as uploadLocalPartyMusicTrack, x as resolvePlayableStreamUrls, y as fetchTrendingPartyMusic } from "./index-Dak2o3eh.js";
-import { $ as releaseDisconnectedPartyUserSeatAtomic, $t as calculateGiftProgression, A as handleSnapshotListenerError, Ht as togglePartySeatLockInFirestore, I as isFirestoreQuotaExceeded, K as mutatePartySeatsAtomic, Kt as updatePartyRoomFields, L as isFirestoreQuotaExceededError, N as incrementPartyParticipantCoinsAtomic, O as handleBackgroundWriteError, T as getCanonicalPartyRoomId, Yt as updatePartySeatMuteAtomic, i as OperationType, it as saveHostPartySettingsToFirestore, l as auth, lt as setAllPartySeatsLockInFirestore, m as db, q as notifyFirestoreQuotaExceeded, qt as updatePartyRoomHeartbeat, xn as sanitizeAvatarString } from "./firebase-BYPit3nW.js";
+import { $ as VOICE_FILTER_PRESETS, A as uploadPartyRoomCover, Gt as isValidAvatarUrl, Ht as DEFAULT_AVATAR_URL, J as getPartyRoomAccessToken, K as agoraPartyEngine, Kt as safeImageSrc, U as partyRtcRouter, Ut as getHdImageUrl, Vt as audioManager, X as uploadPartyBackgroundToBackend, Y as resolvePartyMediaUrl, et as audioFilter, mt as VIRTUAL_GIFTS, n as useApp, q as configurePartyRoomPrivacy, tt as realtimeSocket } from "./AppContext-NqganFqC.js";
+import { B as buildPartyRoomDeepLink, C as searchPartyMusic, D as getLocalMusicBlobUrl, E as formatLocalMusicDuration, F as LevelBadgeIcon, H as isNativeShareSupported, M as VipAvatarFrame, N as resolveVipFrameTier, O as loadSavedGalleryAudioTracks, P as VipFrameSvg, S as sanitizePartyMusicTrackForFirestore, T as addGalleryAudioFilesDetailed, U as triggerNativePartyShare, V as buildSocialShareUrls, W as PullToRefresh, _ as copyToClipboard, c as formatGiftNumber, f as PartyPrivatePasswordModal, g as isValidPartyBackgroundTheme, h as PartyRoomAtmosphere, j as VIP_TIER_CONFIGS, k as removeSavedGalleryAudioTrack, l as formatLeaderboardScore, m as PARTY_BACKGROUND_CATALOG, p as DEFAULT_PARTY_BACKGROUND_THEME, w as uploadLocalPartyMusicTrack, x as resolvePlayableStreamUrls, y as fetchTrendingPartyMusic } from "./index-CLDV9ejT.js";
+import { $ as releaseDisconnectedPartyUserSeatAtomic, $t as calculateGiftProgression, A as handleSnapshotListenerError, Ht as togglePartySeatLockInFirestore, I as isFirestoreQuotaExceeded, K as mutatePartySeatsAtomic, Kt as updatePartyRoomFields, L as isFirestoreQuotaExceededError, N as incrementPartyParticipantCoinsAtomic, O as handleBackgroundWriteError, T as getCanonicalPartyRoomId, Yt as updatePartySeatMuteAtomic, i as OperationType, it as saveHostPartySettingsToFirestore, l as auth, lt as setAllPartySeatsLockInFirestore, m as db, q as notifyFirestoreQuotaExceeded, qt as updatePartyRoomHeartbeat, xn as sanitizeAvatarString } from "./firebase-Brnq1lIQ.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
 import { $ as doc, B as orderBy, G as runTransaction, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, Q as collection, W as query, Y as writeBatch, j as addDoc, q as updateDoc, rt as serverTimestamp, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
-import { a as FastGiftDrawer, i as partyRoomDataService, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-Dl-qnB1X.js";
+import { a as FastGiftDrawer, i as partyRoomDataService, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-DOckmnoY.js";
 import { a as __vitePreload, l as registerPlugin, o as Capacitor, r as App } from "./vendor-capacitor-BGfyiHk1.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-ZkVh6zdO.js";
-import { j as resolveGiftWithOfficialCatalog, r as downloadGiftToLocalCache, u as hydrateGiftMediaCacheIndex } from "./giftMediaCache-CVCt622W.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-C_ExnHPp.js";
+import { j as resolveGiftWithOfficialCatalog, r as downloadGiftToLocalCache, u as hydrateGiftMediaCacheIndex } from "./giftMediaCache-CJS1WRgy.js";
 import "./geminiChatService-7okxSZpW.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-DdJE0hrE.js";
 // src/components/party/PartySeatEmojiOverlay.tsx
@@ -6571,7 +6571,7 @@ var PARTY_TIER_SETTINGS = [
 	}
 ];
 var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
-	const { partyRooms, activePartyRoom, openPartyRoom, closePartyRoom, createPartyRoom, updateActivePartyRoomLevel, updateActivePartyRoomTitle, toggleSeat, applyAuthoritativePartySeats, userSeatIndex, setUserSeatIndex, isMicMuted, setIsMicMuted, isPartyMinimized, setIsPartyMinimized, broadAdminConfig, currentUser, firebaseUser, loginWithFirebaseGoogle, sendLiveGift, publishedCatalogGifts, coins, setCurrentScreen, setActiveTab, activeGiftBanner, clearActiveGiftBanner, startDirectMessage, openPublicUserProfile, sendNotificationToUser, refreshScope, partyRefreshTick, adminModerationState, setActiveFeatureRestrictionModal, realUsers, followingUserIds, followerUserIds, toggleFollowUser, firestoreLeaderboardEntries, localLeaderboardOverrides, giftTransactions } = useApp();
+	const { partyRooms, activePartyRoom, openPartyRoom, closePartyRoom, createPartyRoom, updateActivePartyRoomLevel, updateActivePartyRoomTitle, updateActivePartyRoomBackground, toggleSeat, applyAuthoritativePartySeats, userSeatIndex, setUserSeatIndex, isMicMuted, setIsMicMuted, isPartyMinimized, setIsPartyMinimized, broadAdminConfig, currentUser, firebaseUser, loginWithFirebaseGoogle, sendLiveGift, publishedCatalogGifts, coins, setCurrentScreen, setActiveTab, activeGiftBanner, clearActiveGiftBanner, startDirectMessage, openPublicUserProfile, sendNotificationToUser, refreshScope, partyRefreshTick, adminModerationState, setActiveFeatureRestrictionModal, realUsers, followingUserIds, followerUserIds, toggleFollowUser, firestoreLeaderboardEntries, localLeaderboardOverrides, giftTransactions } = useApp();
 	const [partyLevel, setPartyLevel] = (0, import_react.useState)(activePartyRoom?.level || 2);
 	const [chatTab, setChatTab] = (0, import_react.useState)("ALL");
 	const [inputChat, setInputChat] = (0, import_react.useState)("");
@@ -6691,6 +6691,11 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 	const customPartyBgInputRef = (0, import_react.useRef)(null);
 	const createCustomBgInputRef = (0, import_react.useRef)(null);
 	const hostLiveCoverInputRef = (0, import_react.useRef)(null);
+	const customBgUploadSeqRef = (0, import_react.useRef)(0);
+	const pendingCustomBgUploadRef = (0, import_react.useRef)(null);
+	const lastBgSignalAtRef = (0, import_react.useRef)(0);
+	const activePartySessionIdRef = (0, import_react.useRef)(activePartyRoom?.sessionId);
+	activePartySessionIdRef.current = activePartyRoom?.sessionId;
 	(0, import_react.useEffect)(() => {
 		if (!activePartyRoom?.id) {
 			setPartyGiftBoxes([]);
@@ -6758,20 +6763,43 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 		showChatEmojiPicker
 	]);
 	const handleClearCustomPartyBg = () => {
+		customBgUploadSeqRef.current += 1;
+		pendingCustomBgUploadRef.current = null;
+		setIsUploadingCustomBg(false);
 		setCustomPartyBg(null);
 		try {
 			window.localStorage.removeItem("alphamate_custom_party_bg");
 		} catch {}
-		const isRoomMod = !!activePartyRoom && (activePartyRoom.host?.id === currentUser.id || (activePartyRoom.moderatorIds || []).includes(currentUser.id));
+		const myEffectiveUid = auth.currentUser?.uid || currentUser.id;
+		const isRoomMod = !!activePartyRoom && (activePartyRoom.host?.id === myEffectiveUid || activePartyRoom.isHostPresent === false && activePartyRoom.actingHostId === myEffectiveUid || (activePartyRoom.moderatorIds || []).includes(myEffectiveUid));
 		if (activePartyRoom?.id && isRoomMod) {
-			updatePartyRoomFields(activePartyRoom.id, { customBackgroundUrl: "" }).catch(() => {});
+			const nowMs = Date.now();
+			lastBgSignalAtRef.current = nowMs;
+			updateActivePartyRoomBackground(activePartyRoom.id, {
+				backgroundTheme: roomBackground,
+				customBackgroundUrl: "",
+				backgroundUpdatedAtMs: nowMs
+			});
+			updatePartyRoomFields(activePartyRoom.id, {
+				customBackgroundUrl: "",
+				backgroundTheme: roomBackground,
+				backgroundUpdatedAtMs: nowMs
+			}).catch(() => {});
 			realtimeSocket.sendRoomSignal("party", activePartyRoom.id, {
 				type: "party_background_sync",
 				customBackgroundUrl: "",
 				backgroundTheme: roomBackground,
-				updatedAtMs: Date.now()
+				updatedAtMs: nowMs
 			});
-			if (activePartyRoom.host?.id === (auth.currentUser?.uid || currentUser.id)) saveHostPartySettingsToFirestore(activePartyRoom.host.id, {
+			realtimeSocket.announcePartyRoom({
+				id: activePartyRoom.id,
+				...activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {},
+				backgroundTheme: roomBackground,
+				customBackgroundUrl: "",
+				backgroundUpdatedAtMs: nowMs,
+				lastSeenAtMs: nowMs
+			});
+			if (activePartyRoom.host?.id === myEffectiveUid) saveHostPartySettingsToFirestore(activePartyRoom.host.id, {
 				customBackgroundUrl: "",
 				backgroundTheme: roomBackground
 			}).catch(() => {});
@@ -6785,16 +6813,23 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 			showToast("Please choose an image from your gallery.");
 			return;
 		}
-		if (file.size > 8388608) {
-			showToast("Background image must be 8 MB or smaller.");
+		if (file.size > 12582912) {
+			showToast("Background image must be 12 MB or smaller.");
 			return;
 		}
+		const uploadSeq = ++customBgUploadSeqRef.current;
+		let cloudResolved = false;
 		const activeRoomId = activePartyRoom?.id || null;
-		const isRoomMod = !!activePartyRoom && (activePartyRoom.host?.id === currentUser.id || (activePartyRoom.moderatorIds || []).includes(currentUser.id));
+		const activeRoomSessionId = activePartyRoom?.sessionId;
+		const activeHostId = activePartyRoom?.host?.id || "";
+		const myEffectiveUid = auth.currentUser?.uid || currentUser.id;
+		const isRoomMod = !!activePartyRoom && (activeHostId === myEffectiveUid || activePartyRoom.isHostPresent === false && activePartyRoom.actingHostId === myEffectiveUid || (activePartyRoom.moderatorIds || []).includes(myEffectiveUid));
 		const reader = new FileReader();
 		reader.onload = () => {
+			if (uploadSeq !== customBgUploadSeqRef.current || cloudResolved) return;
 			const img = new Image();
 			img.onload = () => {
+				if (uploadSeq !== customBgUploadSeqRef.current || cloudResolved) return;
 				try {
 					const scale = Math.min(1, 1280 / Math.max(img.width, img.height));
 					const canvas = document.createElement("canvas");
@@ -6804,36 +6839,65 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 					if (!ctx) return;
 					ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
 					const dataUrl = canvas.toDataURL("image/jpeg", .85);
-					setCustomPartyBg(dataUrl);
-					try {
-						window.localStorage.setItem("alphamate_custom_party_bg", dataUrl);
-					} catch {}
+					if (uploadSeq === customBgUploadSeqRef.current && !cloudResolved) setCustomPartyBg(dataUrl);
 				} catch {}
 			};
 			img.src = String(reader.result || "");
 		};
 		reader.readAsDataURL(file);
 		setIsUploadingCustomBg(true);
-		uploadPartyBackgroundToBackend(file, activeRoomId || void 0).catch(() => uploadPartyRoomCover(file)).then((uploadedUrl) => {
+		const uploadPromise = uploadPartyRoomCover(file).catch(() => uploadPartyBackgroundToBackend(file, activeRoomId || void 0)).then((uploadedUrl) => {
 			const resolvedUrl = resolvePartyMediaUrl(uploadedUrl);
+			if (!resolvedUrl) throw new Error("Could not generate a reachable background URL.");
+			cloudResolved = true;
+			if (uploadSeq !== customBgUploadSeqRef.current) return null;
 			setCustomPartyBg(resolvedUrl);
+			try {
+				window.localStorage.setItem("alphamate_custom_party_bg", resolvedUrl);
+			} catch {}
 			if (activeRoomId && isRoomMod) {
-				updatePartyRoomFields(activeRoomId, { customBackgroundUrl: resolvedUrl }).catch(() => {});
+				const nowMs = Date.now();
+				lastBgSignalAtRef.current = nowMs;
+				updateActivePartyRoomBackground(activeRoomId, {
+					backgroundTheme: roomBackground,
+					customBackgroundUrl: resolvedUrl,
+					backgroundUpdatedAtMs: nowMs
+				});
+				updatePartyRoomFields(activeRoomId, {
+					customBackgroundUrl: resolvedUrl,
+					backgroundTheme: roomBackground,
+					backgroundUpdatedAtMs: nowMs
+				}).catch(() => {});
 				realtimeSocket.sendRoomSignal("party", activeRoomId, {
 					type: "party_background_sync",
 					customBackgroundUrl: resolvedUrl,
 					backgroundTheme: roomBackground,
-					updatedAtMs: Date.now()
+					updatedAtMs: nowMs
 				});
-				if (activePartyRoom?.host?.id === (auth.currentUser?.uid || currentUser.id)) saveHostPartySettingsToFirestore(activePartyRoom.host.id, { customBackgroundUrl: resolvedUrl }).catch(() => {});
+				realtimeSocket.announcePartyRoom({
+					id: activeRoomId,
+					...activeRoomSessionId ? { sessionId: activeRoomSessionId } : {},
+					backgroundTheme: roomBackground,
+					customBackgroundUrl: resolvedUrl,
+					backgroundUpdatedAtMs: nowMs,
+					lastSeenAtMs: nowMs
+				});
+				if (activeHostId === myEffectiveUid) saveHostPartySettingsToFirestore(activeHostId, {
+					customBackgroundUrl: resolvedUrl,
+					backgroundTheme: roomBackground
+				}).catch(() => {});
 				setShowBackgroundModal(false);
 				showToast("Gallery background synced live for everyone! 🖼️");
-			} else showToast("Gallery background ready! 🖼️");
+			} else showToast("Gallery background ready for everyone! 🖼️");
+			return resolvedUrl;
 		}).catch((err) => {
-			showToast(err instanceof Error ? err.message : "Could not sync gallery background. Please retry.");
+			if (uploadSeq === customBgUploadSeqRef.current) showToast(err instanceof Error ? err.message : "Could not upload gallery background. Please retry.");
+			return null;
 		}).finally(() => {
-			setIsUploadingCustomBg(false);
+			if (uploadSeq === customBgUploadSeqRef.current) setIsUploadingCustomBg(false);
+			if (pendingCustomBgUploadRef.current === uploadPromise) pendingCustomBgUploadRef.current = null;
 		});
+		pendingCustomBgUploadRef.current = uploadPromise;
 	};
 	const handleChangeLiveRoomCover = (e) => {
 		const file = e.target.files?.[0];
@@ -7530,14 +7594,20 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 		setLiveRoomTitleOverride(null);
 	}, [activePartyRoom?.id, activePartyRoom?.title]);
 	(0, import_react.useEffect)(() => {
+		lastBgSignalAtRef.current = 0;
+	}, [activePartyRoom?.id]);
+	(0, import_react.useEffect)(() => {
 		if (!activePartyRoom?.id) return;
 		if (isValidPartySeatTheme(activePartyRoom.seatTheme)) setSeatTheme(activePartyRoom.seatTheme);
 		else setSeatTheme("royal_gold_diya");
-		if (isValidPartyBackgroundTheme(activePartyRoom.backgroundTheme)) setRoomBackground(activePartyRoom.backgroundTheme);
-		else setRoomBackground(DEFAULT_PARTY_BACKGROUND_THEME);
-		const syncedBg = typeof activePartyRoom.customBackgroundUrl === "string" ? activePartyRoom.customBackgroundUrl.trim() : "";
-		if (syncedBg && (syncedBg.startsWith("https://") || syncedBg.startsWith("/uploads/party-backgrounds/"))) setCustomPartyBg(resolvePartyMediaUrl(syncedBg));
-		else setCustomPartyBg(null);
+		const incomingBgTs = Number(activePartyRoom.backgroundUpdatedAtMs || 0);
+		if (!(lastBgSignalAtRef.current > 0 && (incomingBgTs > 0 && incomingBgTs < lastBgSignalAtRef.current || incomingBgTs === 0 && Date.now() - lastBgSignalAtRef.current < 15e3)) && !isUploadingCustomBg) {
+			if (isValidPartyBackgroundTheme(activePartyRoom.backgroundTheme)) setRoomBackground(activePartyRoom.backgroundTheme);
+			else setRoomBackground(DEFAULT_PARTY_BACKGROUND_THEME);
+			const syncedBg = typeof activePartyRoom.customBackgroundUrl === "string" ? activePartyRoom.customBackgroundUrl.trim() : "";
+			if (syncedBg && (syncedBg.startsWith("https://") || syncedBg.startsWith("http://") || syncedBg.startsWith("/uploads/party-backgrounds/"))) setCustomPartyBg(resolvePartyMediaUrl(syncedBg));
+			else setCustomPartyBg(null);
+		}
 		const incomingTrack = activePartyRoom.musicTrack && activePartyRoom.musicTrack.id ? activePartyRoom.musicTrack : null;
 		const incomingStartedAt = Number(activePartyRoom.musicStartedAtMs || 0);
 		if (incomingStartedAt >= lastMusicSignalAtRef.current - 1500 || !incomingStartedAt) {
@@ -7564,6 +7634,8 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 		activePartyRoom?.seatTheme,
 		activePartyRoom?.backgroundTheme,
 		activePartyRoom?.customBackgroundUrl,
+		activePartyRoom?.backgroundUpdatedAtMs,
+		isUploadingCustomBg,
 		activePartyRoom?.isMusicPlaying,
 		activePartyRoom?.musicTrack,
 		activePartyRoom?.musicStartedAtMs,
@@ -7646,33 +7718,54 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 			showToast("Only Host & Moderators can change room themes 🔒");
 			return;
 		}
+		customBgUploadSeqRef.current += 1;
+		pendingCustomBgUploadRef.current = null;
+		setIsUploadingCustomBg(false);
+		const nowMs = Date.now();
+		lastBgSignalAtRef.current = nowMs;
 		setRoomBackground(bgId);
 		setCustomPartyBg(null);
 		try {
 			window.localStorage.setItem("alphamate_party_bg_theme", bgId);
 			window.localStorage.removeItem("alphamate_custom_party_bg");
 		} catch {}
+		updateActivePartyRoomBackground(activePartyRoom.id, {
+			backgroundTheme: bgId,
+			customBackgroundUrl: "",
+			backgroundUpdatedAtMs: nowMs
+		});
 		updatePartyRoomFields(activePartyRoom.id, {
 			backgroundTheme: bgId,
-			customBackgroundUrl: ""
+			customBackgroundUrl: "",
+			backgroundUpdatedAtMs: nowMs
 		}).catch(() => {});
 		realtimeSocket.sendRoomSignal("party", activePartyRoom.id, {
 			type: "party_background_sync",
 			customBackgroundUrl: "",
 			backgroundTheme: bgId,
-			updatedAtMs: Date.now()
+			updatedAtMs: nowMs
+		});
+		realtimeSocket.announcePartyRoom({
+			id: activePartyRoom.id,
+			...activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {},
+			backgroundTheme: bgId,
+			customBackgroundUrl: "",
+			backgroundUpdatedAtMs: nowMs,
+			lastSeenAtMs: nowMs
 		});
 		if (activePartyRoom.host?.id === (auth.currentUser?.uid || currentUser.id)) saveHostPartySettingsToFirestore(activePartyRoom.host.id, {
 			backgroundTheme: bgId,
 			customBackgroundUrl: ""
 		}).catch(() => {});
-		showToast(`Background applied: ${bgName}`);
+		showToast(`Background applied for everyone: ${bgName}`);
 		setShowBackgroundModal(false);
 	}, [
 		canModerate,
 		activePartyRoom?.id,
+		activePartyRoom?.sessionId,
 		activePartyRoom?.host?.id,
-		currentUser.id
+		currentUser.id,
+		updateActivePartyRoomBackground
 	]);
 	const localMusicBlobUrlsRef = (0, import_react.useRef)(/* @__PURE__ */ new Map());
 	const musicHistoryRef = (0, import_react.useRef)([]);
@@ -8141,21 +8234,67 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 		effectiveUserId
 	]);
 	(0, import_react.useEffect)(() => {
-		if (!activePartyRoom?.id) {
+		const roomId = activePartyRoom?.id;
+		const hostId = activePartyRoom?.host?.id;
+		if (!roomId || hostId === effectiveUserId) {
 			roomSeenInListRef.current = false;
 			return;
 		}
-		if (partyRooms.some((r) => r.id === activePartyRoom.id)) {
-			roomSeenInListRef.current = true;
-			return;
-		}
-		if (!(activePartyRoom.host?.id === effectiveUserId) && roomSeenInListRef.current) {
-			showToast("Host left — Party room closed automatically 🚪");
-			closePartyRoom(false);
-		}
+		let closedAlready = false;
+		let firestoreDocSeen = false;
+		let pendingCloseTimer = null;
+		const cancelPendingClose = () => {
+			if (pendingCloseTimer) {
+				clearTimeout(pendingCloseTimer);
+				pendingCloseTimer = null;
+			}
+		};
+		const scheduleConfirmedRoomClose = (delayMs) => {
+			if (closedAlready || pendingCloseTimer) return;
+			pendingCloseTimer = setTimeout(() => {
+				pendingCloseTimer = null;
+				if (closedAlready) return;
+				closedAlready = true;
+				showToast("Host closed the Party Room 🚪");
+				closePartyRoom(false);
+			}, delayMs);
+		};
+		const unsubRoomDoc = onSnapshot(doc(db, "partyRooms", roomId), (snap) => {
+			if (snap.exists()) {
+				firestoreDocSeen = true;
+				roomSeenInListRef.current = true;
+				const data = snap.data();
+				if (data?.isActive !== false && data?.roomStatus !== "ended") {
+					cancelPendingClose();
+					const docBgTs = Number(data?.backgroundUpdatedAtMs || 0);
+					const docCustomBg = typeof data?.customBackgroundUrl === "string" ? data.customBackgroundUrl.trim() : void 0;
+					const docTheme = isValidPartyBackgroundTheme(data?.backgroundTheme) ? data.backgroundTheme : void 0;
+					if (docCustomBg !== void 0 || docTheme !== void 0) {
+						if (docBgTs === 0 || docBgTs >= lastBgSignalAtRef.current) {
+							if (docBgTs > lastBgSignalAtRef.current) lastBgSignalAtRef.current = docBgTs;
+							updateActivePartyRoomBackground(roomId, {
+								...docTheme ? { backgroundTheme: docTheme } : {},
+								...docCustomBg !== void 0 ? { customBackgroundUrl: docCustomBg ? resolvePartyMediaUrl(docCustomBg) : "" } : {},
+								...docBgTs > 0 ? { backgroundUpdatedAtMs: docBgTs } : {}
+							});
+						}
+					}
+				} else scheduleConfirmedRoomClose(600);
+			} else if (firestoreDocSeen && !snap.metadata.fromCache) scheduleConfirmedRoomClose(1500);
+		}, () => {});
+		const unsubWsDiscovery = realtimeSocket.onDiscoveryUpdate((ev) => {
+			if (ev.type === "party:remove" && ev.roomId === roomId) scheduleConfirmedRoomClose(3e3);
+			else if (ev.type === "party:upsert" && ev.room?.id === roomId && ev.room.isActive !== false) cancelPendingClose();
+		});
+		return () => {
+			closedAlready = true;
+			cancelPendingClose();
+			unsubRoomDoc();
+			unsubWsDiscovery();
+		};
 	}, [
-		partyRooms,
 		activePartyRoom?.id,
+		activePartyRoom?.host?.id,
 		effectiveUserId
 	]);
 	const activeViewersRef = (0, import_react.useRef)(0);
@@ -8172,9 +8311,10 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 			lastSeenAtMs: Date.now()
 		}).catch(() => {});
 		const wsHeartbeat = setInterval(() => {
+			const currentSessionId = activePartySessionIdRef.current;
 			if (isHost) realtimeSocket.announcePartyRoom({
 				id: roomId,
-				...activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {},
+				...currentSessionId ? { sessionId: currentSessionId } : {},
 				isActive: true,
 				isHostPresent: true,
 				ownerAway: false,
@@ -8187,7 +8327,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 			});
 			else if (isActingHost) realtimeSocket.announcePartyRoom({
 				id: roomId,
-				...activePartyRoom.sessionId ? { sessionId: activePartyRoom.sessionId } : {},
+				...currentSessionId ? { sessionId: currentSessionId } : {},
 				isActive: true,
 				isHostPresent: false,
 				ownerAway: true,
@@ -8199,9 +8339,9 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 			});
 		}, 6e3);
 		const fsHeartbeat = setInterval(() => {
-			if (partyBackgroundLifecycle.isCurrentlyBackgrounded()) return;
 			const now = Date.now();
-			if (now - lastHostFsHeartbeatAtRef.current < 14e3) return;
+			const minGapMs = partyBackgroundLifecycle.isCurrentlyBackgrounded() ? 28e3 : 14e3;
+			if (now - lastHostFsHeartbeatAtRef.current < minGapMs) return;
 			lastHostFsHeartbeatAtRef.current = now;
 			if (isHost) updatePartyRoomHeartbeat(roomId, Math.max(1, activeViewersRef.current)).catch(() => {});
 			else if (isActingHost) updatePartyRoomFields(roomId, {
@@ -8215,7 +8355,6 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 		};
 	}, [
 		activePartyRoom?.id,
-		activePartyRoom?.sessionId,
 		isHost,
 		isActingHost,
 		effectiveUserId,
@@ -8254,6 +8393,13 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 			openPartyRoom(existingMyRoom);
 			return;
 		}
+		try {
+			const savedBgUrl = window.localStorage.getItem("alphamate_custom_party_bg")?.trim() || "";
+			if (savedBgUrl && (savedBgUrl.startsWith("https://") || savedBgUrl.startsWith("/uploads/party-backgrounds/"))) setCustomPartyBg(resolvePartyMediaUrl(savedBgUrl));
+			else setCustomPartyBg(null);
+			const savedTheme = window.localStorage.getItem("alphamate_party_bg_theme")?.trim() || "";
+			if (isValidPartyBackgroundTheme(savedTheme)) setRoomBackground(savedTheme);
+		} catch {}
 		setCreateRoomError(null);
 		setShowCreateModal(true);
 	};
@@ -9236,7 +9382,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 			}))],
 			onError: (err) => {
 				if (cancelled) return;
-				if (err?.code === "USER_RESTRICTED" || err?.code === "ROOM_NOT_FOUND") {
+				if (err?.code === "USER_RESTRICTED") {
 					setPartyVoiceReconnecting(null);
 					showToast(err?.message || "Unable to access this Party Room.");
 					closePartyRoom(false);
@@ -9309,7 +9455,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 				setPartyVoiceError("Microphone permission is disabled. Enable Microphone in Settings to speak.");
 				return;
 			}
-			if (error?.code === "USER_RESTRICTED" || error?.code === "ROOM_NOT_FOUND") {
+			if (error?.code === "USER_RESTRICTED") {
 				showToast(error?.message || "Unable to access this Party Room.");
 				closePartyRoom(false);
 				return;
@@ -9319,7 +9465,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 				setPartyVoiceError(error?.message || "Party Voice service is temporarily unavailable.");
 				return;
 			}
-			if (!error?.nonRetryable && (error?.code === "AGORA_BACKEND_UNREACHABLE" || error?.code === "SFU_BACKEND_UNREACHABLE" || error?.code === "AGORA_TOKEN_FAILED" || typeof error?.status === "number" && error.status >= 500) && startupAutoRetryCountRef.current < 4) {
+			if ((!error?.nonRetryable || error?.code === "ROOM_NOT_FOUND") && (error?.code === "ROOM_NOT_FOUND" || error?.code === "AGORA_BACKEND_UNREACHABLE" || error?.code === "SFU_BACKEND_UNREACHABLE" || error?.code === "AGORA_TOKEN_FAILED" || typeof error?.status === "number" && error.status >= 500) && startupAutoRetryCountRef.current < 4) {
 				startupAutoRetryCountRef.current += 1;
 				setPartyVoiceReconnecting("Reconnecting…");
 				startupRetryTimerRef.current = setTimeout(() => {
@@ -9700,11 +9846,24 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 					}
 				} else if (ev.type === "room:signal" && ev.roomId === roomId && ev.signal?.type === "party_background_sync" && ev.senderId !== effectiveUserId) {
 					const sig = ev.signal;
+					const sigUpdatedAtMs = Math.max(Date.now(), Number(sig.updatedAtMs || 0));
+					lastBgSignalAtRef.current = sigUpdatedAtMs;
+					let resolvedCustomBg;
 					if (typeof sig.customBackgroundUrl === "string") {
 						const url = sig.customBackgroundUrl.trim();
-						setCustomPartyBg(url ? resolvePartyMediaUrl(url) : null);
+						resolvedCustomBg = url ? resolvePartyMediaUrl(url) : "";
+						setCustomPartyBg(resolvedCustomBg || null);
 					}
-					if (isValidPartyBackgroundTheme(sig.backgroundTheme)) setRoomBackground(sig.backgroundTheme);
+					let resolvedTheme;
+					if (isValidPartyBackgroundTheme(sig.backgroundTheme)) {
+						resolvedTheme = sig.backgroundTheme;
+						setRoomBackground(resolvedTheme);
+					}
+					updateActivePartyRoomBackground(roomId, {
+						...resolvedTheme ? { backgroundTheme: resolvedTheme } : {},
+						...resolvedCustomBg !== void 0 ? { customBackgroundUrl: resolvedCustomBg } : {},
+						backgroundUpdatedAtMs: sigUpdatedAtMs
+					});
 				} else if (ev.type === "room:signal" && ev.roomId === roomId && ev.signal?.type === "party_moderators_sync" && ev.senderId !== effectiveUserId) {
 					if (Array.isArray(ev.signal.moderatorIds)) setModeratorIds(ev.signal.moderatorIds.filter((id) => typeof id === "string").slice(0, 10));
 				} else if (ev.type === "room:access_denied" && ev.roomId === roomId) {
@@ -9776,11 +9935,7 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 			window.removeEventListener("online", handleNetworkOnline);
 			partyRtcRouter.stopPartyVoice(roomId).catch(() => {});
 		};
-	}, [
-		activePartyRoom?.id,
-		activePartyRoom?.sessionId,
-		effectiveUserId
-	]);
+	}, [activePartyRoom?.id, effectiveUserId]);
 	(0, import_react.useEffect)(() => {
 		const roomId = activePartyRoom?.id;
 		if (!roomId) return;
@@ -13725,6 +13880,9 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 										return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 											type: "button",
 											onClick: () => {
+												customBgUploadSeqRef.current += 1;
+												pendingCustomBgUploadRef.current = null;
+												setIsUploadingCustomBg(false);
 												setRoomBackground(bg.id);
 												setCustomPartyBg(null);
 												try {
@@ -13981,6 +14139,13 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 												}).catch(() => {});
 												setHostLastSavedRoomPassword("");
 											}
+											let resolvedCustomBgForLaunch = customPartyBg && (customPartyBg.startsWith("https://") || customPartyBg.startsWith("/uploads/party-backgrounds/")) ? resolvePartyMediaUrl(customPartyBg) : "";
+											if (pendingCustomBgUploadRef.current) {
+												showToast("Uploading custom background…");
+												const awaitedUrl = await pendingCustomBgUploadRef.current.catch(() => null);
+												if (awaitedUrl && (awaitedUrl.startsWith("https://") || awaitedUrl.startsWith("/uploads/party-backgrounds/"))) resolvedCustomBgForLaunch = resolvePartyMediaUrl(awaitedUrl);
+											}
+											const selectedBgTheme = isValidPartyBackgroundTheme(roomBackground) ? roomBackground : "moon_express";
 											const newParty = {
 												id: canonicalRoomId,
 												title: newRoomTitle || `${normalizedHost.displayName}'s Lounge 💜`,
@@ -13989,8 +14154,9 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 												category: createCategory,
 												activeViewers: 1,
 												isHostPresent: true,
-												backgroundTheme: isValidPartyBackgroundTheme(roomBackground) ? roomBackground : "moon_express",
-												customBackgroundUrl: customPartyBg && (customPartyBg.startsWith("https://") || customPartyBg.startsWith("/uploads/party-backgrounds/")) ? customPartyBg : "",
+												backgroundTheme: selectedBgTheme,
+												customBackgroundUrl: resolvedCustomBgForLaunch,
+												backgroundUpdatedAtMs: Date.now(),
 												seatTheme: isValidPartySeatTheme(seatTheme) ? seatTheme : "diamond_ice_blue",
 												isMusicPlaying: false,
 												musicTrackIndex: 0,
@@ -14003,6 +14169,10 @@ var PartyRoomsScreen = ({ forceDiscoveryView = false }) => {
 												seats: initialSeats
 											};
 											const res = await createPartyRoom(newParty);
+											if (res.success) saveHostPartySettingsToFirestore(fbUser.uid, {
+												backgroundTheme: selectedBgTheme,
+												customBackgroundUrl: resolvedCustomBgForLaunch
+											}).catch(() => {});
 											if (!res.success) {
 												const errMsg = res.error || "Could not launch Party Room.";
 												setCreateRoomError(errMsg);

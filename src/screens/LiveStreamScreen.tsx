@@ -388,36 +388,71 @@ export const LiveStreamScreen: React.FC = () => {
     if (!activeStream?.id || isHost) return;
 
     let firestoreDocSeen = false;
-    const unsubDoc = onSnapshot(doc(db, 'liveStreams', activeStream.id), (snapshot) => {
-      if (snapshot.exists()) {
-        firestoreDocSeen = true;
-        const data = snapshot.data() as any;
-        if (data?.isActive === false || data?.isHostPresent === false) {
-          setIsBroadcastEnded(true);
-        } else if (data?.isActive === true && data?.isHostPresent === true) {
-          setIsBroadcastEnded(false);
-          setEndCountdown(5);
-        }
-      } else if (firestoreDocSeen) {
-        // Only mark ended if doc previously existed in Firestore and was deleted by host
-        setIsBroadcastEnded(true);
+    let pendingEndTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const cancelPendingEnd = () => {
+      if (pendingEndTimer) {
+        clearTimeout(pendingEndTimer);
+        pendingEndTimer = null;
       }
-    });
+      setIsBroadcastEnded(false);
+      setEndCountdown(5);
+    };
+
+    const scheduleConfirmedEnd = (delayMs: number) => {
+      if (pendingEndTimer) return;
+      pendingEndTimer = setTimeout(() => {
+        pendingEndTimer = null;
+        setIsBroadcastEnded(true);
+      }, delayMs);
+    };
+
+    const unsubDoc = onSnapshot(
+      doc(db, 'liveStreams', activeStream.id),
+      (snapshot) => {
+        if (snapshot.exists()) {
+          firestoreDocSeen = true;
+          const data = snapshot.data() as any;
+          if (data?.isActive === false) {
+            scheduleConfirmedEnd(400);
+          } else if (data?.isHostPresent === false) {
+            // Only end if host explicitly left (autoCloseAtMs set) — wait briefly so transient reconnects cancel cleanly
+            const hasExplicitClose = typeof data?.autoCloseAtMs === 'number' && data.autoCloseAtMs > 0;
+            if (hasExplicitClose) {
+              scheduleConfirmedEnd(2000);
+            }
+          } else if (data?.isActive === true && data?.isHostPresent !== false) {
+            cancelPendingEnd();
+          }
+        } else if (firestoreDocSeen && !snapshot.metadata.fromCache) {
+          // Only mark ended if doc previously existed in Firestore and was confirmed deleted on server
+          scheduleConfirmedEnd(1200);
+        }
+      },
+      () => {
+        // Ignore transient offline listener errors — never kick viewers on brief network drops
+      }
+    );
 
     const unsubWsDiscovery = realtimeSocket.onDiscoveryUpdate((ev) => {
       if (ev.type === 'live:remove' && ev.streamId === activeStream.id) {
-        setIsBroadcastEnded(true);
+        scheduleConfirmedEnd(2500);
       } else if (ev.type === 'live:upsert' && ev.stream?.id === activeStream.id) {
-        if (ev.stream.isHostPresent === false || ev.stream.isActive === false) {
-          setIsBroadcastEnded(true);
-        } else if (ev.stream.isHostPresent === true) {
-          setIsBroadcastEnded(false);
-          setEndCountdown(5);
+        if (ev.stream.isActive === false) {
+          scheduleConfirmedEnd(500);
+        } else if (ev.stream.isHostPresent === false && typeof ev.stream.autoCloseAtMs === 'number' && ev.stream.autoCloseAtMs > 0) {
+          scheduleConfirmedEnd(2000);
+        } else if (ev.stream.isHostPresent !== false && ev.stream.isActive !== false) {
+          cancelPendingEnd();
         }
       }
     });
 
     return () => {
+      if (pendingEndTimer) {
+        clearTimeout(pendingEndTimer);
+        pendingEndTimer = null;
+      }
       unsubDoc();
       unsubWsDiscovery();
     };
@@ -882,7 +917,9 @@ export const LiveStreamScreen: React.FC = () => {
       realtimeSocket.leaveRoom('live', streamId);
       leaveLiveStreamViewer(streamId, uid).catch(() => {});
     };
-  }, [activeStream?.id, currentUser.id, isHost, liveRefreshTick]);
+    // CRITICAL: Do NOT include liveRefreshTick here — refreshing playback must NEVER trigger
+    // explicit realtimeSocket.leaveRoom('live', streamId) which would end the host's stream!
+  }, [activeStream?.id, currentUser.id, isHost]);
 
   const realViewersList: User[] = useMemo(() => {
     if (!activeStream) return [];
