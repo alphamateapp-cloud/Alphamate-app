@@ -20,6 +20,10 @@ import {
 import { auth, db, isFirestoreQuotaExceeded } from './firebase';
 
 const OFFICIAL_ADMIN_EMAIL = 'alphamateapp@gmail.com';
+const OFFICIAL_ADMIN_EMAILS = new Set([
+  'alphamateapp@gmail.com',
+  'faiziromeo102@gmail.com',
+]);
 
 /**
  * Keys on `users/{uid}` that are strictly controlled by the Admin Panel / Super Admin.
@@ -117,7 +121,7 @@ export const ADMIN_PROTECTED_USER_FIELDS = new Set<string>([
 
 export function isOfficialAdminAuthUser(): boolean {
   const email = auth.currentUser?.email?.trim().toLowerCase();
-  return Boolean(email && email === OFFICIAL_ADMIN_EMAIL && auth.currentUser?.emailVerified);
+  return Boolean(email && OFFICIAL_ADMIN_EMAILS.has(email) && auth.currentUser?.emailVerified);
 }
 
 /**

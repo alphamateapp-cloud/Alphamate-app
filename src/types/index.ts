@@ -278,6 +278,8 @@ export interface LiveStream {
   hostLeftAtMs?: number | null;
   autoCloseAtMs?: number | null;
   sfuSessionId?: string;
+  rtcEngine?: RtcEngineId;
+  agoraChannelName?: string;
   publishedTracks?: SfuPublishedTrack[];
   isVideoOn?: boolean;
   isMicOn?: boolean;
@@ -403,6 +405,7 @@ export interface PartyRoom {
   isPrivate?: boolean;
   passwordVersion?: number;
   allSeatsLocked?: boolean;
+  rtcEngine?: RtcEngineId;
 }
 
 export interface PartyChatReplyTo {
@@ -563,6 +566,18 @@ export interface AdvancedGiftConfig {
   soundAssetId?: string;
   edgeFeather?: boolean;
   blendMode?: GiftEdgeBlendMode;
+  /** Real-time green-screen / chroma-key transparent alpha removal for WebM/MP4/MOV videos */
+  chromaKeyEnabled?: boolean;
+  /** Automatically detect green-screen backgrounds on first decoded frame when enabled */
+  chromaKeyAutoDetect?: boolean;
+  /** Hex key color to remove (default '#14ed13' studio chroma green) */
+  chromaKeyColor?: string;
+  /** Chroma distance threshold 0.05..0.65 (default 0.30) */
+  chromaKeySimilarity?: number;
+  /** Edge alpha feather smoothness 0.01..0.35 (default 0.10) */
+  chromaKeySmoothness?: number;
+  /** Green/blue edge spill suppression strength 0..1 (default 0.78) */
+  chromaKeySpill?: number;
   status: AdvancedGiftStatus;
   isActive?: boolean;
   show?: boolean;
@@ -1069,6 +1084,116 @@ export interface UserHistoricalStats {
   earnedBadges: Record<string, EarnedBadgeRecord>;
   updatedAt: string;
   updatedAtMs: number;
+}
+
+export type RtcEngineId = 'agora' | 'cloudflare_sfu';
+
+export type RtcGlobalMode = 'independent' | 'agora' | 'cloudflare_sfu';
+
+export interface RtcSwitchHistoryEntry {
+  id: string;
+  timestamp: string;
+  switchedBy: string;
+  reason: string;
+  from: {
+    globalMode: RtcGlobalMode;
+    partyEngine: RtcEngineId;
+    liveEngine: RtcEngineId;
+  };
+  to: {
+    globalMode: RtcGlobalMode;
+    partyEngine: RtcEngineId;
+    liveEngine: RtcEngineId;
+  };
+  validated: boolean;
+}
+
+export interface RtcEngineConfig {
+  globalMode: RtcGlobalMode;
+  partyEngine: RtcEngineId;
+  liveEngine: RtcEngineId;
+  autoFailoverEnabled: boolean;
+  backupPartyEngine: RtcEngineId;
+  backupLiveEngine: RtcEngineId;
+  version: number;
+  lastSwitchedAt: string | null;
+  lastSwitchedBy: string;
+  lastSwitchReason: string;
+  switchHistory?: RtcSwitchHistoryEntry[];
+}
+
+export interface RtcErrorLogEntry {
+  id: string;
+  timestamp: string;
+  engine: RtcEngineId | 'unknown';
+  sessionType: 'party' | 'live';
+  code: string;
+  message: string;
+  roomId?: string;
+  userId?: string;
+}
+
+export interface RtcEngineAvailabilityItem {
+  configured: boolean;
+  healthy: boolean;
+  status: 'healthy' | 'degraded' | 'unconfigured';
+  reason?: string | null;
+}
+
+export interface RtcEngineMetricsBucket {
+  successes: number;
+  failures: number;
+  failovers: number;
+  avgLatencyMs: number | null;
+  avgPacketLossPct: number | null;
+  avgJitterMs: number | null;
+}
+
+export interface RtcHealthReport {
+  checkedAt: string;
+  config: RtcEngineConfig;
+  engines: {
+    agora: RtcEngineAvailabilityItem;
+    cloudflare_sfu: RtcEngineAvailabilityItem;
+    cloudflare_turn: RtcEngineAvailabilityItem;
+  };
+  liveCounts: {
+    connectedUsers: number;
+    activePartyRooms: number;
+    activeLiveStreams: number;
+  };
+  telemetry: {
+    connectAttempts: number;
+    connectSuccesses: number;
+    connectFailures: number;
+    successRatePct: number;
+    reconnectSuccesses: number;
+    reconnectFailures: number;
+    failoverCount: number;
+    audioInterrupts: number;
+    avgLatencyMs: number | null;
+    avgPacketLossPct: number | null;
+    avgJitterMs: number | null;
+    byEngine: {
+      agora: RtcEngineMetricsBucket;
+      cloudflare_sfu: RtcEngineMetricsBucket;
+    };
+  };
+  switchHistory: RtcSwitchHistoryEntry[];
+  errorLogs: RtcErrorLogEntry[];
+}
+
+export interface RtcEngineTestResult {
+  engine: RtcEngineId;
+  ok: boolean;
+  configured: boolean;
+  latencyMs: number;
+  tokenVerified?: boolean;
+  channelTested?: string;
+  sessionVerified?: boolean;
+  turnVerified?: boolean;
+  code?: string;
+  error?: string;
 }
 
 

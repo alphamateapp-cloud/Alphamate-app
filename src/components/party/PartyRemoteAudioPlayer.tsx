@@ -106,6 +106,7 @@ export const PartyRemoteAudioPlayer: React.FC<PartyRemoteAudioPlayerProps> = Rea
         autoPlay
         playsInline
         data-peer-id={peerId}
+        data-party-sfu="true"
         preload="auto"
         style={{ position: 'absolute', width: 1, height: 1, opacity: 0, pointerEvents: 'none' }}
       />

@@ -13,6 +13,7 @@ import {
   Sparkles,
   CheckCircle2,
   AlertCircle,
+  Wand2,
 } from 'lucide-react';
 import type {
   AdvancedGiftFormat,
@@ -30,6 +31,10 @@ import {
   uploadSuperAdminMedia,
 } from '../../services/superAdminService';
 import { UniversalGiftPlayer, UniversalGiftEvent } from '../live/UniversalGiftPlayer';
+import {
+  detectGreenScreenFromFile,
+  extractTransparentThumbnailFromFile,
+} from '../live/ChromaKeyVideoCanvas';
 import { MediaLibraryModule } from './MediaLibraryModule';
 import { audioManager } from '../../services/audioManager';
 
@@ -94,6 +99,7 @@ function mapMediaFormatToGiftFormat(rawFmt: string): AdvancedGiftFormat {
   if (f === 'svg_animated' || f === 'svg') return 'svg';
   if (f === 'webm') return 'webm';
   if (f === 'mp4') return 'mp4';
+  if (f === 'mov') return 'mov';
   if (f === 'png') return 'png';
   if (f === 'gif') return 'gif';
   if (f === 'svga') return 'svga';
@@ -194,19 +200,32 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
     setUploadError(null);
     setAnimUploadPct(5);
     try {
-      const res = await uploadSuperAdminMedia(
-        file,
-        { purpose: 'animation', label: `${draft.name || 'Gift'} Animation` },
-        (pct) => setAnimUploadPct(pct)
-      );
+      const isVideoUpload =
+        file.type.startsWith('video/') || /\.(webm|mp4|mov)$/i.test(file.name);
+
+      // Run fast local green-screen detection in parallel with upload so preview opens transparent immediately
+      const [res, greenScan] = await Promise.all([
+        uploadSuperAdminMedia(
+          file,
+          { purpose: 'animation', label: `${draft.name || 'Gift'} Animation` },
+          (pct) => setAnimUploadPct(pct)
+        ),
+        isVideoUpload ? detectGreenScreenFromFile(file) : Promise.resolve(null),
+      ]);
+
       const nextFormat = mapMediaFormatToGiftFormat(res.format);
       const detectedDurationMs = res.analysis?.durationSec
         ? Math.min(60_000, Math.max(1500, Math.round(res.analysis.durationSec * 1000)))
         : draft.durationMs;
+      const greenDetected = Boolean(greenScan?.detected && !greenScan?.hasNativeAlpha);
       const alphaVerified =
         nextFormat === 'svg' ||
         nextFormat === 'png' ||
-        res.analysis?.hasAlpha === true;
+        res.analysis?.hasAlpha === true ||
+        greenScan?.hasNativeAlpha === true ||
+        greenDetected;
+
+      const chromaColor = greenDetected ? greenScan!.hexColor : draft.chromaKeyColor || '#14ed13';
 
       setDraft((prev) => ({
         ...prev,
@@ -219,11 +238,57 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
         durationMs: detectedDurationMs,
         transparencyStatus: alphaVerified ? 'alpha_verified' : 'opaque_no_alpha',
         displayMode: alphaVerified ? 'transparent' : prev.displayMode,
+        opacity: greenDetected || alphaVerified ? 100 : prev.opacity,
+        edgeFeather: greenDetected || alphaVerified ? false : prev.edgeFeather,
+        chromaKeyEnabled: greenDetected ? true : greenScan?.hasNativeAlpha ? false : prev.chromaKeyEnabled,
+        chromaKeyAutoDetect: isVideoUpload && !greenScan?.hasNativeAlpha ? true : false,
+        chromaKeyColor: chromaColor,
+        chromaKeySimilarity: greenDetected ? 0.3 : prev.chromaKeySimilarity ?? 0.3,
+        chromaKeySmoothness: greenDetected ? 0.1 : prev.chromaKeySmoothness ?? 0.1,
+        chromaKeySpill: greenDetected ? 0.78 : prev.chromaKeySpill ?? 0.78,
         analysis: res.analysis || prev.analysis,
       }));
       setPreviewPlaying(true);
       setPreviewNonce((n) => n + 1);
-      onToast(`Uploaded ${res.format.toUpperCase()} animation.`, 'success');
+
+      if (greenDetected) {
+        onToast(
+          'Green screen detected — transparent alpha removal enabled in Live Preview!',
+          'success'
+        );
+        // If no thumbnail is set yet, automatically extract & upload a crisp transparent PNG icon
+        if (!draft.thumbnailUrl) {
+          try {
+            const thumbFile = await extractTransparentThumbnailFromFile(file, {
+              enabled: true,
+              keyColor: chromaColor,
+              similarity: 0.3,
+              smoothness: 0.1,
+              spill: 0.78,
+            });
+            if (thumbFile) {
+              const thumbRes = await uploadSuperAdminMedia(thumbFile, {
+                purpose: 'thumbnail',
+                label: `${draft.name || 'Gift'} Transparent Thumbnail`,
+              });
+              setDraft((prev) =>
+                prev.thumbnailUrl
+                  ? prev
+                  : {
+                      ...prev,
+                      thumbnailUrl: thumbRes.fileUrl,
+                      previewImageUrl: thumbRes.fileUrl,
+                      thumbnailAssetId: thumbRes.asset.id,
+                    }
+              );
+            }
+          } catch {
+            // Optional auto-thumbnail best-effort; user can still upload manually
+          }
+        }
+      } else {
+        onToast(`Uploaded ${res.format.toUpperCase()} animation.`, 'success');
+      }
     } catch (err: any) {
       setUploadError(err?.message || 'Animation upload failed.');
       onToast(err?.message || 'Animation upload failed.', 'error');
@@ -242,6 +307,8 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
       }));
     } else if (pickerTarget === 'animation') {
       const nextFormat = mapMediaFormatToGiftFormat(asset.format);
+      const isVideoAsset = nextFormat === 'webm' || nextFormat === 'mp4' || nextFormat === 'mov';
+      const isNativeAlpha = nextFormat === 'svg' || nextFormat === 'png' || Boolean(asset.hasAlpha);
       setDraft((prev) => ({
         ...prev,
         giftKind: 'animated',
@@ -250,10 +317,11 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
         optimizedFileUrl: asset.url,
         originalFileUrl: asset.url,
         animationAssetId: asset.id,
-        transparencyStatus:
-          nextFormat === 'svg' || nextFormat === 'png' || asset.hasAlpha
-            ? 'alpha_verified'
-            : 'opaque_no_alpha',
+        transparencyStatus: isNativeAlpha ? 'alpha_verified' : 'opaque_no_alpha',
+        displayMode: isNativeAlpha ? 'transparent' : prev.displayMode,
+        edgeFeather: isNativeAlpha ? false : prev.edgeFeather,
+        chromaKeyEnabled: isNativeAlpha ? false : undefined,
+        chromaKeyAutoDetect: isVideoAsset && !isNativeAlpha ? true : false,
       }));
       setPreviewPlaying(true);
       setPreviewNonce((n) => n + 1);
@@ -324,7 +392,7 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
         <input
           ref={animInputRef}
           type="file"
-          accept=".webm,.svg,.mp4,.png,.gif,video/webm,image/svg+xml,video/mp4,image/png"
+          accept=".webm,.svg,.mp4,.mov,.png,.gif,video/webm,image/svg+xml,video/mp4,video/quicktime,image/png"
           onChange={handleUploadAnimation}
           className="hidden"
         />
@@ -428,6 +496,30 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
                     durationMs: draft.durationMs,
                     displayMode: draft.displayMode,
                     format: draft.format,
+                    edgeFeather: draft.chromaKeyEnabled ? false : draft.edgeFeather,
+                    chromaKeyEnabled: draft.chromaKeyEnabled,
+                    chromaKeyAutoDetect: draft.chromaKeyAutoDetect,
+                    chromaKeyColor: draft.chromaKeyColor,
+                    chromaKeySimilarity: draft.chromaKeySimilarity,
+                    chromaKeySmoothness: draft.chromaKeySmoothness,
+                    chromaKeySpill: draft.chromaKeySpill,
+                  }}
+                  onChromaKeyDetected={(detectedHex) => {
+                    setDraft((prev) => {
+                      if (prev.chromaKeyEnabled === false) return prev;
+                      return {
+                        ...prev,
+                        chromaKeyEnabled: true,
+                        chromaKeyColor: prev.chromaKeyColor || detectedHex,
+                        chromaKeySimilarity: prev.chromaKeySimilarity ?? 0.3,
+                        chromaKeySmoothness: prev.chromaKeySmoothness ?? 0.1,
+                        chromaKeySpill: prev.chromaKeySpill ?? 0.78,
+                        displayMode: 'transparent',
+                        transparencyStatus: 'alpha_verified',
+                        edgeFeather: false,
+                        opacity: 100,
+                      };
+                    });
                   }}
                 />
               ) : draft.thumbnailUrl ? (
@@ -450,8 +542,15 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
               )}
 
               {/* Live Telemetry Overlay */}
-              <div className="absolute top-2 left-2.5 px-2 py-1 rounded-md bg-black/65 text-[10px] text-slate-200 tabular-nums pointer-events-none z-20">
-                Opacity {draft.opacity ?? 95}% · Vol {draft.volume ?? 100}% · {((draft.durationMs || 5000) / 1000).toFixed(1)}s
+              <div className="absolute top-2 left-2.5 flex items-center gap-1.5 pointer-events-none z-20">
+                <span className="px-2 py-1 rounded-md bg-black/65 text-[10px] text-slate-200 tabular-nums">
+                  Opacity {draft.opacity ?? 95}% · Vol {draft.volume ?? 100}% · {((draft.durationMs || 5000) / 1000).toFixed(1)}s
+                </span>
+                {draft.chromaKeyEnabled && (
+                  <span className="px-2 py-1 rounded-md bg-emerald-500/25 border border-emerald-400/40 text-[10px] font-semibold text-emerald-200">
+                    Green Key ON
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -745,6 +844,163 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
                 </select>
               </div>
             </div>
+
+            {/* GREEN SCREEN / CHROMA KEY TRANSPARENT ALPHA CONTROLS (for WebM / MP4 / MOV) */}
+            {(draft.format === 'webm' || draft.format === 'mp4' || draft.format === 'mov') && (
+              <div className="pt-3 border-t border-white/[0.06] space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Wand2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                    <div>
+                      <p className="text-xs font-semibold text-white">
+                        Green Screen Removal (Alpha Transparency)
+                      </p>
+                      <p className="text-[10px] text-slate-400">
+                        Removes green/blue screen live so only the animated object floats over rooms
+                      </p>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft((p) => {
+                        const nextEnabled = !p.chromaKeyEnabled;
+                        return {
+                          ...p,
+                          chromaKeyEnabled: nextEnabled,
+                          chromaKeyAutoDetect: nextEnabled ? true : false,
+                          chromaKeyColor: p.chromaKeyColor || '#14ed13',
+                          chromaKeySimilarity: p.chromaKeySimilarity ?? 0.3,
+                          chromaKeySmoothness: p.chromaKeySmoothness ?? 0.1,
+                          chromaKeySpill: p.chromaKeySpill ?? 0.78,
+                          displayMode: nextEnabled ? 'transparent' : p.displayMode,
+                          transparencyStatus: nextEnabled ? 'alpha_verified' : p.transparencyStatus,
+                          edgeFeather: nextEnabled ? false : p.edgeFeather,
+                          opacity: nextEnabled ? 100 : p.opacity,
+                        };
+                      })
+                    }
+                    className={`h-8 px-3 rounded-lg text-[11px] font-semibold border transition shrink-0 ${
+                      draft.chromaKeyEnabled
+                        ? 'bg-emerald-500/20 border-emerald-400/50 text-emerald-200'
+                        : 'bg-white/[0.06] border-white/10 text-slate-300'
+                    }`}
+                  >
+                    {draft.chromaKeyEnabled ? 'ON (Alpha)' : 'OFF'}
+                  </button>
+                </div>
+
+                {draft.chromaKeyEnabled && (
+                  <div className="p-3 rounded-xl bg-[#0B0E14] border border-emerald-500/20 space-y-3">
+                    {/* Key Color Picker + Presets */}
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[11px] text-slate-300">Key Background Color</span>
+                      <div className="flex items-center gap-1.5">
+                        {[
+                          { label: 'Studio Green', hex: '#14ed13' },
+                          { label: 'Pure Green', hex: '#00ff00' },
+                          { label: 'Chroma Blue', hex: '#0047ff' },
+                        ].map((preset) => (
+                          <button
+                            key={preset.hex}
+                            type="button"
+                            title={preset.label}
+                            onClick={() => setDraft((p) => ({ ...p, chromaKeyColor: preset.hex }))}
+                            className={`w-6 h-6 rounded-md border transition ${
+                              (draft.chromaKeyColor || '#14ed13').toLowerCase() === preset.hex
+                                ? 'border-white scale-110'
+                                : 'border-white/20 opacity-75'
+                            }`}
+                            style={{ backgroundColor: preset.hex }}
+                          />
+                        ))}
+                        <input
+                          type="color"
+                          value={draft.chromaKeyColor || '#14ed13'}
+                          onChange={(e) =>
+                            setDraft((p) => ({ ...p, chromaKeyColor: e.target.value }))
+                          }
+                          aria-label="Custom chroma key color"
+                          className="w-7 h-6 rounded bg-transparent border border-white/20 cursor-pointer"
+                        />
+                      </div>
+                    </div>
+
+                    {/* Sensitivity / Similarity */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-300">Removal Sensitivity</span>
+                        <span className="text-emerald-300 font-semibold tabular-nums">
+                          {Math.round((draft.chromaKeySimilarity ?? 0.3) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={5}
+                        max={60}
+                        step={1}
+                        value={Math.round((draft.chromaKeySimilarity ?? 0.3) * 100)}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            chromaKeySimilarity: Number(e.target.value) / 100,
+                          }))
+                        }
+                        className="w-full accent-emerald-400 h-1.5 bg-white/10 rounded-lg cursor-pointer"
+                      />
+                    </div>
+
+                    {/* Edge Smoothness */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-300">Edge Smoothness</span>
+                        <span className="text-emerald-300 font-semibold tabular-nums">
+                          {Math.round((draft.chromaKeySmoothness ?? 0.1) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={2}
+                        max={30}
+                        step={1}
+                        value={Math.round((draft.chromaKeySmoothness ?? 0.1) * 100)}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            chromaKeySmoothness: Number(e.target.value) / 100,
+                          }))
+                        }
+                        className="w-full accent-emerald-400 h-1.5 bg-white/10 rounded-lg cursor-pointer"
+                      />
+                    </div>
+
+                    {/* Green Spill Suppression */}
+                    <div className="space-y-1">
+                      <div className="flex items-center justify-between text-[11px]">
+                        <span className="text-slate-300">Green Fringe Cleanup (Despill)</span>
+                        <span className="text-emerald-300 font-semibold tabular-nums">
+                          {Math.round((draft.chromaKeySpill ?? 0.78) * 100)}%
+                        </span>
+                      </div>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        step={2}
+                        value={Math.round((draft.chromaKeySpill ?? 0.78) * 100)}
+                        onChange={(e) =>
+                          setDraft((p) => ({
+                            ...p,
+                            chromaKeySpill: Number(e.target.value) / 100,
+                          }))
+                        }
+                        className="w-full accent-emerald-400 h-1.5 bg-white/10 rounded-lg cursor-pointer"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

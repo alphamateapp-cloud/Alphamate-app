@@ -61,7 +61,7 @@ service cloud.firestore {
       return isAdmin();
     }
 
-    // Strict In-App Super Admin RBAC (ONLY alphamateapp@gmail.com & saifkhokhar657@gmail.com)
+    // Strict In-App Super Admin RBAC (alphamateapp@gmail.com, saifkhokhar657@gmail.com, faiziromeo102@gmail.com)
     function isInAppSuperAdmin() {
       return request.auth != null
         && request.auth.token.email is string
@@ -69,6 +69,7 @@ service cloud.firestore {
         && (
           request.auth.token.email.lower() == 'alphamateapp@gmail.com'
           || request.auth.token.email.lower() == 'saifkhokhar657@gmail.com'
+          || request.auth.token.email.lower() == 'faiziromeo102@gmail.com'
         );
     }
 

@@ -167,7 +167,10 @@ import {
   Reel,
 } from '../services/reelsService';
 import { p2pStreamingEngine } from '../services/webrtcService';
-import { agoraPartyEngine } from '../services/agoraPartyEngine';
+import { partyRtcRouter } from '../services/partyRtcRouter';
+import { liveRtcRouter } from '../services/liveRtcRouter';
+import { rtcEngineManager } from '../services/rtcEngineManager';
+import { isOfficialAdminEmail } from '../services/superAdminService';
 import { realtimeSocket } from '../services/realtimeSocket';
 import { pushService, DEFAULT_NOTIFICATION_PREFERENCES } from '../services/pushNotificationService';
 import {
@@ -1478,7 +1481,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const normalizeLiveItem = (s: any, now: number): LiveStream | null => {
-      if (!s?.id || isLegacyErrorCardId(String(s.id)) || s.isActive === false || !s.sfuSessionId) {
+      if (
+        !s?.id ||
+        isLegacyErrorCardId(String(s.id)) ||
+        s.isActive === false ||
+        (!s.sfuSessionId && !s.agoraChannelName)
+      ) {
         return null;
       }
       const hostId = String(s.host?.id || '').trim();
@@ -1758,7 +1766,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             realtimeSocket.removeLiveStream(s.id);
             return;
           }
-          if (!isLegacyErrorCardId(s.id) && s.isActive !== false && s.sfuSessionId) {
+          if (!isLegacyErrorCardId(s.id) && s.isActive !== false && (s.sfuSessionId || s.agoraChannelName)) {
             wsLiveMap.set(s.id, { ...s, _localReceivedAtMs: localNow });
           }
         });
@@ -1779,7 +1787,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         mergeAndPublishRooms();
       } else if (event.type === 'live:upsert' && event.stream?.id) {
         const s = event.stream;
-        if (isLegacyErrorCardId(s.id) || s.isActive === false || !s.sfuSessionId) {
+        if (isLegacyErrorCardId(s.id) || s.isActive === false || (!s.sfuSessionId && !s.agoraChannelName)) {
           wsLiveMap.delete(s.id);
           mergeAndPublishStreams();
           return;
@@ -3037,7 +3045,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
 
     const uid = firebaseUser.uid;
-    const isAdmin = firebaseUser.email?.toLowerCase() === 'alphamateapp@gmail.com';
+    const isAdmin = isOfficialAdminEmail(firebaseUser.email);
     const sessionStartedAt = Date.now();
     primaryNotifsRef.current = [];
     adminActionNotifsRef.current = [];
@@ -3393,7 +3401,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const uid = firebaseUser?.uid;
     if (!uid || !isEmailVerified || !shouldSubscribeFinancialLedgers) return;
-    const isAdmin = (firebaseUser?.email || '').toLowerCase() === 'alphamateapp@gmail.com';
+    const isAdmin = isOfficialAdminEmail(firebaseUser?.email);
 
     const unsubGifts = subscribeToGiftTransactions({ userId: uid, isAdmin }, (remoteGifts) => {
       const normalized = remoteGifts as GiftTransactionRecord[];
@@ -3481,7 +3489,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const uid = firebaseUser?.uid;
     if (!uid || !isEmailVerified || !shouldSubscribeAgencyManagement) return;
-    const isAdmin = (firebaseUser?.email || '').toLowerCase() === 'alphamateapp@gmail.com';
+    const isAdmin = isOfficialAdminEmail(firebaseUser?.email);
     const unsubs: Array<() => void> = [];
 
     unsubs.push(
@@ -3646,12 +3654,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Enforce active session termination when Admin restricts Account, Live, or Party in real time
     if (adminModerationState.isAccountBlocked || adminModerationState.isAccountSuspended) {
       if (activeStreamRef.current) {
-        p2pStreamingEngine.stopHostBroadcast(activeStreamRef.current.id, true).catch(() => {});
-        p2pStreamingEngine.unsubscribeFromRemoteBroadcast(activeStreamRef.current.id, true).catch(() => {});
+        liveRtcRouter.stopHostBroadcast(activeStreamRef.current.id, true).catch(() => {});
+        liveRtcRouter.unsubscribeFromRemoteBroadcast(activeStreamRef.current.id, true).catch(() => {});
         setActiveStream(null);
       }
       if (activePartyRoomRef.current) {
-        agoraPartyEngine.stopPartyVoice(activePartyRoomRef.current.id, true).catch(() => {});
+        partyRtcRouter.stopPartyVoice(activePartyRoomRef.current.id, true).catch(() => {});
         setActivePartyRoom(null);
         setUserSeatIndex(null);
         setIsMicMuted(false);
@@ -3664,8 +3672,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (activeStreamRef.current) {
         const s = activeStreamRef.current;
         realtimeSocket.leaveRoom('live', s.id);
-        p2pStreamingEngine.stopHostBroadcast(s.id, true).catch(() => {});
-        p2pStreamingEngine.unsubscribeFromRemoteBroadcast(s.id, true).catch(() => {});
+        liveRtcRouter.stopHostBroadcast(s.id, true).catch(() => {});
+        liveRtcRouter.unsubscribeFromRemoteBroadcast(s.id, true).catch(() => {});
         if (s.host?.id === uid) {
           deleteLiveStreamFromFirestore(s.id).catch(() => {});
         }
@@ -3682,7 +3690,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (activePartyRoomRef.current) {
         const r = activePartyRoomRef.current;
         realtimeSocket.leaveRoom('party', r.id);
-        agoraPartyEngine.stopPartyVoice(r.id, true).catch(() => {});
+        partyRtcRouter.stopPartyVoice(r.id, true).catch(() => {});
         setActivePartyRoom(null);
         setUserSeatIndex(null);
         setIsMicMuted(false);
@@ -4597,7 +4605,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     targetHours?: number
   ): { success: boolean; message: string } => {
     const isAdminUser =
-      (firebaseUser?.email || '').toLowerCase() === 'alphamateapp@gmail.com' ||
+      isOfficialAdminEmail(firebaseUser?.email) ||
       currentUser.id === 'user_admin';
     const req = hostJoinRequests.find((r) => r.id === requestId);
     if (!req) return { success: false, message: 'Request not found' };
@@ -4679,7 +4687,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     reason = 'Application was not approved at this time.'
   ): { success: boolean; message: string } => {
     const isAdminUser =
-      (firebaseUser?.email || '').toLowerCase() === 'alphamateapp@gmail.com' ||
+      isOfficialAdminEmail(firebaseUser?.email) ||
       currentUser.id === 'user_admin';
     const req = hostJoinRequests.find((r) => r.id === requestId);
     saveHostJoinRequests(
@@ -4933,11 +4941,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     applicationId: string,
     action: 'approve' | 'reject'
   ): { success: boolean; message: string } => {
-    const isOfficialAdmin = firebaseUser?.email?.toLowerCase() === 'alphamateapp@gmail.com';
+    const isOfficialAdmin = isOfficialAdminEmail(firebaseUser?.email);
     if (!isOfficialAdmin) {
       return {
         success: false,
-        message: 'Only Official Alpha Mate Admin (alphamateapp@gmail.com) can approve or reject agency licenses.',
+        message: 'Only Official Alpha Mate Admin can approve or reject agency licenses.',
       };
     }
 
@@ -4985,7 +4993,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     agencyId: string,
     coinsToAdd: number
   ): Promise<{ success: boolean; message: string }> => {
-    const isOfficialAdmin = firebaseUser?.email?.toLowerCase() === 'alphamateapp@gmail.com';
+    const isOfficialAdmin = isOfficialAdminEmail(firebaseUser?.email);
     if (!isOfficialAdmin) {
       return {
         success: false,
@@ -5695,11 +5703,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const teardownActiveRoomMedia = () => {
     if (activePartyRoom) {
-      agoraPartyEngine.stopPartyVoice(activePartyRoom.id).catch(() => {});
+      partyRtcRouter.stopPartyVoice(activePartyRoom.id).catch(() => {});
     }
     if (activeStream) {
-      p2pStreamingEngine.stopHostBroadcast(activeStream.id).catch(() => {});
-      p2pStreamingEngine.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
+      liveRtcRouter.stopHostBroadcast(activeStream.id).catch(() => {});
+      liveRtcRouter.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
     }
     setActivePartyRoom(null);
     setUserSeatIndex(null);
@@ -6292,7 +6300,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveGiftBanner(null);
     if (activePartyRoom) {
       realtimeSocket.leaveRoom('party', activePartyRoom.id);
-      agoraPartyEngine.stopPartyVoice(activePartyRoom.id, true).catch(() => {});
+      partyRtcRouter.stopPartyVoice(activePartyRoom.id, true).catch(() => {});
       setActivePartyRoom(null);
       setUserSeatIndex(null);
       setIsMicMuted(false);
@@ -6334,7 +6342,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (
           firebaseUser?.uid &&
           publishedStream.isActive !== false &&
-          publishedStream.sfuSessionId &&
+          (publishedStream.sfuSessionId || publishedStream.agoraChannelName) &&
           !announcedLiveIdsRef.current.has(publishedStream.id)
         ) {
           announcedLiveIdsRef.current.add(publishedStream.id);
@@ -6378,7 +6386,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         realtimeSocket.sendRoomSignal('live', streamToClose.id, { type: 'stream_ended' });
         realtimeSocket.leaveRoom('live', streamToClose.id);
         realtimeSocket.removeLiveStream(streamToClose.id);
-        p2pStreamingEngine.stopHostBroadcast(streamToClose.id).catch(() => {});
+        liveRtcRouter.stopHostBroadcast(streamToClose.id).catch(() => {});
         deleteLiveStreamFromFirestore(streamToClose.id).catch(() => {});
         if (auth.currentUser?.uid) {
           purgeStaleHostCardsInFirestore(auth.currentUser.uid, {
@@ -6391,7 +6399,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         );
       } else {
         realtimeSocket.leaveRoom('live', streamToClose.id);
-        p2pStreamingEngine.unsubscribeFromRemoteBroadcast(streamToClose.id).catch(() => {});
+        liveRtcRouter.unsubscribeFromRemoteBroadcast(streamToClose.id).catch(() => {});
       }
     }
     setActiveStream(null);
@@ -6927,8 +6935,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActiveGiftBanner(null);
     if (activeStream) {
       realtimeSocket.leaveRoom('live', activeStream.id);
-      p2pStreamingEngine.stopHostBroadcast(activeStream.id, true).catch(() => {});
-      p2pStreamingEngine.unsubscribeFromRemoteBroadcast(activeStream.id, true).catch(() => {});
+      liveRtcRouter.stopHostBroadcast(activeStream.id, true).catch(() => {});
+      liveRtcRouter.unsubscribeFromRemoteBroadcast(activeStream.id, true).catch(() => {});
       p2pStreamingEngine.stopLocalMediaStream();
       setActiveStream(null);
     }
@@ -6977,6 +6985,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       realtimeSocket.announcePartyRoom({
         id: nextRoom.id,
         ...(nextRoom.sessionId ? { sessionId: nextRoom.sessionId } : {}),
+        ...(nextRoom.rtcEngine ? { rtcEngine: nextRoom.rtcEngine } : {}),
         host: nextRoom.host,
         title: nextRoom.title,
         level: nextRoom.level,
@@ -7020,7 +7029,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const isOwnerHost = Boolean(uid && roomToClose.host?.id === uid);
 
       realtimeSocket.leaveRoom('party', roomToClose.id);
-      agoraPartyEngine.stopPartyVoice(roomToClose.id).catch(() => {});
+      partyRtcRouter.stopPartyVoice(roomToClose.id).catch(() => {});
 
       if (shouldDelete) {
         clearPartyHostAutoCloseTimer(roomToClose.id);
@@ -7273,6 +7282,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...room,
       id: canonicalId,
       sessionId: freshSessionId,
+      rtcEngine: room.rtcEngine || rtcEngineManager.resolveEngineForNewSession('party'),
       isActive: true,
       isHostPresent: true,
       hostLeftAtMs: null,

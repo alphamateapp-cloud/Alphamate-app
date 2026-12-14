@@ -11,6 +11,7 @@ import { recordAdminModerationAction } from '../services/adminModerationService'
 import { AccountDeletionRequest, BroadAdminConfig, LiveStream } from '../types';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
 import { AdvancedGiftManager } from '../components/admin/AdvancedGiftManager';
+import { RtcEngineManagementPanel } from '../components/admin/RtcEngineManagementPanel';
 import {
   Activity,
   Users,
@@ -33,6 +34,7 @@ import {
   RotateCcw,
   Trash2,
   Sparkles,
+  Cpu,
 } from 'lucide-react';
 
 export const AdminDashboard: React.FC = () => {
@@ -60,7 +62,7 @@ export const AdminDashboard: React.FC = () => {
   const [processingRequestUid, setProcessingRequestUid] = useState<string | null>(null);
   const [stockAllocationInputs, setStockAllocationInputs] = useState<Record<string, string>>({});
   const [allocatingAgencyId, setAllocatingAgencyId] = useState<string | null>(null);
-  const [adminSection, setAdminSection] = useState<'overview' | 'gifts'>('overview');
+  const [adminSection, setAdminSection] = useState<'overview' | 'gifts' | 'rtc'>('overview');
   const [broadConfig, setBroadConfig] = useState<BroadAdminConfig>({
     allowPrivateRooms: true,
     allowSeatEmojis: true,
@@ -228,6 +230,18 @@ export const AdminDashboard: React.FC = () => {
               <Sparkles className="w-3.5 h-3.5 text-amber-300" />
               <span>Unified Gift Catalog</span>
             </button>
+            <button
+              type="button"
+              onClick={() => setAdminSection('rtc')}
+              className={`px-3 py-1.5 rounded-lg text-xs font-bold inline-flex items-center gap-1.5 transition-all cursor-pointer ${
+                adminSection === 'rtc'
+                  ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow'
+                  : 'text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Cpu className="w-3.5 h-3.5 text-cyan-300" />
+              <span>RTC Engine</span>
+            </button>
           </div>
           <button
             onClick={() => setDeviceMode('mobile')}
@@ -299,8 +313,18 @@ export const AdminDashboard: React.FC = () => {
           </div>
         </div>
 
+        {/* Dedicated Admin Section: RTC Engine Management */}
+        {adminSection === 'rtc' && (
+          <RtcEngineManagementPanel
+            onToast={(msg) => {
+              setActionNotice(msg);
+              setTimeout(() => setActionNotice(null), 4000);
+            }}
+          />
+        )}
+
         {/* Dedicated Admin Section: Advanced Gift Animation Manager */}
-        <AdvancedGiftManager />
+        {adminSection !== 'rtc' && <AdvancedGiftManager />}
 
         {/* Split View: Live Stream Table + Audit Video Monitor */}
         {adminSection === 'overview' && (

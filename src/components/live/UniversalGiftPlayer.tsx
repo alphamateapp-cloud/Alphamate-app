@@ -19,6 +19,10 @@ import { isFirestoreGiftAssetUrl, toFirestoreGiftAssetUrl } from '../../services
 import { audioManager } from '../../services/audioManager';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
 import { Sparkles, Volume2, VolumeX } from 'lucide-react';
+import {
+  ChromaKeyVideoCanvas,
+  detectGreenScreenFromVideo,
+} from './ChromaKeyVideoCanvas';
 
 export interface UniversalGiftEvent {
   id: string;
@@ -61,6 +65,8 @@ interface UniversalGiftPlayerProps {
   onDurationDetected?: (eventId: string, durationMs: number) => void;
   /** Heartbeat emitted while buffering or advancing frames so parent fail-safe never cuts off active animations */
   onProgress?: (eventId: string, currentTimeMs: number, durationMs: number) => void;
+  /** Emitted when runtime auto-detection discovers a green-screen background on an unflagged video */
+  onChromaKeyDetected?: (hexColor: string) => void;
 }
 
 const POSITION_CLASSES: Record<GiftPlaybackPosition, string> = {
@@ -251,6 +257,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   onComplete,
   onDurationDetected,
   onProgress,
+  onChromaKeyDetected,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const completedIdRef = useRef<string | null>(null);
@@ -262,6 +269,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   const lastHeartbeatEmitAtRef = useRef<number>(0);
   const stopMediaAudioRef = useRef<(() => void) | null>(null);
   const audioTriggeredEventIdRef = useRef<string | null>(null);
+  const chromaProbeDoneEventRef = useRef<string | null>(null);
 
   // Store latest callbacks in refs so parent re-renders NEVER reset or interrupt running video animations.
   const onCompleteRef = useRef(onComplete);
@@ -270,12 +278,17 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   onDurationDetectedRef.current = onDurationDetected;
   const onProgressRef = useRef(onProgress);
   onProgressRef.current = onProgress;
+  const onChromaKeyDetectedRef = useRef(onChromaKeyDetected);
+  onChromaKeyDetectedRef.current = onChromaKeyDetected;
 
   const [phase, setPhase] = useState<'enter' | 'visible' | 'exit'>('enter');
   const [isMediaReady, setIsMediaReady] = useState(false);
   const [videoDecodeFailed, setVideoDecodeFailed] = useState(false);
   const [videoAspect, setVideoAspect] = useState<'portrait' | 'landscape' | null>(null);
   const [isSfxMuted, setIsSfxMuted] = useState(() => audioManager.getIsMuted());
+  const [autoDetectedChromaHex, setAutoDetectedChromaHex] = useState<string | null>(null);
+  const [chromaKeyTainted, setChromaKeyTainted] = useState(false);
+  const [disableVideoCors, setDisableVideoCors] = useState(false);
 
   useEffect(() => {
     return audioManager.subscribeMute(setIsSfxMuted);
@@ -356,6 +369,10 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
 
   useEffect(() => {
     triedProxyDownloadFallbackRef.current = false;
+    chromaProbeDoneEventRef.current = null;
+    setAutoDetectedChromaHex(null);
+    setChromaKeyTainted(false);
+    setDisableVideoCors(false);
     if (!event?.id || !remoteMediaUrl) {
       setResolvedPlayableUrl('');
       return;
@@ -498,7 +515,29 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     isSvgaFormat ||
     effectiveFormat === 'svg' ||
     effectiveFormat === 'png' ||
-    config?.transparencyStatus === 'alpha_verified';
+    (config?.transparencyStatus === 'alpha_verified' && config?.chromaKeyEnabled !== true);
+
+  // Real-time Green-Screen / Chroma-Key transparency:
+  // Active when explicitly enabled OR when auto-detected on an unflagged green-screen video
+  // (respects explicit `chromaKeyEnabled === false` so admins can always disable keying).
+  const isChromaKeyWanted =
+    isVideoFormat &&
+    !chromaKeyTainted &&
+    (config?.chromaKeyEnabled === true ||
+      (config?.chromaKeyEnabled !== false && Boolean(autoDetectedChromaHex)));
+
+  const shouldProbeGreenScreen =
+    isVideoFormat &&
+    !chromaKeyTainted &&
+    config?.chromaKeyEnabled !== false &&
+    (config?.chromaKeyAutoDetect === true ||
+      (config?.chromaKeyEnabled === undefined && !isNativeTransparentAsset));
+
+  const effectiveChromaKeyColor =
+    config?.chromaKeyColor || autoDetectedChromaHex || '#14ed13';
+  const effectiveChromaKeySimilarity = config?.chromaKeySimilarity ?? 0.3;
+  const effectiveChromaKeySmoothness = config?.chromaKeySmoothness ?? 0.1;
+  const effectiveChromaKeySpill = config?.chromaKeySpill ?? 0.78;
 
   const analysisDurationMs =
     config?.analysis?.durationSec && Number.isFinite(config.analysis.durationSec)
@@ -511,7 +550,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   const rawOpacityVal = Number(config?.opacity);
   const opacityFraction = Number.isFinite(rawOpacityVal)
     ? Math.min(1, Math.max(0, rawOpacityVal / 100))
-    : displayMode === 'transparent' || isNativeTransparentAsset
+    : displayMode === 'transparent' || isNativeTransparentAsset || isChromaKeyWanted
     ? 1
     : 0.9;
   const rawVolumeVal = Number(config?.volume);
@@ -535,11 +574,12 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   const shouldLoop = previewLoopOverride || (!isVideoFormat && Boolean(config?.loop));
 
   // Seamless Edge Feathering: auto-ON for opaque videos (removes 4 sharp corners & top/bottom/side edges),
-  // auto-OFF for natively transparent SVGA/SVG/VP9-Alpha unless Admin explicitly toggles it.
-  const shouldFeatherEdges =
-    config?.edgeFeather !== undefined
-      ? config.edgeFeather
-      : isVideoFormat && !isNativeTransparentAsset;
+  // auto-OFF for natively transparent SVGA/SVG/VP9-Alpha AND green-screen chroma-keyed cutouts.
+  const shouldFeatherEdges = isChromaKeyWanted
+    ? false
+    : config?.edgeFeather !== undefined
+    ? config.edgeFeather
+    : isVideoFormat && !isNativeTransparentAsset;
 
   const blendMode: GiftEdgeBlendMode =
     config?.blendMode === 'screen' || config?.blendMode === 'lighten'
@@ -1160,13 +1200,19 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       ? 'z-[5]'
       : 'z-[35]';
 
-  // Full-width edge-to-edge sizing: NEVER leave left/right gaps or boxed margins!
+  // Transparent alpha / chroma-key floating objects ALWAYS use object-contain so landscape
+  // subjects (e.g. Black Panther 880x496) stay 100% uncropped & centered on portrait mobile screens.
+  // Opaque full-screen videos use edge-to-edge object-cover with feathered borders.
+  const isTransparentFloatingVideo = isNativeTransparentAsset || isChromaKeyWanted;
   const isFullViewportCover =
-    position === 'fullscreen' ||
-    isOverlayBackgroundMode ||
-    (isVideoFormat && videoAspect !== 'landscape');
+    !isTransparentFloatingVideo &&
+    (position === 'fullscreen' ||
+      isOverlayBackgroundMode ||
+      (isVideoFormat && videoAspect !== 'landscape'));
 
-  const videoSizingClass = isFullViewportCover
+  const videoSizingClass = isTransparentFloatingVideo
+    ? 'w-full h-full object-contain'
+    : isFullViewportCover
     ? 'w-full h-full object-cover'
     : 'w-full h-auto max-h-full object-cover';
 
@@ -1249,59 +1295,82 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       if (!mediaUrl) {
         return null;
       }
+      const shouldRequestVideoCors =
+        !disableVideoCors &&
+        (isChromaKeyWanted || shouldProbeGreenScreen) &&
+        !mediaUrl.startsWith('blob:') &&
+        !mediaUrl.startsWith('data:');
+
+      const runGreenScreenProbeOnce = (vid: HTMLVideoElement) => {
+        if (!shouldProbeGreenScreen || !event?.id) return;
+        const probeKey = `${event.id}_${mediaUrl}`;
+        if (chromaProbeDoneEventRef.current === probeKey) return;
+        const result = detectGreenScreenFromVideo(vid);
+        if (!result) return;
+        chromaProbeDoneEventRef.current = probeKey;
+        if (result.detected && !result.hasNativeAlpha) {
+          setAutoDetectedChromaHex(result.hexColor);
+          onChromaKeyDetectedRef.current?.(result.hexColor);
+        }
+      };
+
       return (
-        <video
-          key={`${event.id}_${mediaUrl.startsWith('blob:') ? 'blob' : 'net'}`}
-          ref={videoRef}
-          src={mediaUrl}
-          playsInline
-          autoPlay
-          loop={shouldLoop}
-          preload="auto"
-          muted={
-            forceMuted ||
-            roomSpeakerMuted ||
-            isSfxMuted ||
-            config.enableSound === false ||
-            config.analysis?.hasAudio === false
-          }
-          onLoadedMetadata={(e) => {
-            const vid = e.currentTarget;
-            lastProgressAtRef.current = Date.now();
-            if (vid.videoWidth > 0 && vid.videoHeight > 0) {
-              setVideoAspect(vid.videoWidth > vid.videoHeight ? 'landscape' : 'portrait');
+        <>
+          <video
+            key={`${event.id}_${mediaUrl.startsWith('blob:') ? 'blob' : 'net'}_${disableVideoCors ? 'nocors' : 'cors'}`}
+            ref={videoRef}
+            src={mediaUrl}
+            crossOrigin={shouldRequestVideoCors ? 'anonymous' : undefined}
+            playsInline
+            autoPlay
+            loop={shouldLoop}
+            preload="auto"
+            muted={
+              forceMuted ||
+              roomSpeakerMuted ||
+              isSfxMuted ||
+              config.enableSound === false ||
+              config.analysis?.hasAudio === false
             }
-            if (
-              !shouldLoop &&
-              !previewLoopOverride &&
-              ownsCompletionLifecycle &&
-              Number.isFinite(vid.duration) &&
-              vid.duration > 0
-            ) {
-              const realDurationMs = Math.ceil((vid.duration * 1000) / playbackSpeed);
-              onDurationDetectedRef.current?.(event.id, realDurationMs);
-              emitProgressHeartbeat(event.id, 0, realDurationMs, true);
-            }
-          }}
-          onLoadedData={() => {
-            lastProgressAtRef.current = Date.now();
-            setIsMediaReady(true);
-          }}
-          onPlaying={(e) => {
-            const now = Date.now();
-            if (startedPlayingAtRef.current === 0) {
-              startedPlayingAtRef.current = now;
-            }
-            lastProgressAtRef.current = now;
-            stallRecoveryAttemptsRef.current = 0;
-            setIsMediaReady(true);
-            const vid = e.currentTarget;
-            const soundAllowed =
-              !forceMuted &&
-              !roomSpeakerMuted &&
-              !audioManager.getIsMuted() &&
-              config.enableSound !== false;
-            const isKnownSilentVideo = config.analysis?.hasAudio === false;
+            onLoadedMetadata={(e) => {
+              const vid = e.currentTarget;
+              lastProgressAtRef.current = Date.now();
+              if (vid.videoWidth > 0 && vid.videoHeight > 0) {
+                setVideoAspect(vid.videoWidth > vid.videoHeight ? 'landscape' : 'portrait');
+              }
+              if (
+                !shouldLoop &&
+                !previewLoopOverride &&
+                ownsCompletionLifecycle &&
+                Number.isFinite(vid.duration) &&
+                vid.duration > 0
+              ) {
+                const realDurationMs = Math.ceil((vid.duration * 1000) / playbackSpeed);
+                onDurationDetectedRef.current?.(event.id, realDurationMs);
+                emitProgressHeartbeat(event.id, 0, realDurationMs, true);
+              }
+            }}
+            onLoadedData={(e) => {
+              lastProgressAtRef.current = Date.now();
+              runGreenScreenProbeOnce(e.currentTarget);
+              setIsMediaReady(true);
+            }}
+            onPlaying={(e) => {
+              const now = Date.now();
+              if (startedPlayingAtRef.current === 0) {
+                startedPlayingAtRef.current = now;
+              }
+              lastProgressAtRef.current = now;
+              stallRecoveryAttemptsRef.current = 0;
+              const vid = e.currentTarget;
+              runGreenScreenProbeOnce(vid);
+              setIsMediaReady(true);
+              const soundAllowed =
+                !forceMuted &&
+                !roomSpeakerMuted &&
+                !audioManager.getIsMuted() &&
+                config.enableSound !== false;
+              const isKnownSilentVideo = config.analysis?.hasAudio === false;
 
             if (soundAllowed) {
               if (isKnownSilentVideo) {
@@ -1392,6 +1461,12 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
             }
           }}
           onError={() => {
+            // If anonymous CORS header blocked a third-party video host, retry without CORS first
+            if (shouldRequestVideoCors) {
+              setDisableVideoCors(true);
+              setChromaKeyTainted(true);
+              return;
+            }
             // If a local Blob URL ever failed to decode, fall back once to direct HTTPS remoteMediaUrl (never virtual scheme)
             if (
               mediaUrl.startsWith('blob:') &&
@@ -1453,13 +1528,30 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
               finishPlayback(event.id, false);
             }
           }}
-          className={`${videoSizingClass} block select-none`}
+          className={
+            isChromaKeyWanted
+              ? 'opacity-0 absolute w-px h-px pointer-events-none select-none'
+              : `${videoSizingClass} block select-none`
+          }
           style={{
             backgroundColor: 'transparent',
             transform: 'translateZ(0)',
-            ...(shouldFeatherEdges ? RADIAL_CORNER_FEATHER_MASK : undefined),
+            ...(shouldFeatherEdges && !isChromaKeyWanted ? RADIAL_CORNER_FEATHER_MASK : undefined),
           }}
         />
+        {isChromaKeyWanted && (
+          <ChromaKeyVideoCanvas
+            videoRef={videoRef}
+            isActive={isChromaKeyWanted}
+            keyColor={effectiveChromaKeyColor}
+            similarity={effectiveChromaKeySimilarity}
+            smoothness={effectiveChromaKeySmoothness}
+            spill={effectiveChromaKeySpill}
+            objectFit="contain"
+            onTaintFallback={() => setChromaKeyTainted(true)}
+          />
+        )}
+        </>
       );
     }
 

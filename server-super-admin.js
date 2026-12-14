@@ -14,6 +14,7 @@ import { sanitizeAndAnalyzeSvg, probeMediaFile } from './server-gift-media.js';
 export const SUPER_ADMIN_EMAILS = new Set([
   'alphamateapp@gmail.com',
   'saifkhokhar657@gmail.com',
+  'faiziromeo102@gmail.com',
 ]);
 
 export function isSuperAdminEmail(email) {

@@ -222,6 +222,7 @@ class RealtimeSocketService {
   private lastRoomSeqByKey = new Map<string, number>();
   private pendingOutbox: Array<{ payload: Record<string, any>; queuedAtMs: number }> = [];
   private discoveryListeners = new Set<(event: DiscoveryEvent) => void>();
+  private rtcConfigListeners = new Set<(config: any) => void>();
   private roomListeners = new Map<string, Set<(event: RoomSocketEvent) => void>>();
   private roomBatchListeners = new Map<string, Set<(events: RoomSocketEvent[]) => void>>();
 
@@ -856,6 +857,17 @@ class RealtimeSocketService {
       return;
     }
 
+    if (msg.type === 'rtc:config_updated' && msg.config && typeof msg.config === 'object') {
+      this.rtcConfigListeners.forEach((cb) => {
+        try {
+          cb(msg.config);
+        } catch {
+          // ignore
+        }
+      });
+      return;
+    }
+
     if (
       msg.type === 'discovery:snapshot' ||
       msg.type === 'live:upsert' ||
@@ -903,6 +915,13 @@ class RealtimeSocketService {
     }
     return () => {
       this.discoveryListeners.delete(cb);
+    };
+  }
+
+  public onRtcConfigUpdate(cb: (config: any) => void): () => void {
+    this.rtcConfigListeners.add(cb);
+    return () => {
+      this.rtcConfigListeners.delete(cb);
     };
   }
 

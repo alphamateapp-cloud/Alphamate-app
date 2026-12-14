@@ -29,13 +29,25 @@ import type { UnifiedGiftConfig, GiftMediaAnalysis } from '../types';
 export const SUPER_ADMIN_ALLOWED_EMAILS: readonly string[] = [
   'alphamateapp@gmail.com',
   'saifkhokhar657@gmail.com',
+  'faiziromeo102@gmail.com',
+];
+
+export const OFFICIAL_ADMIN_ALLOWED_EMAILS: readonly string[] = [
+  'alphamateapp@gmail.com',
+  'faiziromeo102@gmail.com',
 ];
 
 const SUPER_ADMIN_EMAIL_SET = new Set(SUPER_ADMIN_ALLOWED_EMAILS.map((e) => e.toLowerCase()));
+const OFFICIAL_ADMIN_EMAIL_SET = new Set(OFFICIAL_ADMIN_ALLOWED_EMAILS.map((e) => e.toLowerCase()));
 
 export function isAuthorizedSuperAdminEmail(email?: string | null): boolean {
   const normalized = String(email || '').trim().toLowerCase();
   return Boolean(normalized) && SUPER_ADMIN_EMAIL_SET.has(normalized);
+}
+
+export function isOfficialAdminEmail(email?: string | null): boolean {
+  const normalized = String(email || '').trim().toLowerCase();
+  return Boolean(normalized) && OFFICIAL_ADMIN_EMAIL_SET.has(normalized);
 }
 
 export function isCurrentAuthUserSuperAdmin(fallbackEmail?: string | null): boolean {

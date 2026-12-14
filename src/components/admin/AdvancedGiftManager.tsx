@@ -180,7 +180,10 @@ export const AdvancedGiftManager: React.FC = () => {
   const thumbFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const capabilities = useMemo(() => detectDeviceGiftCapabilities(), []);
-  const isOfficialAdmin = firebaseUser?.email?.toLowerCase() === 'alphamateapp@gmail.com';
+  const normalizedGiftAdminEmail = firebaseUser?.email?.toLowerCase() || '';
+  const isOfficialAdmin =
+    normalizedGiftAdminEmail === 'alphamateapp@gmail.com' ||
+    normalizedGiftAdminEmail === 'faiziromeo102@gmail.com';
 
   const notify = (type: 'ok' | 'warn' | 'err', text: string) => {
     setStatusMessage({ type, text });
@@ -764,7 +767,7 @@ export const AdvancedGiftManager: React.FC = () => {
         <div className="p-3 rounded-2xl bg-amber-500/10 border border-amber-500/30 text-amber-200 text-xs flex items-center gap-2">
           <ShieldCheck className="w-4 h-4 shrink-0" />
           <span>
-            Previewing in read-only mode. Sign in with the Official Admin account (<code className="font-mono">alphamateapp@gmail.com</code>) to upload files, run FFmpeg conversions, and publish changes to Firestore.
+            Previewing in read-only mode. Sign in with an Official Admin account (<code className="font-mono">alphamateapp@gmail.com</code> or <code className="font-mono">faiziromeo102@gmail.com</code>) to upload files, run FFmpeg conversions, and publish changes to Firestore.
           </span>
         </div>
       )}

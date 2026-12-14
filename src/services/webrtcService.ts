@@ -53,6 +53,7 @@ export type ConnectionState =
   | 'new'
   | 'connecting'
   | 'connected'
+  | 'reconnecting'
   | 'disconnected'
   | 'failed'
   | 'closed';
@@ -2955,6 +2956,74 @@ class RealtimeSfuStreamingEngine {
       peerId,
       stream,
     }));
+  }
+
+  public async getPartyNetworkLatencyStats(roomId: string): Promise<{
+    rttMs: number | null;
+    packetLossPct: number | null;
+    jitterMs: number | null;
+    connectionState: string;
+  }> {
+    const session = this.partySfuSessions.get(roomId);
+    if (!session || session.isClosed) {
+      return { rttMs: null, packetLossPct: null, jitterMs: null, connectionState: 'idle' };
+    }
+    const pc = session.pubPc && session.pubPc.connectionState !== 'closed' ? session.pubPc : session.subPc;
+    if (!pc || pc.connectionState === 'closed') {
+      return { rttMs: null, packetLossPct: null, jitterMs: null, connectionState: 'closed' };
+    }
+    const connectionState = String(pc.connectionState || pc.iceConnectionState || 'connected');
+    try {
+      const stats = await pc.getStats();
+      let candidateRttMs: number | null = null;
+      let remoteRttMs: number | null = null;
+      let jitterMs: number | null = null;
+      let totalLost = 0;
+      let totalReceived = 0;
+      let maxFractionLost: number | null = null;
+
+      stats.forEach((report: any) => {
+        if (
+          report.type === 'candidate-pair' &&
+          (report.nominated || report.state === 'succeeded') &&
+          typeof report.currentRoundTripTime === 'number' &&
+          Number.isFinite(report.currentRoundTripTime)
+        ) {
+          candidateRttMs = Math.round(report.currentRoundTripTime * 1000);
+        }
+        if (report.type === 'inbound-rtp' && report.kind === 'audio') {
+          if (typeof report.jitter === 'number' && Number.isFinite(report.jitter)) {
+            jitterMs = Math.round(report.jitter * 1000);
+          }
+          if (typeof report.packetsLost === 'number') totalLost += Math.max(0, report.packetsLost);
+          if (typeof report.packetsReceived === 'number') totalReceived += Math.max(0, report.packetsReceived);
+        }
+        if (report.type === 'remote-inbound-rtp') {
+          if (typeof report.roundTripTime === 'number' && Number.isFinite(report.roundTripTime)) {
+            remoteRttMs = Math.round(report.roundTripTime * 1000);
+          }
+          if (typeof report.jitter === 'number' && Number.isFinite(report.jitter) && jitterMs === null) {
+            jitterMs = Math.round(report.jitter * 1000);
+          }
+          if (typeof report.fractionLost === 'number' && Number.isFinite(report.fractionLost)) {
+            const pct = Math.max(0, Math.min(100, report.fractionLost * 100));
+            maxFractionLost = maxFractionLost === null ? pct : Math.max(maxFractionLost, pct);
+          }
+        }
+      });
+
+      const rttMs = candidateRttMs ?? remoteRttMs;
+      const computedLoss =
+        totalLost + totalReceived > 0
+          ? Math.round((totalLost / (totalLost + totalReceived)) * 1000) / 10
+          : null;
+      const packetLossPct =
+        maxFractionLost !== null ? Math.round(maxFractionLost * 10) / 10 : computedLoss;
+
+      return { rttMs, packetLossPct, jitterMs, connectionState };
+    } catch {
+      return { rttMs: null, packetLossPct: null, jitterMs: null, connectionState };
+    }
   }
 
   public async getPartyRemoteAudioActivity(roomId: string): Promise<Set<string>> {

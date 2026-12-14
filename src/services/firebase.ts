@@ -1461,6 +1461,9 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
     const sanitizedRoom = {
       id: room.id,
       sessionId: typeof room.sessionId === 'string' ? room.sessionId.slice(0, 128) : '',
+      ...(room.rtcEngine === 'agora' || room.rtcEngine === 'cloudflare_sfu'
+        ? { rtcEngine: room.rtcEngine }
+        : {}),
       title: (room.title || '').slice(0, 100),
       category: room.category || 'Chat',
       announcement: (room.announcement || '').slice(0, 200),
@@ -2688,7 +2691,13 @@ export async function syncLiveStreamToFirestore(stream: any) {
             isVerified: !!stream.pkOpponent.isVerified,
           }
         : undefined,
-      isActive: stream.isActive !== false && Boolean(stream.sfuSessionId),
+      isActive: stream.isActive !== false && Boolean(stream.sfuSessionId || stream.agoraChannelName),
+      ...(stream.rtcEngine === 'agora' || stream.rtcEngine === 'cloudflare_sfu'
+        ? { rtcEngine: stream.rtcEngine }
+        : {}),
+      ...(typeof stream.agoraChannelName === 'string' && stream.agoraChannelName
+        ? { agoraChannelName: stream.agoraChannelName.slice(0, 96) }
+        : {}),
       sfuSessionId: typeof stream.sfuSessionId === 'string' ? stream.sfuSessionId : '',
       publishedTracks: Array.isArray(stream.publishedTracks)
         ? stream.publishedTracks.map((t: any) => ({
@@ -2843,13 +2852,15 @@ export function subscribeToLiveStreams(onUpdate: (streams: any[]) => void) {
         };
         const hostId = String(s.host?.id || '').trim();
 
+        const hasActiveSession =
+          (typeof s.sfuSessionId === 'string' && s.sfuSessionId.trim().length > 0) ||
+          (typeof s.agoraChannelName === 'string' && s.agoraChannelName.trim().length > 0);
         if (
           !s.id ||
           isLegacyErrorCardId(s.id) ||
           !hostId ||
           s.isActive !== true ||
-          !s.sfuSessionId ||
-          typeof s.sfuSessionId !== 'string' ||
+          !hasActiveSession ||
           isDiscoveryCardExpired(s, LIVE_STREAM_STALE_MS, now)
         ) {
           if (myUid && hostId === myUid && !isFirestoreQuotaExceeded()) {
@@ -3568,9 +3579,10 @@ export function subscribeToUserNotifications(
   onUpdate: (items: any[]) => void
 ) {
   const activeUser = auth.currentUser;
+  const normalizedEmail = String(activeUser?.email || '').trim().toLowerCase();
   const isOfficialAdminUser =
     Boolean(activeUser?.emailVerified) &&
-    String(activeUser?.email || '').trim().toLowerCase() === 'alphamateapp@gmail.com';
+    (normalizedEmail === 'alphamateapp@gmail.com' || normalizedEmail === 'faiziromeo102@gmail.com');
   if (!userId || !activeUser?.uid || (activeUser.uid !== userId && !isOfficialAdminUser)) {
     onUpdate([]);
     return () => {};

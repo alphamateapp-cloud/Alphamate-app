@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { WifiOff } from 'lucide-react';
-import { p2pStreamingEngine } from '../../services/webrtcService';
-import { agoraPartyEngine } from '../../services/agoraPartyEngine';
+import { liveRtcRouter } from '../../services/liveRtcRouter';
+import { partyRtcRouter } from '../../services/partyRtcRouter';
 
 export type LatencyTier = 'good' | 'fair' | 'poor';
 
@@ -107,12 +107,12 @@ export const NetworkLatencyMonitor: React.FC<NetworkLatencyMonitorProps> = ({
       let connectionState = 'connected';
 
       if (mode === 'solo_live') {
-        const stats = await p2pStreamingEngine.getHostNetworkLatencyStats(sessionId);
+        const stats = await liveRtcRouter.getHostNetworkLatencyStats(sessionId);
         rttMs = stats.rttMs;
         packetLossPct = stats.packetLossPct;
         connectionState = stats.connectionState;
       } else {
-        const stats = agoraPartyEngine.getNetworkLatencyStats(sessionId);
+        const stats = partyRtcRouter.getNetworkLatencyStats(sessionId);
         rttMs = stats.rttMs;
         txQuality = stats.txQuality;
         connectionState = stats.connectionState;

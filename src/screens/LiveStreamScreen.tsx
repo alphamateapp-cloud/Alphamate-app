@@ -11,6 +11,7 @@ import {
   CAMERA_FILTER_PRESETS,
 } from '../components/stream/CameraFilterOverlay';
 import { p2pStreamingEngine } from '../services/webrtcService';
+import { liveRtcRouter } from '../services/liveRtcRouter';
 import { VipAvatarFrame } from '../components/brand/VipAvatarFrame';
 import { LevelBadgeIcon } from '../components/brand/LevelBadgeIcon';
 import { copyToClipboard } from '../utils/clipboard';
@@ -953,11 +954,11 @@ export const LiveStreamScreen: React.FC = () => {
         detachVideoElementSafely(hostVideoRef.current);
         realtimeSocket.sendRoomSignal('live', activeStream.id, { type: 'stream_ended' });
         realtimeSocket.removeLiveStream(activeStream.id);
-        p2pStreamingEngine.stopHostBroadcast(activeStream.id, true).catch(() => {});
+        liveRtcRouter.stopHostBroadcast(activeStream.id, true).catch(() => {});
         deleteLiveStreamFromFirestore(activeStream.id).catch(() => {});
       } else {
         detachVideoElementSafely(remoteVideoRef.current);
-        p2pStreamingEngine.unsubscribeFromRemoteBroadcast(activeStream.id, true).catch(() => {});
+        liveRtcRouter.unsubscribeFromRemoteBroadcast(activeStream.id, true).catch(() => {});
       }
     };
     window.addEventListener('pagehide', handlePageHide);
@@ -972,24 +973,33 @@ export const LiveStreamScreen: React.FC = () => {
       remoteStreamRef.current = null;
 
       const attemptViewerSubscribe = async (sfuSessionId: string, publishedTracks: any[], meta?: any) => {
-        const trackKey = `${sfuSessionId}:${publishedTracks.map((t) => t.trackName).join(',')}`;
+        const inferredEngine =
+          meta?.rtcEngine === 'agora' ||
+          meta?.rtcEngine === 'cloudflare_sfu'
+            ? meta.rtcEngine
+            : sfuSessionId.startsWith('agora:') || Boolean(meta?.agoraChannelName)
+            ? 'agora'
+            : 'cloudflare_sfu';
+        const effectiveSessionKey = sfuSessionId || (meta?.agoraChannelName ? `agora:${meta.agoraChannelName}` : '');
+        const trackKey = `${inferredEngine}:${effectiveSessionKey}:${(publishedTracks || []).map((t) => t.trackName).join(',')}`;
         if (subscribedSfuKeyRef.current === trackKey) return;
         subscribedSfuKeyRef.current = trackKey;
         setStreamStatus('connecting');
         setStreamError(null);
 
         try {
-          const { stream, isVideoOn, isMicOn } = await p2pStreamingEngine.subscribeToRemoteBroadcast(
+          const { stream, isVideoOn, isMicOn } = await liveRtcRouter.subscribeToRemoteBroadcast(
             activeStream.id,
             activeStream.host,
             {
-              sfuSessionId,
+              rtcEngine: inferredEngine,
+              sfuSessionId: effectiveSessionKey,
               publishedTracks,
               isVideoOn: meta?.isVideoOn,
               isMicOn: meta?.isMicOn,
               onConnectionStateChange: (connState) => {
                 if (!isMounted) return;
-                if (connState === 'disconnected' || connState === 'connecting') {
+                if (connState === 'disconnected' || connState === 'connecting' || connState === 'reconnecting') {
                   setStreamStatus('connecting');
                   setStreamError(null);
                 } else if (connState === 'connected') {
@@ -1041,9 +1051,17 @@ export const LiveStreamScreen: React.FC = () => {
         }
       };
 
-      // Subscribe immediately if activeStream already carries SFU session metadata, and track Firestore updates
-      if (activeStream.sfuSessionId && activeStream.publishedTracks?.length) {
-        attemptViewerSubscribe(activeStream.sfuSessionId, activeStream.publishedTracks, activeStream);
+      // Subscribe immediately if activeStream already carries SFU or Agora session metadata, and track Firestore updates
+      if (
+        (activeStream.sfuSessionId && activeStream.publishedTracks?.length) ||
+        activeStream.rtcEngine === 'agora' ||
+        activeStream.agoraChannelName
+      ) {
+        attemptViewerSubscribe(
+          activeStream.sfuSessionId || (activeStream.agoraChannelName ? `agora:${activeStream.agoraChannelName}` : ''),
+          activeStream.publishedTracks || [],
+          activeStream
+        );
       }
 
       let firestoreDocSeen = false;
@@ -1052,7 +1070,7 @@ export const LiveStreamScreen: React.FC = () => {
         if (!snapshot.exists()) {
           if (firestoreDocSeen) {
             setIsBroadcastEnded(true);
-            p2pStreamingEngine.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
+            liveRtcRouter.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
           }
           return;
         }
@@ -1060,7 +1078,7 @@ export const LiveStreamScreen: React.FC = () => {
         const data = snapshot.data() as any;
         if (data?.isActive === false) {
           setIsBroadcastEnded(true);
-          p2pStreamingEngine.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
+          liveRtcRouter.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
           return;
         }
         setIsRemoteVideoOn(data.isVideoOn !== false);
@@ -1072,8 +1090,16 @@ export const LiveStreamScreen: React.FC = () => {
         if (Array.isArray(data.kickedUserIds)) setKickedUserIds(data.kickedUserIds);
         if (Array.isArray(data.blockedUserIds)) setBlockedUserIds(data.blockedUserIds);
 
-        if (data.sfuSessionId && Array.isArray(data.publishedTracks) && data.publishedTracks.length > 0) {
-          attemptViewerSubscribe(data.sfuSessionId, data.publishedTracks, data);
+        const hasAgoraChannel = data.rtcEngine === 'agora' || Boolean(data.agoraChannelName) || String(data.sfuSessionId || '').startsWith('agora:');
+        if (
+          (data.sfuSessionId && Array.isArray(data.publishedTracks) && data.publishedTracks.length > 0) ||
+          hasAgoraChannel
+        ) {
+          attemptViewerSubscribe(
+            data.sfuSessionId || (data.agoraChannelName ? `agora:${data.agoraChannelName}` : ''),
+            Array.isArray(data.publishedTracks) ? data.publishedTracks : [],
+            data
+          );
         } else if (!subscribedSfuKeyRef.current) {
           setStreamStatus('error');
           setStreamError('Host media stream is not active yet.');
@@ -1084,13 +1110,21 @@ export const LiveStreamScreen: React.FC = () => {
         if (!isMounted) return;
         if (ev.type === 'live:remove' && ev.streamId === activeStream.id) {
           setIsBroadcastEnded(true);
-          p2pStreamingEngine.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
+          liveRtcRouter.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
         } else if (ev.type === 'live:upsert' && ev.stream?.id === activeStream.id) {
           const item = ev.stream;
           if (typeof item.isVideoOn === 'boolean') setIsRemoteVideoOn(item.isVideoOn);
           if (typeof item.isMicOn === 'boolean') setIsRemoteMicOn(item.isMicOn);
-          if (item.sfuSessionId && Array.isArray(item.publishedTracks) && item.publishedTracks.length > 0) {
-            attemptViewerSubscribe(item.sfuSessionId, item.publishedTracks, item);
+          const hasAgoraItem = item.rtcEngine === 'agora' || Boolean(item.agoraChannelName) || String(item.sfuSessionId || '').startsWith('agora:');
+          if (
+            (item.sfuSessionId && Array.isArray(item.publishedTracks) && item.publishedTracks.length > 0) ||
+            hasAgoraItem
+          ) {
+            attemptViewerSubscribe(
+              item.sfuSessionId || (item.agoraChannelName ? `agora:${item.agoraChannelName}` : ''),
+              Array.isArray(item.publishedTracks) ? item.publishedTracks : [],
+              item
+            );
           }
         }
       });
@@ -1106,7 +1140,7 @@ export const LiveStreamScreen: React.FC = () => {
         setRemoteMediaStream(null);
         // Detach WebView video surface cleanly before releasing WebRTC tracks
         detachVideoElementSafely(remoteVideoRef.current);
-        p2pStreamingEngine.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
+        liveRtcRouter.unsubscribeFromRemoteBroadcast(activeStream.id).catch(() => {});
       };
     } else {
       // STRICT HOST MODE: Acquire real camera/mic, publish to Cloudflare SFU, mark active & announce card.
@@ -1115,8 +1149,14 @@ export const LiveStreamScreen: React.FC = () => {
 
       let earlyPublishedKey = '';
       let latestPublishedPayload: any = null;
-      const announceStreamReady = async (sfuSessionId: string, publishedTracks: any[], stream: MediaStream) => {
-        const key = `${sfuSessionId}:${publishedTracks.map((t) => t.trackName).join(',')}`;
+      const announceStreamReady = async (
+        sfuSessionId: string,
+        publishedTracks: any[],
+        stream: MediaStream,
+        rtcEngine: 'agora' | 'cloudflare_sfu' = 'cloudflare_sfu',
+        agoraChannelName?: string
+      ) => {
+        const key = `${rtcEngine}:${sfuSessionId}:${publishedTracks.map((t) => t.trackName).join(',')}`;
         if (earlyPublishedKey === key || !isMounted) return;
         earlyPublishedKey = key;
         attachStreamToVideoSafely(hostVideoRef.current, stream, true);
@@ -1127,6 +1167,8 @@ export const LiveStreamScreen: React.FC = () => {
             id: auth.currentUser?.uid || activeStream.host.id,
           },
           isActive: true,
+          rtcEngine,
+          ...(agoraChannelName ? { agoraChannelName } : {}),
           sfuSessionId,
           publishedTracks,
           isVideoOn: isHostVideoOn,
@@ -1151,18 +1193,25 @@ export const LiveStreamScreen: React.FC = () => {
 
       const initHostCameraAndSfu = async () => {
         try {
-          const result = await p2pStreamingEngine.startSoloLiveHost({
+          const result = await liveRtcRouter.startSoloLiveHost({
             streamId: activeStream.id,
             hostId: auth.currentUser?.uid || currentUser.id,
             facing: facingMode,
             isVideoOn: isHostVideoOn,
             isMicOn: isHostMicOn,
+            preferredEngine: activeStream.rtcEngine,
             onPublishedEarly: (early) => {
-              announceStreamReady(early.sfuSessionId, early.publishedTracks, early.stream).catch(() => {});
+              announceStreamReady(
+                early.sfuSessionId,
+                early.publishedTracks,
+                early.stream,
+                early.rtcEngine,
+                early.agoraChannelName
+              ).catch(() => {});
             },
             onConnectionStateChange: (connState) => {
               if (!isMounted) return;
-              if (connState === 'disconnected' || connState === 'connecting') {
+              if (connState === 'disconnected' || connState === 'connecting' || connState === 'reconnecting') {
                 setStreamStatus('connecting');
                 setStreamError(null);
               } else if (connState === 'connected') {
@@ -1183,11 +1232,17 @@ export const LiveStreamScreen: React.FC = () => {
           });
 
           if (!isMounted) {
-            await p2pStreamingEngine.stopHostBroadcast(activeStream.id);
+            await liveRtcRouter.stopHostBroadcast(activeStream.id);
             return;
           }
 
-          await announceStreamReady(result.sfuSessionId, result.publishedTracks, result.stream);
+          await announceStreamReady(
+            result.sfuSessionId,
+            result.publishedTracks,
+            result.stream,
+            result.rtcEngine,
+            result.agoraChannelName
+          );
 
           if (!isMounted) return;
           setStreamStatus('live');
@@ -1203,12 +1258,12 @@ export const LiveStreamScreen: React.FC = () => {
             err?.name === 'SecurityError' ||
             /permission denied|permission dismissed|not allowed/i.test(errMsg);
 
-          if (err?.code === 'SFU_NOT_CONFIGURED' || err?.status === 503) {
-            console.warn('[Solo Live Host] SFU unavailable:', errMsg || err);
+          if (err?.code === 'SFU_NOT_CONFIGURED' || err?.code === 'AGORA_NOT_CONFIGURED' || err?.status === 503) {
+            console.warn('[Solo Live Host] RTC engine unavailable:', errMsg || err);
           } else if (isPermissionDenied) {
             console.warn('[Solo Live Host] Camera/microphone permission or device unavailable:', errMsg || err);
           } else {
-            console.error('[Solo Live Host] SFU publish failed:', err);
+            console.error('[Solo Live Host] Broadcast publish failed:', err);
           }
           setStreamStatus('error');
           setStreamError(
@@ -1230,19 +1285,21 @@ export const LiveStreamScreen: React.FC = () => {
         window.removeEventListener('beforeunload', handlePageHide);
         // Detach WebView camera preview surface cleanly before stopping camera tracks
         detachVideoElementSafely(hostVideoRef.current);
-        p2pStreamingEngine.stopHostBroadcast(activeStream.id).catch(() => {});
+        liveRtcRouter.stopHostBroadcast(activeStream.id).catch(() => {});
       };
     }
   }, [activeRole, activeStream?.id, retryToken, attachStreamToVideoSafely, detachVideoElementSafely]);
 
-  // Flip / Rotate Camera for Host (Front <-> Rear via RTCRtpSender.replaceTrack)
+  // Flip / Rotate Camera for Host (Front <-> Rear via RTCRtpSender.replaceTrack or Agora track swap)
   const handleFlipCamera = async () => {
     if (activeRole !== 'host' || !activeStream) return;
     const nextFacing = facingMode === 'user' ? 'environment' : 'user';
     try {
-      const newStream = await p2pStreamingEngine.flipCamera(activeStream.id);
+      const newStream = await liveRtcRouter.flipCamera(activeStream.id);
       setFacingMode(nextFacing);
-      attachStreamToVideoSafely(hostVideoRef.current, newStream, true);
+      if (newStream) {
+        attachStreamToVideoSafely(hostVideoRef.current, newStream, true);
+      }
       showToast(nextFacing === 'user' ? 'Front Camera 🤳' : 'Rear Camera 📷');
     } catch (err) {
       console.warn('Flip camera error', err);
@@ -1255,7 +1312,7 @@ export const LiveStreamScreen: React.FC = () => {
     if (!activeStream) return;
     const nextState = !isHostMicOn;
     setIsHostMicOn(nextState);
-    p2pStreamingEngine.setHostMicState(activeStream.id, nextState);
+    liveRtcRouter.setHostMicState(activeStream.id, nextState);
     updateLiveStreamFields(activeStream.id, { isMicOn: nextState }).catch(() => {});
     showToast(nextState ? 'Microphone Active 🎙️' : 'Microphone Muted 🔇');
   };
@@ -1265,7 +1322,7 @@ export const LiveStreamScreen: React.FC = () => {
     if (!activeStream) return;
     const nextState = !isHostVideoOn;
     setIsHostVideoOn(nextState);
-    p2pStreamingEngine.setHostCameraState(activeStream.id, nextState);
+    liveRtcRouter.setHostCameraState(activeStream.id, nextState);
     updateLiveStreamFields(activeStream.id, { isVideoOn: nextState }).catch(() => {});
     showToast(nextState ? 'Camera Video Active 📹' : 'Camera is Off 📷🚫');
   };
@@ -1282,6 +1339,9 @@ export const LiveStreamScreen: React.FC = () => {
     setIsRemoteAudioMuted(false);
     setAutoplayBlocked(false);
     void audioManager.unlock();
+    if (activeStream?.id) {
+      liveRtcRouter.resumeViewerAudio(activeStream.id);
+    }
     if (remoteVideoRef.current) {
       remoteVideoRef.current.muted = true; // audio is rendered by the dedicated audio element
       remoteVideoRef.current.play().catch(() => {});

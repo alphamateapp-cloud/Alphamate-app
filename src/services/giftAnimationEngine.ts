@@ -40,7 +40,10 @@ import {
 
 export { ALPHA_MATE_10_ANIMATED_GIFTS, ALPHA_MATE_10_GIFT_BY_ID };
 
-const OFFICIAL_ADMIN_EMAIL = 'alphamateapp@gmail.com';
+const OFFICIAL_ADMIN_EMAILS = new Set([
+  'alphamateapp@gmail.com',
+  'faiziromeo102@gmail.com',
+]);
 let alphaMate10SyncAttemptedForUid: string | null = null;
 let alphaMate10SyncInFlight = false;
 
@@ -787,10 +790,31 @@ export function normalizeUnifiedGiftDoc(
   const createdTs = timestampToIsoAndMs(raw.createdAt ?? raw.createdAtMs, Number(raw.createdAtMs) || fallbackNow);
   const updatedTs = timestampToIsoAndMs(raw.updatedAt ?? raw.updatedAtMs, Number(raw.updatedAtMs) || createdTs.ms);
 
+  const chromaKeyEnabled =
+    typeof raw.chromaKeyEnabled === 'boolean' ? raw.chromaKeyEnabled : undefined;
+  const chromaKeyAutoDetect =
+    typeof raw.chromaKeyAutoDetect === 'boolean' ? raw.chromaKeyAutoDetect : undefined;
+  const chromaKeyColor =
+    typeof raw.chromaKeyColor === 'string' && /^#[0-9a-f]{3,6}$/i.test(raw.chromaKeyColor.trim())
+      ? raw.chromaKeyColor.trim()
+      : undefined;
+  const rawChromaSim = Number(raw.chromaKeySimilarity);
+  const chromaKeySimilarity = Number.isFinite(rawChromaSim)
+    ? Math.min(0.65, Math.max(0.05, Number(rawChromaSim.toFixed(3))))
+    : undefined;
+  const rawChromaSmooth = Number(raw.chromaKeySmoothness);
+  const chromaKeySmoothness = Number.isFinite(rawChromaSmooth)
+    ? Math.min(0.35, Math.max(0.01, Number(rawChromaSmooth.toFixed(3))))
+    : undefined;
+  const rawChromaSpill = Number(raw.chromaKeySpill);
+  const chromaKeySpill = Number.isFinite(rawChromaSpill)
+    ? Math.min(1, Math.max(0, Number(rawChromaSpill.toFixed(3))))
+    : undefined;
+
   const edgeFeather =
     typeof raw.edgeFeather === 'boolean'
       ? raw.edgeFeather
-      : isVideoLike && transparencyStatus !== 'alpha_verified';
+      : isVideoLike && transparencyStatus !== 'alpha_verified' && chromaKeyEnabled !== true;
   const blendMode =
     raw.blendMode === 'screen' || raw.blendMode === 'lighten' ? raw.blendMode : 'normal';
 
@@ -856,6 +880,12 @@ export function normalizeUnifiedGiftDoc(
     enableSound: raw.enableSound !== false,
     edgeFeather,
     blendMode,
+    chromaKeyEnabled,
+    chromaKeyAutoDetect,
+    chromaKeyColor,
+    chromaKeySimilarity,
+    chromaKeySmoothness,
+    chromaKeySpill,
     status,
     isActive,
     show: isActive,
@@ -1041,7 +1071,7 @@ export async function syncAlphaMate10GiftsToFirestoreIfAdmin(
 ): Promise<{ syncedCount: number; skipped: boolean }> {
   const currentUser = auth.currentUser;
   const email = currentUser?.email?.toLowerCase() || '';
-  if (!currentUser || email !== OFFICIAL_ADMIN_EMAIL || currentUser.emailVerified !== true) {
+  if (!currentUser || !OFFICIAL_ADMIN_EMAILS.has(email) || currentUser.emailVerified !== true) {
     return { syncedCount: 0, skipped: true };
   }
   if (alphaMate10SyncInFlight || alphaMate10SyncAttemptedForUid === currentUser.uid) {
@@ -1855,8 +1885,24 @@ export function buildUnifiedGiftFirestorePayload(
     order: safeDisplayOrder,
     enableParticles: config.enableParticles !== false,
     enableSound: config.enableSound !== false && safeVolume > 0,
-    edgeFeather: Boolean(config.edgeFeather),
+    edgeFeather: config.chromaKeyEnabled ? false : Boolean(config.edgeFeather),
     blendMode: config.blendMode === 'screen' || config.blendMode === 'lighten' ? config.blendMode : 'normal',
+    chromaKeyEnabled: typeof config.chromaKeyEnabled === 'boolean' ? config.chromaKeyEnabled : undefined,
+    chromaKeyAutoDetect:
+      typeof config.chromaKeyAutoDetect === 'boolean' ? config.chromaKeyAutoDetect : undefined,
+    chromaKeyColor:
+      typeof config.chromaKeyColor === 'string' && /^#[0-9a-f]{3,6}$/i.test(config.chromaKeyColor.trim())
+        ? config.chromaKeyColor.trim()
+        : undefined,
+    chromaKeySimilarity: Number.isFinite(Number(config.chromaKeySimilarity))
+      ? Math.min(0.65, Math.max(0.05, Number(Number(config.chromaKeySimilarity).toFixed(3))))
+      : undefined,
+    chromaKeySmoothness: Number.isFinite(Number(config.chromaKeySmoothness))
+      ? Math.min(0.35, Math.max(0.01, Number(Number(config.chromaKeySmoothness).toFixed(3))))
+      : undefined,
+    chromaKeySpill: Number.isFinite(Number(config.chromaKeySpill))
+      ? Math.min(1, Math.max(0, Number(Number(config.chromaKeySpill).toFixed(3))))
+      : undefined,
     status: persistedStatus,
     isActive,
     show: isActive,

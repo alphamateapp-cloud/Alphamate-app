@@ -34,9 +34,43 @@ interface AlphaMateGiftManifestSeed {
   audioCodec: string | null;
   codec?: string;
   fileSizeBytes: number;
+  hasAlpha?: boolean;
+  pixFmt?: string;
+  displayMode?: UnifiedGiftConfig['displayMode'];
+  opacity?: number;
+  edgeFeather?: boolean;
+  chromaKeyEnabled?: boolean;
+  chromaKeyColor?: string;
 }
 
 const ALPHA_MATE_10_GIFT_SEEDS: AlphaMateGiftManifestSeed[] = [
+  {
+    id: 'gift_black_panther_3000',
+    name: 'Black Panther',
+    coins: 3000,
+    packTier: 'Small',
+    category: 'Luxury',
+    icon: '🐆',
+    description: 'Fierce Black Panther leaping transparently across the live room with full alpha cutout and roar audio.',
+    animationType: 'dragon',
+    priority: 9,
+    webmPath: '/assets/gifts/black_panther_alpha.webm',
+    pngPath: '/assets/gifts/black_panther_alpha.png',
+    durationSec: 8.05,
+    durationMs: 8050,
+    width: 880,
+    height: 496,
+    fps: 24,
+    hasAudio: true,
+    audioCodec: 'opus',
+    codec: 'vp9 (Profile 0 + Alpha)',
+    fileSizeBytes: 1146243,
+    hasAlpha: true,
+    pixFmt: 'yuva420p',
+    displayMode: 'transparent',
+    opacity: 100,
+    edgeFeather: false,
+  },
   {
     id: 'gift_6337',
     name: 'Stardust Heart',
@@ -654,68 +688,82 @@ function computeTierFromCoins(coins: number): UnifiedGiftConfig['tier'] {
 }
 
 export const ALPHA_MATE_10_ANIMATED_GIFTS: UnifiedGiftConfig[] = ALPHA_MATE_10_GIFT_SEEDS.map(
-  (seed) => ({
-    id: seed.id,
-    schemaVersion: 2,
-    giftKind: 'animated',
-    name: seed.name,
-    description: seed.description,
-    category: seed.category,
-    coins: seed.coins,
-    tier: computeTierFromCoins(seed.coins),
-    icon: seed.icon,
-    thumbnailUrl: seed.pngPath,
-    previewImageUrl: seed.pngPath,
-    originalFileUrl: seed.webmPath,
-    optimizedFileUrl: seed.webmPath,
-    animationUrl: seed.webmPath,
-    format: 'webm',
-    animationType: seed.animationType,
-    displayMode: 'semi_transparent',
-    transparencyStatus: 'opaque_no_alpha',
-    opacity: 82,
-    durationMs: seed.durationMs,
-    loop: false,
-    playbackSpeed: 1,
-    position: 'fullscreen',
-    scale: 1,
-    priority: seed.priority,
-    enableParticles: true,
-    enableSound: true,
-    edgeFeather: true,
-    blendMode: 'normal',
-    status: 'published',
-    isActive: true,
-    show: true,
-    conversionStatus: 'not_needed',
-    conversionMessage: `Alpha Mate Official Animated Gift Catalog (${seed.packTier} Tier • ${seed.codec || 'vp8'} WebM ${seed.width}x${seed.height} @ ${seed.fps}fps, ${seed.durationSec}s) — Semi-Transparent Soft-Edge Merge enabled.`,
-    analysis: {
+  (seed) => {
+    const isAlphaSeed = seed.hasAlpha === true;
+    const resolvedDisplayMode = seed.displayMode ?? (isAlphaSeed ? 'transparent' : 'semi_transparent');
+    const resolvedTransparency: UnifiedGiftConfig['transparencyStatus'] = isAlphaSeed
+      ? 'alpha_verified'
+      : 'opaque_no_alpha';
+    const resolvedOpacity = seed.opacity ?? (isAlphaSeed ? 100 : 82);
+    const resolvedEdgeFeather = seed.edgeFeather ?? !isAlphaSeed;
+
+    return {
+      id: seed.id,
+      schemaVersion: 2,
+      giftKind: 'animated',
+      name: seed.name,
+      description: seed.description,
+      category: seed.category,
+      coins: seed.coins,
+      tier: computeTierFromCoins(seed.coins),
+      icon: seed.icon,
+      thumbnailUrl: seed.pngPath,
+      previewImageUrl: seed.pngPath,
+      originalFileUrl: seed.webmPath,
+      optimizedFileUrl: seed.webmPath,
+      animationUrl: seed.webmPath,
       format: 'webm',
-      container: 'matroska,webm',
-      codec: seed.codec || 'vp8',
-      pixFmt: 'yuv420p',
-      width: seed.width,
-      height: seed.height,
-      fps: seed.fps,
-      durationSec: seed.durationSec,
-      fileSizeBytes: seed.fileSizeBytes,
-      hasAlpha: false,
-      hasAudio: seed.hasAudio,
-      audioCodec: seed.audioCodec,
-      transparencyStatus: 'opaque_no_alpha',
-      recommendedMode: 'semi_transparent',
-      androidWebViewCompatible: true,
-      warnings: [],
-    },
-    isTestGift: false,
-    createdAt: PACK_CREATED_AT_ISO,
-    createdAtMs: PACK_CREATED_AT_MS + seed.priority * 1000,
-    updatedAt: PACK_CREATED_AT_ISO,
-    updatedAtMs: PACK_CREATED_AT_MS + seed.priority * 1000,
-    createdBy: 'alpha_mate_official_animated_gift_pack',
-    sourceCollection: 'default',
-    needsSchemaSync: true,
-  })
+      animationType: seed.animationType,
+      displayMode: resolvedDisplayMode,
+      transparencyStatus: resolvedTransparency,
+      opacity: resolvedOpacity,
+      durationMs: seed.durationMs,
+      loop: false,
+      playbackSpeed: 1,
+      position: 'fullscreen',
+      scale: 1,
+      priority: seed.priority,
+      enableParticles: true,
+      enableSound: true,
+      edgeFeather: resolvedEdgeFeather,
+      blendMode: 'normal',
+      chromaKeyEnabled: seed.chromaKeyEnabled,
+      chromaKeyColor: seed.chromaKeyColor,
+      status: 'published',
+      isActive: true,
+      show: true,
+      conversionStatus: 'not_needed',
+      conversionMessage: isAlphaSeed
+        ? `Alpha Mate Official Transparent Alpha Gift (${seed.packTier} Tier • ${seed.codec || 'vp9 + Alpha'} WebM ${seed.width}x${seed.height} @ ${seed.fps}fps, ${seed.durationSec}s) — Pure Alpha Transparency.`
+        : `Alpha Mate Official Animated Gift Catalog (${seed.packTier} Tier • ${seed.codec || 'vp8'} WebM ${seed.width}x${seed.height} @ ${seed.fps}fps, ${seed.durationSec}s) — Semi-Transparent Soft-Edge Merge enabled.`,
+      analysis: {
+        format: 'webm',
+        container: 'matroska,webm',
+        codec: seed.codec || 'vp8',
+        pixFmt: seed.pixFmt || (isAlphaSeed ? 'yuva420p' : 'yuv420p'),
+        width: seed.width,
+        height: seed.height,
+        fps: seed.fps,
+        durationSec: seed.durationSec,
+        fileSizeBytes: seed.fileSizeBytes,
+        hasAlpha: isAlphaSeed,
+        hasAudio: seed.hasAudio,
+        audioCodec: seed.audioCodec,
+        transparencyStatus: resolvedTransparency,
+        recommendedMode: resolvedDisplayMode,
+        androidWebViewCompatible: true,
+        warnings: [],
+      },
+      isTestGift: false,
+      createdAt: PACK_CREATED_AT_ISO,
+      createdAtMs: PACK_CREATED_AT_MS + seed.priority * 1000,
+      updatedAt: PACK_CREATED_AT_ISO,
+      updatedAtMs: PACK_CREATED_AT_MS + seed.priority * 1000,
+      createdBy: 'alpha_mate_official_animated_gift_pack',
+      sourceCollection: 'default',
+      needsSchemaSync: true,
+    };
+  }
 );
 
 export const ALPHA_MATE_10_GIFT_BY_ID: ReadonlyMap<string, UnifiedGiftConfig> = new Map(

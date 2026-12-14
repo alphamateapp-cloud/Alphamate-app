@@ -25,6 +25,7 @@ import {
   XCircle,
   AlertTriangle,
   LayoutGrid,
+  Cpu,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { auth } from '../services/firebase';
@@ -72,6 +73,7 @@ import {
   StoreManagementModule,
   VipSvipModule,
 } from '../components/superadmin/AppConfigModules';
+import { RtcEngineManagementPanel } from '../components/admin/RtcEngineManagementPanel';
 
 type SuperAdminModuleId =
   | 'overview'
@@ -87,6 +89,7 @@ type SuperAdminModuleId =
   | 'banners'
   | 'party_settings'
   | 'live_settings'
+  | 'rtc_engine'
   | 'app_config'
   | 'features';
 
@@ -112,6 +115,7 @@ const MODULES: ModuleNavItem[] = [
   { id: 'banners', label: 'Banners & Promo', shortLabel: 'Banners', desc: 'Home, Party & Live promo banners', icon: Megaphone },
   { id: 'party_settings', label: 'Party Room Settings', shortLabel: 'Party', desc: 'Seats, mic policy, music & rules', icon: Radio },
   { id: 'live_settings', label: 'Live Room Settings', shortLabel: 'Live', desc: 'PK duration, 1v1 & stream quality', icon: Video },
+  { id: 'rtc_engine', label: 'RTC Engine Management', shortLabel: 'RTC Engine', desc: 'Agora & Cloudflare SFU live switching', icon: Cpu },
   { id: 'app_config', label: 'App Configuration', shortLabel: 'App Config', desc: 'Maintenance, notices & defaults', icon: Settings2 },
   { id: 'features', label: 'Feature Management', shortLabel: 'Features', desc: 'Enable or pause app features live', icon: SlidersHorizontal },
 ];
@@ -667,6 +671,9 @@ export const SuperAdminScreen: React.FC = () => {
         )}
         {activeModule === 'live_settings' && (
           <LiveRoomSettingsModule settings={liveSettings} onToast={showToast} />
+        )}
+        {activeModule === 'rtc_engine' && (
+          <RtcEngineManagementPanel onToast={showToast} />
         )}
         {activeModule === 'app_config' && <AppConfigModule config={appConfig} onToast={showToast} />}
         {activeModule === 'features' && (

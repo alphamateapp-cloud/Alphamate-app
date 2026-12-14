@@ -1,0 +1,684 @@
+import { Capacitor } from '@capacitor/core';
+import { auth } from './firebase';
+import { rtcEngineManager } from './rtcEngineManager';
+import type { ConnectionState } from './webrtcService';
+
+const TOKEN_FETCH_TIMEOUT_MS = 15_000;
+
+export interface AgoraLivePublishResult {
+  stream: MediaStream;
+  channelName: string;
+  uid: number;
+  isVideoOn: boolean;
+  isMicOn: boolean;
+}
+
+export interface AgoraLiveSubscribeResult {
+  stream: MediaStream;
+  isVideoOn: boolean;
+  isMicOn: boolean;
+  channelName: string;
+}
+
+interface ActiveAgoraHostSession {
+  streamId: string;
+  hostId: string;
+  channelName: string;
+  uid: number;
+  client: any;
+  localVideoTrack: any | null;
+  localAudioTrack: any | null;
+  facing: 'user' | 'environment';
+  isVideoOn: boolean;
+  isMicOn: boolean;
+  mediaStream: MediaStream;
+  closed: boolean;
+  statsTimer: ReturnType<typeof setInterval> | null;
+  onConnectionStateChange?: (state: ConnectionState) => void;
+}
+
+interface ActiveAgoraViewerSession {
+  streamId: string;
+  channelName: string;
+  uid: number;
+  client: any;
+  remoteVideoTrack: any | null;
+  remoteAudioTrack: any | null;
+  mediaStream: MediaStream;
+  closed: boolean;
+  statsTimer: ReturnType<typeof setInterval> | null;
+  onConnectionStateChange?: (state: ConnectionState) => void;
+  onTrackAdded?: (track: MediaStreamTrack, stream: MediaStream) => void;
+}
+
+class AgoraLiveEngine {
+  private hostSessions = new Map<string, ActiveAgoraHostSession>();
+  private viewerSessions = new Map<string, ActiveAgoraViewerSession>();
+
+  private getApiCandidates(): string[] {
+    return rtcEngineManager.getApiCandidates();
+  }
+
+  private async fetchLiveToken(streamId: string, wantPublish: boolean, forceRefresh = false) {
+    const user = auth.currentUser;
+    if (!user) {
+      throw Object.assign(new Error('Sign in is required for Agora Live Streaming.'), {
+        code: 'AUTH_REQUIRED',
+        nonRetryable: true,
+      });
+    }
+
+    const candidates = this.getApiCandidates();
+    let idToken = await user.getIdToken(forceRefresh);
+    let refreshedOnce = forceRefresh;
+    let lastError: any = null;
+
+    for (const baseUrl of candidates) {
+      for (let attempt = 0; attempt < 2; attempt++) {
+        const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+        const timer = controller ? setTimeout(() => controller.abort(), TOKEN_FETCH_TIMEOUT_MS) : null;
+        try {
+          const response = await fetch(
+            `${baseUrl}/api/agora/live/streams/${encodeURIComponent(streamId)}/token`,
+            {
+              method: 'POST',
+              headers: {
+                'Content-Type': 'application/json',
+                Authorization: `Bearer ${idToken}`,
+              },
+              body: JSON.stringify({ wantPublish }),
+              signal: controller?.signal,
+            }
+          );
+          const text = await response.text().catch(() => '');
+          let payload: any = {};
+          if (text) {
+            try {
+              payload = JSON.parse(text);
+            } catch {
+              payload = {};
+            }
+          }
+
+          if (response.ok && payload?.success && payload?.token && payload?.appId) {
+            return payload as {
+              appId: string;
+              channelName: string;
+              uid: number;
+              token: string;
+              canPublish: boolean;
+              ttlSeconds?: number;
+              expiresAt?: number;
+            };
+          }
+
+          if (response.status === 401 && !refreshedOnce) {
+            refreshedOnce = true;
+            idToken = await user.getIdToken(true);
+            continue;
+          }
+
+          const code = String(payload?.code || (response.status === 404 ? 'AGORA_LIVE_ENDPOINT_MISSING' : 'AGORA_LIVE_TOKEN_FAILED'));
+          const nonRetryable =
+            response.status === 403 ||
+            code === 'AGORA_NOT_CONFIGURED' ||
+            code === 'USER_RESTRICTED';
+
+          lastError = Object.assign(
+            new Error(payload?.error || `Agora Live token failed (HTTP ${response.status})`),
+            { code, status: response.status, nonRetryable }
+          );
+
+          if (nonRetryable) throw lastError;
+          if (response.status === 404) break; // Try next API candidate immediately
+        } catch (err: any) {
+          lastError = err;
+          if (err?.nonRetryable) throw err;
+        } finally {
+          if (timer) clearTimeout(timer);
+        }
+      }
+    }
+
+    throw (
+      lastError ||
+      Object.assign(new Error('Agora Live Streaming backend is unreachable.'), {
+        code: 'AGORA_BACKEND_UNREACHABLE',
+      })
+    );
+  }
+
+  private async loadAgoraSdk() {
+    const mod = await import('agora-rtc-sdk-ng');
+    const AgoraRTC = mod.default || mod;
+    try {
+      AgoraRTC.disableLogUpload?.();
+      AgoraRTC.setLogLevel?.(4);
+    } catch {
+      // ignore
+    }
+    return AgoraRTC;
+  }
+
+  private rebuildMediaStream(target: MediaStream, videoTrack: any | null, audioTrack: any | null): MediaStream {
+    target.getTracks().forEach((t) => {
+      try {
+        target.removeTrack(t);
+      } catch {
+        // ignore
+      }
+    });
+    const vRaw: MediaStreamTrack | undefined = videoTrack?.getMediaStreamTrack?.();
+    if (vRaw && vRaw.readyState === 'live') {
+      target.addTrack(vRaw);
+    }
+    const aRaw: MediaStreamTrack | undefined = audioTrack?.getMediaStreamTrack?.();
+    if (aRaw && aRaw.readyState === 'live') {
+      target.addTrack(aRaw);
+    }
+    return target;
+  }
+
+  public async startSoloLiveHost(params: {
+    streamId: string;
+    hostId: string;
+    facing?: 'user' | 'environment';
+    isVideoOn?: boolean;
+    isMicOn?: boolean;
+    onConnectionStateChange?: (state: ConnectionState) => void;
+    onReconnected?: (result: AgoraLivePublishResult) => void;
+  }): Promise<AgoraLivePublishResult> {
+    const {
+      streamId,
+      hostId,
+      facing = 'user',
+      isVideoOn = true,
+      isMicOn = true,
+      onConnectionStateChange,
+    } = params;
+
+    await this.stopHostBroadcast(streamId);
+    onConnectionStateChange?.('connecting');
+
+    try {
+      const [AgoraRTC, payload] = await Promise.all([
+        this.loadAgoraSdk(),
+        this.fetchLiveToken(streamId, true, false),
+      ]);
+
+      const client = AgoraRTC.createClient({ mode: 'live', codec: 'vp8' });
+      const mediaStream = new MediaStream();
+      const session: ActiveAgoraHostSession = {
+        streamId,
+        hostId,
+        channelName: payload.channelName,
+        uid: Number(payload.uid),
+        client,
+        localVideoTrack: null,
+        localAudioTrack: null,
+        facing,
+        isVideoOn,
+        isMicOn,
+        mediaStream,
+        closed: false,
+        statsTimer: null,
+        onConnectionStateChange,
+      };
+      this.hostSessions.set(streamId, session);
+
+      client.on('connection-state-change', (curState: string, _prev: string, reason?: string) => {
+        if (session.closed) return;
+        if (curState === 'CONNECTED') {
+          onConnectionStateChange?.('connected');
+        } else if (curState === 'CONNECTING') {
+          onConnectionStateChange?.('connecting');
+        } else if (curState === 'RECONNECTING') {
+          onConnectionStateChange?.('reconnecting');
+        } else if (curState === 'DISCONNECTED' && reason !== 'LEAVE') {
+          onConnectionStateChange?.('disconnected');
+        }
+      });
+
+      client.on('token-privilege-will-expire', () => {
+        if (session.closed) return;
+        this.fetchLiveToken(streamId, true, true)
+          .then((fresh) => {
+            if (!session.closed && fresh?.token) {
+              return client.renewToken(fresh.token);
+            }
+          })
+          .catch(() => {});
+      });
+
+      await client.setClientRole('host');
+      await client.join(payload.appId, payload.channelName, payload.token, Number(payload.uid));
+
+      if (session.closed) {
+        await client.leave().catch(() => {});
+        throw new Error('Live broadcast cancelled before publishing.');
+      }
+
+      // Create camera & mic tracks with graceful fallback if only audio is available
+      let localAudioTrack: any = null;
+      let localVideoTrack: any = null;
+
+      try {
+        localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack({
+          encoderConfig: 'music_standard',
+          AEC: true,
+          ANS: true,
+          AGC: true,
+        });
+      } catch (audioErr) {
+        console.warn('[AgoraLiveEngine] Mic capture warning:', audioErr);
+      }
+
+      try {
+        localVideoTrack = await AgoraRTC.createCameraVideoTrack({
+          facingMode: facing,
+          encoderConfig: Capacitor.isNativePlatform() ? '720p_1' : '720p_2',
+        });
+      } catch (videoErr) {
+        console.warn('[AgoraLiveEngine] Camera capture warning:', videoErr);
+      }
+
+      if (!localAudioTrack && !localVideoTrack) {
+        await client.leave().catch(() => {});
+        throw Object.assign(new Error('Camera and microphone access was denied.'), {
+          code: 'MEDIA_PERMISSION_DENIED',
+          nonRetryable: true,
+        });
+      }
+
+      if (session.closed) {
+        try {
+          localAudioTrack?.stop?.();
+          localAudioTrack?.close?.();
+          localVideoTrack?.stop?.();
+          localVideoTrack?.close?.();
+        } catch {
+          // ignore
+        }
+        await client.leave().catch(() => {});
+        throw new Error('Live broadcast cancelled.');
+      }
+
+      session.localAudioTrack = localAudioTrack;
+      session.localVideoTrack = localVideoTrack;
+
+      if (localAudioTrack) {
+        await localAudioTrack.setMuted(!isMicOn).catch(() => {});
+      }
+      if (localVideoTrack) {
+        await localVideoTrack.setMuted(!isVideoOn).catch(() => {});
+      }
+
+      const toPublish = [localAudioTrack, localVideoTrack].filter(Boolean);
+      if (toPublish.length > 0) {
+        await client.publish(toPublish);
+      }
+
+      this.rebuildMediaStream(mediaStream, localVideoTrack, localAudioTrack);
+      onConnectionStateChange?.('connected');
+
+      rtcEngineManager.reportTelemetry({
+        engine: 'agora',
+        sessionType: 'live',
+        event: 'connect_success',
+        roomId: streamId,
+      });
+
+      // Periodic stats telemetry for Admin Dashboard
+      session.statsTimer = setInterval(() => {
+        if (session.closed) return;
+        try {
+          const rtcStats = client.getRTCStats?.();
+          const rttMs = typeof rtcStats?.RTT === 'number' && rtcStats.RTT >= 0 ? Math.round(rtcStats.RTT) : null;
+          const packetLossPct =
+            typeof rtcStats?.OutgoingAvailableBandwidth === 'number' ? undefined : null;
+          rtcEngineManager.reportTelemetry({
+            engine: 'agora',
+            sessionType: 'live',
+            event: 'stats',
+            roomId: streamId,
+            rttMs,
+            packetLossPct,
+          });
+        } catch {
+          // ignore
+        }
+      }, 10_000);
+
+      return {
+        stream: mediaStream,
+        channelName: payload.channelName,
+        uid: Number(payload.uid),
+        isVideoOn: Boolean(localVideoTrack && isVideoOn),
+        isMicOn: Boolean(localAudioTrack && isMicOn),
+      };
+    } catch (err: any) {
+      await this.stopHostBroadcast(streamId).catch(() => {});
+      rtcEngineManager.reportTelemetry({
+        engine: 'agora',
+        sessionType: 'live',
+        event: 'connect_fail',
+        roomId: streamId,
+        errorCode: String(err?.code || 'AGORA_LIVE_HOST_FAILED'),
+        errorMessage: err instanceof Error ? err.message : 'Agora Live host broadcast failed',
+      });
+      throw err;
+    }
+  }
+
+  public setHostCameraState(streamId: string, isVideoOn: boolean): void {
+    const session = this.hostSessions.get(streamId);
+    if (!session || session.closed) return;
+    session.isVideoOn = isVideoOn;
+    if (session.localVideoTrack) {
+      session.localVideoTrack.setMuted(!isVideoOn).catch(() => {});
+    }
+  }
+
+  public setHostMicState(streamId: string, isMicOn: boolean): void {
+    const session = this.hostSessions.get(streamId);
+    if (!session || session.closed) return;
+    session.isMicOn = isMicOn;
+    if (session.localAudioTrack) {
+      session.localAudioTrack.setMuted(!isMicOn).catch(() => {});
+    }
+  }
+
+  public async flipCamera(streamId: string): Promise<MediaStream | null> {
+    const session = this.hostSessions.get(streamId);
+    if (!session || session.closed) return null;
+
+    const nextFacing: 'user' | 'environment' = session.facing === 'user' ? 'environment' : 'user';
+    const AgoraRTC = await this.loadAgoraSdk();
+
+    const newVideoTrack = await AgoraRTC.createCameraVideoTrack({
+      facingMode: nextFacing,
+      encoderConfig: Capacitor.isNativePlatform() ? '720p_1' : '720p_2',
+    });
+
+    if (session.closed) {
+      try {
+        newVideoTrack.stop();
+        newVideoTrack.close();
+      } catch {
+        // ignore
+      }
+      return null;
+    }
+
+    const oldVideoTrack = session.localVideoTrack;
+    if (oldVideoTrack) {
+      await session.client.unpublish([oldVideoTrack]).catch(() => {});
+      try {
+        oldVideoTrack.stop();
+        oldVideoTrack.close();
+      } catch {
+        // ignore
+      }
+    }
+
+    session.facing = nextFacing;
+    session.localVideoTrack = newVideoTrack;
+    await newVideoTrack.setMuted(!session.isVideoOn).catch(() => {});
+    await session.client.publish([newVideoTrack]);
+    this.rebuildMediaStream(session.mediaStream, newVideoTrack, session.localAudioTrack);
+    return session.mediaStream;
+  }
+
+  public async getHostNetworkLatencyStats(streamId: string): Promise<{
+    rttMs: number | null;
+    packetLossPct: number | null;
+    jitterMs: number | null;
+    connectionState: string;
+  }> {
+    const session = this.hostSessions.get(streamId);
+    if (!session || session.closed || !session.client) {
+      return { rttMs: null, packetLossPct: null, jitterMs: null, connectionState: 'idle' };
+    }
+    try {
+      const rtcStats = session.client.getRTCStats?.() || {};
+      const rttMs =
+        typeof rtcStats.RTT === 'number' && Number.isFinite(rtcStats.RTT) && rtcStats.RTT >= 0
+          ? Math.round(rtcStats.RTT)
+          : null;
+      return {
+        rttMs,
+        packetLossPct: null,
+        jitterMs: null,
+        connectionState: String(session.client.connectionState || 'CONNECTED').toLowerCase(),
+      };
+    } catch {
+      return { rttMs: null, packetLossPct: null, jitterMs: null, connectionState: 'connected' };
+    }
+  }
+
+  public async stopHostBroadcast(streamId: string): Promise<void> {
+    const session = this.hostSessions.get(streamId);
+    if (!session) return;
+    session.closed = true;
+    this.hostSessions.delete(streamId);
+
+    if (session.statsTimer) {
+      clearInterval(session.statsTimer);
+      session.statsTimer = null;
+    }
+
+    try {
+      if (session.localAudioTrack) {
+        session.localAudioTrack.stop();
+        session.localAudioTrack.close();
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      if (session.localVideoTrack) {
+        session.localVideoTrack.stop();
+        session.localVideoTrack.close();
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      session.client?.removeAllListeners?.();
+      if (session.client && session.client.connectionState !== 'DISCONNECTED') {
+        await session.client.leave();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
+  public async subscribeToRemoteBroadcast(
+    streamId: string,
+    options: {
+      isVideoOn?: boolean;
+      isMicOn?: boolean;
+      onConnectionStateChange?: (state: ConnectionState) => void;
+      onTrackAdded?: (track: MediaStreamTrack, stream: MediaStream) => void;
+    } = {}
+  ): Promise<AgoraLiveSubscribeResult> {
+    await this.unsubscribeFromRemoteBroadcast(streamId);
+    options.onConnectionStateChange?.('connecting');
+
+    try {
+      const [AgoraRTC, payload] = await Promise.all([
+        this.loadAgoraSdk(),
+        this.fetchLiveToken(streamId, false, false),
+      ]);
+
+      const client = AgoraRTC.createClient({ mode: 'live', codec: 'vp8' });
+      const mediaStream = new MediaStream();
+      const session: ActiveAgoraViewerSession = {
+        streamId,
+        channelName: payload.channelName,
+        uid: Number(payload.uid),
+        client,
+        remoteVideoTrack: null,
+        remoteAudioTrack: null,
+        mediaStream,
+        closed: false,
+        statsTimer: null,
+        onConnectionStateChange: options.onConnectionStateChange,
+        onTrackAdded: options.onTrackAdded,
+      };
+      this.viewerSessions.set(streamId, session);
+
+      const handleRemotePublished = async (user: any, mediaType: 'video' | 'audio') => {
+        if (session.closed) return;
+        try {
+          await client.subscribe(user, mediaType);
+        } catch {
+          return;
+        }
+        if (session.closed) return;
+
+        if (mediaType === 'video' && user.videoTrack) {
+          session.remoteVideoTrack = user.videoTrack;
+          const rawTrack: MediaStreamTrack | undefined = user.videoTrack.getMediaStreamTrack?.();
+          if (rawTrack) {
+            this.rebuildMediaStream(mediaStream, session.remoteVideoTrack, session.remoteAudioTrack);
+            options.onTrackAdded?.(rawTrack, mediaStream);
+          }
+        } else if (mediaType === 'audio' && user.audioTrack) {
+          session.remoteAudioTrack = user.audioTrack;
+          try {
+            user.audioTrack.setVolume(100);
+            user.audioTrack.play();
+          } catch {
+            // browser autoplay may require user interaction
+          }
+          const rawTrack: MediaStreamTrack | undefined = user.audioTrack.getMediaStreamTrack?.();
+          if (rawTrack) {
+            this.rebuildMediaStream(mediaStream, session.remoteVideoTrack, session.remoteAudioTrack);
+            options.onTrackAdded?.(rawTrack, mediaStream);
+          }
+        }
+      };
+
+      client.on('connection-state-change', (curState: string, _prev: string, reason?: string) => {
+        if (session.closed) return;
+        if (curState === 'CONNECTED') {
+          options.onConnectionStateChange?.('connected');
+        } else if (curState === 'CONNECTING') {
+          options.onConnectionStateChange?.('connecting');
+        } else if (curState === 'RECONNECTING') {
+          options.onConnectionStateChange?.('reconnecting');
+        } else if (curState === 'DISCONNECTED' && reason !== 'LEAVE') {
+          options.onConnectionStateChange?.('disconnected');
+        }
+      });
+
+      client.on('token-privilege-will-expire', () => {
+        if (session.closed) return;
+        this.fetchLiveToken(streamId, false, true)
+          .then((fresh) => {
+            if (!session.closed && fresh?.token) {
+              return client.renewToken(fresh.token);
+            }
+          })
+          .catch(() => {});
+      });
+
+      client.on('user-published', (user: any, mediaType: 'video' | 'audio') => {
+        void handleRemotePublished(user, mediaType);
+      });
+
+      client.on('user-unpublished', (_user: any, mediaType: 'video' | 'audio') => {
+        if (session.closed) return;
+        if (mediaType === 'video') session.remoteVideoTrack = null;
+        if (mediaType === 'audio') session.remoteAudioTrack = null;
+        this.rebuildMediaStream(mediaStream, session.remoteVideoTrack, session.remoteAudioTrack);
+      });
+
+      await client.setClientRole('audience');
+      await client.join(payload.appId, payload.channelName, payload.token, Number(payload.uid));
+
+      if (session.closed) {
+        await client.leave().catch(() => {});
+        throw new Error('Viewer subscription cancelled.');
+      }
+
+      // Immediately subscribe to any host tracks already published before viewer joined
+      const existingRemotes = Array.isArray(client.remoteUsers) ? [...client.remoteUsers] : [];
+      for (const remoteUser of existingRemotes) {
+        if (session.closed) break;
+        if (remoteUser?.hasVideo) {
+          await handleRemotePublished(remoteUser, 'video');
+        }
+        if (remoteUser?.hasAudio) {
+          await handleRemotePublished(remoteUser, 'audio');
+        }
+      }
+
+      options.onConnectionStateChange?.('connected');
+      rtcEngineManager.reportTelemetry({
+        engine: 'agora',
+        sessionType: 'live',
+        event: 'connect_success',
+        roomId: streamId,
+      });
+
+      return {
+        stream: mediaStream,
+        isVideoOn: options.isVideoOn !== false,
+        isMicOn: options.isMicOn !== false,
+        channelName: payload.channelName,
+      };
+    } catch (err: any) {
+      await this.unsubscribeFromRemoteBroadcast(streamId).catch(() => {});
+      rtcEngineManager.reportTelemetry({
+        engine: 'agora',
+        sessionType: 'live',
+        event: 'connect_fail',
+        roomId: streamId,
+        errorCode: String(err?.code || 'AGORA_LIVE_VIEWER_FAILED'),
+        errorMessage: err instanceof Error ? err.message : 'Agora Live viewer subscription failed',
+      });
+      throw err;
+    }
+  }
+
+  public resumeViewerAudio(streamId: string): void {
+    const session = this.viewerSessions.get(streamId);
+    if (!session || session.closed) return;
+    try {
+      session.remoteAudioTrack?.setVolume?.(100);
+      session.remoteAudioTrack?.play?.();
+    } catch {
+      // ignore
+    }
+  }
+
+  public async unsubscribeFromRemoteBroadcast(streamId: string): Promise<void> {
+    const session = this.viewerSessions.get(streamId);
+    if (!session) return;
+    session.closed = true;
+    this.viewerSessions.delete(streamId);
+
+    if (session.statsTimer) {
+      clearInterval(session.statsTimer);
+      session.statsTimer = null;
+    }
+
+    try {
+      session.remoteAudioTrack?.stop?.();
+    } catch {
+      // ignore
+    }
+    try {
+      session.client?.removeAllListeners?.();
+      if (session.client && session.client.connectionState !== 'DISCONNECTED') {
+        await session.client.leave();
+      }
+    } catch {
+      // ignore
+    }
+  }
+}
+
+export const agoraLiveEngine = new AgoraLiveEngine();

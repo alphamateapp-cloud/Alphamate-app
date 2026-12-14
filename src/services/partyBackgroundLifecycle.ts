@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { App as CapacitorApp } from '@capacitor/app';
 import { realtimeSocket } from './realtimeSocket';
-import { agoraPartyEngine } from './agoraPartyEngine';
+import { partyRtcRouter } from './partyRtcRouter';
 
 export interface ActivePartyLifecycleSession {
   roomId: string;
@@ -59,7 +59,7 @@ class PartyBackgroundLifecycleManager {
     window.addEventListener('online', () => {
       if (!this.session) return;
       realtimeSocket.verifyAndRecoverConnection();
-      void agoraPartyEngine.handleForegroundResume(this.session.roomId, 'Network restored');
+      void partyRtcRouter.handleForegroundResume(this.session.roomId, 'Network restored');
       this.session.onForegroundResume?.();
     });
 
@@ -82,7 +82,7 @@ class PartyBackgroundLifecycleManager {
     this.isBackgrounded =
       typeof document !== 'undefined' && document.visibilityState === 'hidden';
 
-    agoraPartyEngine.updateSessionMeta({
+    partyRtcRouter.updateSessionMeta({
       roomTitle: session.roomTitle || 'Alpha Mate Party Room',
       isHost: session.isHost,
       active: false,
@@ -102,7 +102,7 @@ class PartyBackgroundLifecycleManager {
   ): void {
     if (!this.session || this.session.roomId !== roomId) return;
     this.session = { ...this.session, ...patch };
-    agoraPartyEngine.updateSessionMeta({
+    partyRtcRouter.updateSessionMeta({
       roomTitle: this.session.roomTitle || 'Alpha Mate Party Room',
       isHost: this.session.isHost,
       active: false,
@@ -148,7 +148,7 @@ class PartyBackgroundLifecycleManager {
       isSeated: current.isSeated,
     });
     realtimeSocket.verifyAndRecoverConnection();
-    void agoraPartyEngine.handleForegroundResume(current.roomId, `Foreground resume (${source})`);
+    void partyRtcRouter.handleForegroundResume(current.roomId, `Foreground resume (${source})`);
     try {
       current.onForegroundResume?.();
     } catch {

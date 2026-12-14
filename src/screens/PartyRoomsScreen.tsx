@@ -3,7 +3,7 @@ import { useApp } from '../context/AppContext';
 import { PullToRefresh, RefreshScopeButton } from '../components/common/PullToRefresh';
 import { NetworkLatencyMonitor } from '../components/common/NetworkLatencyMonitor';
 import { PartyRoom, PartySeat, User, Gift, PartyMusicTrack, PartyMusicRequest, PartyChatReplyTo } from '../types';
-import { agoraPartyEngine } from '../services/agoraPartyEngine';
+import { partyRtcRouter } from '../services/partyRtcRouter';
 import type { PartyParticipantPresence } from '../services/webrtcService';
 import {
   auth,
@@ -3462,11 +3462,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     const nowHostMuted = Boolean(mySeat?.isHostMuted);
     if (nowHostMuted && !isMicMuted) {
       setIsMicMuted(true);
-      agoraPartyEngine.toggleMicrophone(false);
+      partyRtcRouter.toggleMicrophone(false);
     } else if (wasHostMutedRef.current && !nowHostMuted && mySeat) {
       const nextMuted = Boolean(mySeat.isMuted);
       setIsMicMuted(nextMuted);
-      agoraPartyEngine.toggleMicrophone(!nextMuted);
+      partyRtcRouter.toggleMicrophone(!nextMuted);
     }
     wasHostMutedRef.current = nowHostMuted;
   }, [activePartyRoom?.id, activePartyRoom?.seats, effectiveUserId, triggerSeatPopInEffect]);
@@ -3496,7 +3496,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   }, []);
 
   const unlockAllRemoteAudioPlayback = useCallback(async () => {
-    agoraPartyEngine.resumeAudioPlayback();
+    partyRtcRouter.resumeAudioPlayback();
     void audioManager.unlock();
     const targets: HTMLAudioElement[] = [];
     partyAudioElsRef.current.forEach((audioEl) => {
@@ -3700,8 +3700,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
     setPartyVoiceError(null);
     setPartyVoiceReconnecting('Connecting Party Voice…');
-    agoraPartyEngine
+    partyRtcRouter
       .startPartyVoice(roomId, effectiveUserId, initialMuted, !initialCanSpeak, {
+        preferredEngine: activePartyRoom.rtcEngine,
         profile: {
           userId: effectiveUserId,
           uniqueId: currentUser.uniqueId || effectiveUserId,
@@ -4509,12 +4510,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         if (cancelled) return;
         unlockAllRemoteAudioPlayback().catch(() => {});
         if (isSpeakerOnRef.current) {
-          agoraPartyEngine.setSpeaker(true).catch(() => {});
+          partyRtcRouter.setSpeaker(true).catch(() => {});
         }
         if (isUserHost) {
           realtimeSocket.announcePartyRoom({
             id: roomId,
             ...(roomSessionId ? { sessionId: roomSessionId } : {}),
+            ...(activePartyRoom.rtcEngine ? { rtcEngine: activePartyRoom.rtcEngine } : {}),
             isActive: true,
             isHostPresent: true,
             hostLeftAtMs: null,
@@ -4529,7 +4531,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
     const handleNetworkOnline = () => {
       if (cancelled) return;
-      void agoraPartyEngine.handleForegroundResume(roomId, 'Network restored');
+      void partyRtcRouter.handleForegroundResume(roomId, 'Network restored');
       unlockAllRemoteAudioPlayback().catch(() => {});
     };
     window.addEventListener('online', handleNetworkOnline);
@@ -4544,7 +4546,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         joinNotificationTimerRef.current = null;
       }
       window.removeEventListener('online', handleNetworkOnline);
-      agoraPartyEngine.stopPartyVoice(roomId).catch(() => {});
+      partyRtcRouter.stopPartyVoice(roomId).catch(() => {});
     };
   }, [activePartyRoom?.id, activePartyRoom?.sessionId, effectiveUserId]);
 
@@ -4568,11 +4570,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     prevMinimizedRef.current = isPartyMinimized;
     if (!roomId) return;
     if (wasMinimized && !isPartyMinimized) {
-      agoraPartyEngine.recoverConnectionIfNeeded(roomId, 'Returned from Keep mode');
-      agoraPartyEngine.resumeAudioPlayback();
+      partyRtcRouter.recoverConnectionIfNeeded(roomId, 'Returned from Keep mode');
+      partyRtcRouter.resumeAudioPlayback();
       unlockAllRemoteAudioPlayback().catch(() => {});
       if (isSpeakerOnRef.current) {
-        agoraPartyEngine.setSpeaker(true).catch(() => {});
+        partyRtcRouter.setSpeaker(true).catch(() => {});
       }
     }
   }, [isPartyMinimized, activePartyRoom?.id, unlockAllRemoteAudioPlayback]);
@@ -4606,10 +4608,10 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
     if (didMuteChangeOnly) {
       lastVoiceModeRef.current = { key: modeKey, canSpeak, muted };
-      agoraPartyEngine.toggleMicrophone(canSpeak && !muted);
+      partyRtcRouter.toggleMicrophone(canSpeak && !muted);
     } else if (didRoleChange) {
       lastVoiceModeRef.current = { key: modeKey, canSpeak, muted };
-      agoraPartyEngine
+      partyRtcRouter
         .setPartySpeakingMode(roomId, effectiveUserId, canSpeak, muted, {
           userId: effectiveUserId,
           uniqueId: currentUser.uniqueId || effectiveUserId,
@@ -4656,7 +4658,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       setIsSelfSpeaking(false);
       if (lastSelfSpeakingSyncedRef.current) {
         lastSelfSpeakingSyncedRef.current = false;
-        agoraPartyEngine.updatePartySpeakingIndicator(roomId, false);
+        partyRtcRouter.updatePartySpeakingIndicator(roomId, false);
       }
     }
   }, [activePartyRoom?.id, effectiveUserId, isHost, userSeatIndex, isMicMuted, isHostMicMuted]);
@@ -4665,7 +4667,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   useEffect(() => {
     const roomId = activePartyRoom?.id;
     if (!roomId) return;
-    agoraPartyEngine.syncRoomParticipants(roomId, [
+    partyRtcRouter.syncRoomParticipants(roomId, [
       ...(activePartyRoom.host?.id
         ? [{
             userId: activePartyRoom.host.id,
@@ -4719,7 +4721,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }
 
     // Hydrate any streams already received before effect mount
-    setRemotePartyStreams(agoraPartyEngine.getActivePartyRemoteStreams(roomId));
+    setRemotePartyStreams(partyRtcRouter.getActivePartyRemoteStreams(roomId));
 
     const handleRemotePartyStream = (event: Event) => {
       const detail = (event as CustomEvent).detail;
@@ -5983,7 +5985,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                 if (isHost) {
                   const nextState = !isHostMicMuted;
                   setIsHostMicMuted(nextState);
-                  agoraPartyEngine.toggleMicrophone(!nextState);
+                  partyRtcRouter.toggleMicrophone(!nextState);
                   showToast(nextState ? 'Host Mic Muted 🔇' : 'Host Mic Live 🎙️');
                 }
               }}
@@ -6010,7 +6012,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                         if (isHost) {
                           const nextState = !isHostMicMuted;
                           setIsHostMicMuted(nextState);
-                          agoraPartyEngine.toggleMicrophone(!nextState);
+                          partyRtcRouter.toggleMicrophone(!nextState);
                           showToast(nextState ? 'Host Mic Muted 🔇' : 'Host Mic Live 🎙️');
                         } else {
                           setSelectedUserForActionSheet(activePartyRoom.host);
@@ -6082,7 +6084,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                       if (isHost) {
                         const nextState = !isHostMicMuted;
                         setIsHostMicMuted(nextState);
-                        agoraPartyEngine.toggleMicrophone(!nextState);
+                        partyRtcRouter.toggleMicrophone(!nextState);
                         showToast(nextState ? 'Host Mic Muted 🔇' : 'Host Mic Live 🎙️');
                       }
                     }}
@@ -6734,7 +6736,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                       const nextSpeakerOn = !isSpeakerOn;
                       isSpeakerOnRef.current = nextSpeakerOn;
                       setIsSpeakerOn(nextSpeakerOn);
-                      agoraPartyEngine.setSpeaker(nextSpeakerOn).catch(() => {});
+                      partyRtcRouter.setSpeaker(nextSpeakerOn).catch(() => {});
                       if (nextSpeakerOn) {
                         unlockAllRemoteAudioPlayback().catch(() => {});
                       }
@@ -6765,7 +6767,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                         }
                         const nextMuted = !isMicMuted;
                         setIsMicMuted(nextMuted);
-                        agoraPartyEngine.toggleMicrophone(!nextMuted);
+                        partyRtcRouter.toggleMicrophone(!nextMuted);
                         updatePartySeatMuteAtomic(
                           activePartyRoom.id,
                           userSeatIndex,
@@ -6776,7 +6778,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                       } else if (isHost) {
                         const nextMuted = !isHostMicMuted;
                         setIsHostMicMuted(nextMuted);
-                        agoraPartyEngine.toggleMicrophone(!nextMuted);
+                        partyRtcRouter.toggleMicrophone(!nextMuted);
                         showToast(nextMuted ? 'Host Mic Muted 🔇' : 'Host Mic Live 🎙️');
                       } else {
                         const firstOpen = activeGuestSeats.find((s) => !s.user && !s.isLocked);
@@ -7050,7 +7052,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                           }
                           const nextMuted = !isMicMuted;
                           setIsMicMuted(nextMuted);
-                          agoraPartyEngine.toggleMicrophone(!nextMuted);
+                          partyRtcRouter.toggleMicrophone(!nextMuted);
                           updatePartySeatMuteAtomic(
                             activePartyRoom.id,
                             targetSeat.seatIndex,
@@ -7383,7 +7385,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           isMicMuted={isHost ? isHostMicMuted : isMicMuted}
           onSelectFilter={async (presetId) => {
             if (!activePartyRoom?.id || !canUseSpeakerMic) return;
-            const applied = await agoraPartyEngine.setPartyVoiceFilter(
+            const applied = await partyRtcRouter.setPartyVoiceFilter(
               activePartyRoom.id,
               presetId
             );

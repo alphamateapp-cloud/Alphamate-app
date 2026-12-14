@@ -14,6 +14,7 @@ import { registerSuperAdminRoutes } from './server-super-admin.js';
 import { registerGeminiRoutes } from './server-gemini.js';
 import { registerMusicRoutes } from './server-music.js';
 import { registerPartyFeatureRoutes } from './server-party-features.js';
+import { registerRtcEngineRoutes } from './server-rtc.js';
 import {
   createCompressionMiddleware,
   createPerformanceMetricsMiddleware,
@@ -148,6 +149,7 @@ export function createApiApp() {
       req.path.startsWith('/api/agora/') ||
       req.path.startsWith('/api/sfu/') ||
       req.path.startsWith('/api/webrtc/') ||
+      req.path.startsWith('/api/rtc/') ||
       req.path.startsWith('/api/account/') ||
       req.path.startsWith('/api/super-admin/') ||
       req.path.startsWith('/api/admin/')
@@ -943,7 +945,7 @@ export function createApiApp() {
   // Uses the same Firebase project + named Firestore database as the app.
   // Configure FIREBASE_SERVICE_ACCOUNT_JSON and ADMIN_EMAILS in Railway.
   // ---------------------------------------------------------------------------
-  const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'alphamateapp@gmail.com')
+  const ADMIN_EMAILS = (process.env.ADMIN_EMAILS || 'alphamateapp@gmail.com,faiziromeo102@gmail.com')
     .split(',').map((value) => value.trim().toLowerCase()).filter(Boolean);
   const FIREBASE_SERVICE_ACCOUNT_JSON = process.env.FIREBASE_SERVICE_ACCOUNT_JSON || '';
   const ADMIN_READABLE_COLLECTIONS = new Set([
@@ -1537,31 +1539,81 @@ export function createApiApp() {
 
       const uid = req.firebaseUser.uid;
       const idToken = req.firebaseIdToken;
-      const roomDoc = await getCachedOrFreshPartyRoomDoc(roomId, idToken, false);
+      const wantPublish = Boolean(req.body?.wantPublish);
+      let roomDoc = await getCachedOrFreshPartyRoomDoc(roomId, idToken, false);
+
+      if (roomDoc && wantPublish) {
+        const cachedHostId = roomDoc.host?.id || '';
+        const cachedSeats = Array.isArray(roomDoc.seats) ? roomDoc.seats : [];
+        const alreadySeatedInCache =
+          cachedHostId === uid || cachedSeats.some((s) => s?.user?.id === uid);
+        if (!alreadySeatedInCache) {
+          const freshDoc = await getCachedOrFreshPartyRoomDoc(roomId, idToken, true);
+          if (freshDoc) roomDoc = freshDoc;
+        }
+      }
+
+      if (!roomDoc) {
+        await new Promise((r) => setTimeout(r, 350));
+        roomDoc = await getCachedOrFreshPartyRoomDoc(roomId, idToken, true);
+      }
 
       if (!roomDoc || roomDoc.isActive === false) {
-        return res.status(404).json({ success: false, error: 'Party room is closed or does not exist.' });
+        return res.status(404).json({
+          success: false,
+          code: 'ROOM_NOT_FOUND',
+          error: 'Party room is closed or does not exist.',
+        });
       }
 
       const blocked = Array.isArray(roomDoc.blockedUserIds) ? roomDoc.blockedUserIds : [];
       const kicked = Array.isArray(roomDoc.kickedUserIds) ? roomDoc.kickedUserIds : [];
       if (blocked.includes(uid) || kicked.includes(uid)) {
-        return res.status(403).json({ success: false, error: 'You are restricted from joining this party room.' });
+        return res.status(403).json({
+          success: false,
+          code: 'USER_RESTRICTED',
+          error: 'You are restricted from joining this party room.',
+        });
       }
 
       const hostId = roomDoc.host?.id || '';
+      if (roomDoc.isPrivate === true && hostId !== uid) {
+        const privacyStore = app.locals.partyPrivacyStore;
+        const accessToken =
+          String(req.headers['x-party-access-token'] || req.body?.accessToken || '').trim() || undefined;
+        const allowed = privacyStore
+          ? privacyStore.hasAccess({
+              roomId,
+              uid,
+              accessToken,
+              hostIdHint: hostId,
+            })
+          : false;
+        if (!allowed) {
+          return res.status(403).json({
+            success: false,
+            code: 'PRIVATE_ROOM_PASSWORD_REQUIRED',
+            error: 'Room password verification is required before joining this Private Party Room.',
+          });
+        }
+      }
+
       const moderators = Array.isArray(roomDoc.moderatorIds) ? roomDoc.moderatorIds : [];
       const seats = Array.isArray(roomDoc.seats) ? roomDoc.seats : [];
       const isHostUser = hostId === uid;
       const isModUser = moderators.includes(uid);
-      const isSeatedSpeaker = seats.some((s) => s?.user?.id === uid);
+      const isSeatedInFirestore = seats.some((s) => s?.user?.id === uid);
+      const isSeatedInRealtime = Boolean(
+        app.locals.realtimeRegistry?.isUserSeatedInPartyRoom?.(roomId, uid)
+      );
+      const isSeatedSpeaker = isSeatedInFirestore || isSeatedInRealtime;
 
       let role = 'viewer';
       if (isHostUser) role = 'host';
       else if (isModUser) role = 'moderator';
       else if (isSeatedSpeaker) role = 'guest';
 
-      const canPublish = isHostUser || isSeatedSpeaker || Boolean(req.body?.wantPublish && isModUser);
+      const canPublish = isHostUser || isSeatedSpeaker || Boolean(wantPublish && isModUser);
 
       const [sfuSession, turnCreds] = await Promise.all([
         callCloudflareSfu('/sessions/new', 'POST'),
@@ -4000,6 +4052,24 @@ export function createApiApp() {
 
   // Party Room Private Password Protection & Synced Gallery Background Upload Routes
   registerPartyFeatureRoutes(app, { requireFirebaseAuth, fetchFirestoreDocument });
+
+  // Multi-Engine RTC Management, Health Monitoring, Engine Testing & Agora Live Streaming Token Routes
+  registerRtcEngineRoutes(app, {
+    requireFirebaseAuth,
+    isAdminEmail: (email) => ADMIN_EMAILS.includes(String(email || '').trim().toLowerCase()),
+    validateSystemHealth,
+    callCloudflareSfu,
+    closeSfuSessionById,
+    generateTurnIceServers,
+    RtcTokenBuilder,
+    RtcRole,
+    AGORA_APP_ID,
+    AGORA_APP_CERTIFICATE,
+    AGORA_TOKEN_TTL_SECONDS,
+    deriveAgoraNumericUid,
+    isValidResourceId,
+    fetchFirestoreDocument,
+  });
 
   // Periodic bounded memory cleanup for OTP & upload tracking maps (prevents long-uptime Railway RAM creep)
   const memoryMaintenanceTimer = setInterval(() => {
