@@ -32,7 +32,7 @@ type StartOptions = PartyCallbacks & {
 };
 
 const MAX_RECONNECT_ATTEMPTS = 12;
-const TOKEN_FETCH_TIMEOUT_MS = 15_000;
+const TOKEN_FETCH_TIMEOUT_MS = 22_000;
 const SPEAKING_HOLD_MS = 450;
 const NATIVE_SPEAKING_VOLUME_THRESHOLD = 28; // 0..255 Agora Android scale (filters ambient room hum)
 const WEB_SPEAKING_VOLUME_THRESHOLD = 8; // 0..100 Agora Web SDK scale
@@ -1009,7 +1009,7 @@ class AgoraPartyEngine {
               }
               this.scheduleReconnect('Fresh voice rejoin after WebSocket drop');
             }
-          }, 6500);
+          }, 9500);
         }
       } else if (curState === 'DISCONNECTED') {
         this.clearWebReconnectingWatchdog();
@@ -1628,6 +1628,8 @@ class AgoraPartyEngine {
           echoCancellation: true,
           noiseSuppression: true,
           autoGainControl: true,
+          channelCount: 1,
+          sampleRate: { ideal: 32000 },
         },
       });
     }
@@ -1637,16 +1639,21 @@ class AgoraPartyEngine {
       isMuted: this.muted,
     });
     const processedTrack = processedStream.getAudioTracks()[0];
+    const policy = smartNetworkService.getPolicy();
+    const filterEncoderConfig =
+      policy.agoraAudioProfile === 'speech_low_quality'
+        ? 'speech_low_quality'
+        : 'speech_standard';
 
     if (processedTrack && typeof AgoraRTC.createCustomAudioTrack === 'function') {
       return AgoraRTC.createCustomAudioTrack({
         mediaStreamTrack: processedTrack,
-        encoderConfig: 'speech_standard',
+        encoderConfig: filterEncoderConfig,
       });
     }
 
     return AgoraRTC.createMicrophoneAudioTrack({
-      encoderConfig: 'speech_standard',
+      encoderConfig: filterEncoderConfig,
       AEC: true,
       ANS: true,
       AGC: true,

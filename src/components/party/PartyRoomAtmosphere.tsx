@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useSmartNetworkMode } from '../../services/smartNetworkService';
 
 export type PartyBackgroundTheme =
   | 'moon_express'
@@ -60,7 +61,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'moon_express',
     name: 'Moon Express',
     subtitle: 'Midnight cosmic train under silver moon',
-    imageUrl: '/assets/party-backgrounds/moon_express.png',
+    imageUrl: '/assets/party-backgrounds/moon_express.webp',
     fallbackGradient: 'from-[#111938] via-[#12102C] to-[#060613]',
     imageClass: 'brightness-[0.90] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/15 via-transparent to-[#050411]/80',
@@ -73,7 +74,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'sakura_love',
     name: 'Sakura Love',
     subtitle: 'Glowing rose couple & cherry blossoms',
-    imageUrl: '/assets/party-backgrounds/sakura_love.png',
+    imageUrl: '/assets/party-backgrounds/sakura_love.webp',
     fallbackGradient: 'from-[#2B1023] via-[#180A19] to-[#09030A]',
     imageClass: 'brightness-[0.90] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/15 via-transparent to-[#08030A]/80',
@@ -86,7 +87,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'golden_ride',
     name: 'Golden Ride',
     subtitle: 'Warm golden hearts & twilight stroll',
-    imageUrl: '/assets/party-backgrounds/golden_ride.png',
+    imageUrl: '/assets/party-backgrounds/golden_ride.webp',
     fallbackGradient: 'from-[#281B0E] via-[#17100A] to-[#080504]',
     imageClass: 'brightness-[0.88] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/15 via-transparent to-[#080503]/80',
@@ -99,7 +100,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'sunset_lantern',
     name: 'Sunset Lantern',
     subtitle: 'Beach lantern & pink bougainvillea glow',
-    imageUrl: '/assets/party-backgrounds/sunset_lantern.png',
+    imageUrl: '/assets/party-backgrounds/sunset_lantern.webp',
     fallbackGradient: 'from-[#2E1720] via-[#18101C] to-[#09060E]',
     imageClass: 'brightness-[0.88] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/20 via-transparent to-[#09060D]/80',
@@ -112,7 +113,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'pearl_shore',
     name: 'Pearl Shore',
     subtitle: 'Pink starfish, sea turtle & ocean pearls',
-    imageUrl: '/assets/party-backgrounds/pearl_shore.png',
+    imageUrl: '/assets/party-backgrounds/pearl_shore.webp',
     fallbackGradient: 'from-[#182B36] via-[#1B1824] to-[#0A0810]',
     imageClass: 'brightness-[0.86] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/20 via-black/10 to-[#08070F]/82',
@@ -125,7 +126,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'rose_bicycle',
     name: 'Rose Bicycle',
     subtitle: 'Crimson roses in misty blue pine woods',
-    imageUrl: '/assets/party-backgrounds/rose_bicycle.png',
+    imageUrl: '/assets/party-backgrounds/rose_bicycle.webp',
     fallbackGradient: 'from-[#102232] via-[#101826] to-[#060910]',
     imageClass: 'brightness-[0.88] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/18 via-transparent to-[#060910]/82',
@@ -138,7 +139,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'alpine_stag',
     name: 'Alpine Stag',
     subtitle: 'Majestic mountain deer on snowy peak',
-    imageUrl: '/assets/party-backgrounds/alpine_stag.png',
+    imageUrl: '/assets/party-backgrounds/alpine_stag.webp',
     fallbackGradient: 'from-[#10293B] via-[#0C1B29] to-[#050B12]',
     imageClass: 'brightness-[0.86] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/20 via-black/10 to-[#050B12]/82',
@@ -151,7 +152,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'royal_peacock',
     name: 'Royal Peacock',
     subtitle: 'Sapphire feathers by sunlit window',
-    imageUrl: '/assets/party-backgrounds/royal_peacock.png',
+    imageUrl: '/assets/party-backgrounds/royal_peacock.webp',
     fallbackGradient: 'from-[#0B1E3D] via-[#0A182E] to-[#050A14]',
     imageClass: 'brightness-[0.88] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/20 via-transparent to-[#050914]/82',
@@ -164,7 +165,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'shell_bloom',
     name: 'Shell Bloom',
     subtitle: 'Floral seashell floating on sunset water',
-    imageUrl: '/assets/party-backgrounds/shell_bloom.png',
+    imageUrl: '/assets/party-backgrounds/shell_bloom.webp',
     fallbackGradient: 'from-[#2A162C] via-[#191124] to-[#090610]',
     imageClass: 'brightness-[0.88] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/18 via-transparent to-[#090510]/82',
@@ -177,7 +178,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'floral_rain',
     name: 'Floral Rain',
     subtitle: 'Pastel umbrella romance in soft rain',
-    imageUrl: '/assets/party-backgrounds/floral_rain.png',
+    imageUrl: '/assets/party-backgrounds/floral_rain.webp',
     fallbackGradient: 'from-[#1F182F] via-[#141024] to-[#070511]',
     imageClass: 'brightness-[0.86] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/20 via-black/10 to-[#070511]/82',
@@ -190,7 +191,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'meadow_bunny',
     name: 'Meadow Bunny',
     subtitle: 'Golden bunny with butterfly & petals',
-    imageUrl: '/assets/party-backgrounds/meadow_bunny.png',
+    imageUrl: '/assets/party-backgrounds/meadow_bunny.webp',
     fallbackGradient: 'from-[#2A2014] via-[#1C1414] to-[#0B080A]',
     imageClass: 'brightness-[0.86] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/20 via-black/10 to-[#0B080A]/82',
@@ -203,7 +204,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'blossom_bunnies',
     name: 'Blossom Bunnies',
     subtitle: 'Cute pair under soft pink sakura sky',
-    imageUrl: '/assets/party-backgrounds/blossom_bunnies.png',
+    imageUrl: '/assets/party-backgrounds/blossom_bunnies.webp',
     fallbackGradient: 'from-[#2A1424] via-[#1B0E1D] to-[#0A050D]',
     imageClass: 'brightness-[0.86] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/20 via-black/10 to-[#09040C]/82',
@@ -216,7 +217,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'azure_wing',
     name: 'Azure Wing',
     subtitle: 'Blue morpho butterfly on white blossom',
-    imageUrl: '/assets/party-backgrounds/azure_wing.png',
+    imageUrl: '/assets/party-backgrounds/azure_wing.webp',
     fallbackGradient: 'from-[#0D213B] via-[#0B172A] to-[#050A14]',
     imageClass: 'brightness-[0.88] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/18 via-transparent to-[#050914]/82',
@@ -229,7 +230,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'sweet_tea',
     name: 'Sweet Tea',
     subtitle: 'Pastel teacup with floating pink heart',
-    imageUrl: '/assets/party-backgrounds/sweet_tea.png',
+    imageUrl: '/assets/party-backgrounds/sweet_tea.webp',
     fallbackGradient: 'from-[#221A30] via-[#171224] to-[#090710]',
     imageClass: 'brightness-[0.85] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/22 via-black/10 to-[#08060F]/82',
@@ -242,7 +243,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'sunset_roar',
     name: 'Sunset Roar',
     subtitle: 'Majestic roaring lion at fiery sunset peak',
-    imageUrl: '/assets/party-backgrounds/sunset_roar.png',
+    imageUrl: '/assets/party-backgrounds/sunset_roar.webp',
     fallbackGradient: 'from-[#3B180E] via-[#1E0C0A] to-[#090405]',
     imageClass: 'brightness-[0.88] contrast-[1.06] scale-[1.02]',
     overlayGradient: 'from-black/18 via-transparent to-[#090405]/82',
@@ -255,7 +256,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'galaxy_unicorn',
     name: 'Galaxy Unicorn',
     subtitle: 'Glowing nebula unicorn in cosmic stardust',
-    imageUrl: '/assets/party-backgrounds/galaxy_unicorn.png',
+    imageUrl: '/assets/party-backgrounds/galaxy_unicorn.webp',
     fallbackGradient: 'from-[#1D1142] via-[#190D33] to-[#080414]',
     imageClass: 'brightness-[0.90] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/15 via-transparent to-[#070312]/80',
@@ -268,7 +269,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'crimson_muscle',
     name: 'Crimson Muscle',
     subtitle: 'Classic red muscle car under autumn maples',
-    imageUrl: '/assets/party-backgrounds/crimson_muscle.png',
+    imageUrl: '/assets/party-backgrounds/crimson_muscle.webp',
     fallbackGradient: 'from-[#360E0E] via-[#1C0A0C] to-[#080405]',
     imageClass: 'brightness-[0.88] contrast-[1.06] scale-[1.02]',
     overlayGradient: 'from-black/20 via-transparent to-[#070405]/84',
@@ -281,7 +282,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'cheetah_drift',
     name: 'Cheetah Drift',
     subtitle: 'Wild cheetah racing sports coupe in dust',
-    imageUrl: '/assets/party-backgrounds/cheetah_drift.png',
+    imageUrl: '/assets/party-backgrounds/cheetah_drift.webp',
     fallbackGradient: 'from-[#301E0C] via-[#1A1109] to-[#090604]',
     imageClass: 'brightness-[0.86] contrast-[1.06] scale-[1.02]',
     overlayGradient: 'from-black/22 via-black/10 to-[#080503]/84',
@@ -294,7 +295,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'sunset_stallion',
     name: 'Sunset Stallion',
     subtitle: 'Wild stallion running through golden surf',
-    imageUrl: '/assets/party-backgrounds/sunset_stallion.png',
+    imageUrl: '/assets/party-backgrounds/sunset_stallion.webp',
     fallbackGradient: 'from-[#341E12] via-[#1B1210] to-[#090607]',
     imageClass: 'brightness-[0.86] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/20 via-black/10 to-[#080506]/82',
@@ -307,7 +308,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'emerald_jaguar',
     name: 'Emerald Jaguar',
     subtitle: 'Stealth panther prowling emerald bamboo pool',
-    imageUrl: '/assets/party-backgrounds/emerald_jaguar.png',
+    imageUrl: '/assets/party-backgrounds/emerald_jaguar.webp',
     fallbackGradient: 'from-[#0B2914] via-[#07180D] to-[#030A05]',
     imageClass: 'brightness-[0.90] contrast-[1.06] scale-[1.02]',
     overlayGradient: 'from-black/16 via-transparent to-[#030905]/82',
@@ -320,7 +321,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'golden_stag',
     name: 'Golden Stag',
     subtitle: 'Shimmering gold deer in midnight stardust',
-    imageUrl: '/assets/party-backgrounds/golden_stag.png',
+    imageUrl: '/assets/party-backgrounds/golden_stag.webp',
     fallbackGradient: 'from-[#241B0A] via-[#121118] to-[#05060C]',
     imageClass: 'brightness-[0.90] contrast-[1.06] scale-[1.03]',
     overlayGradient: 'from-black/18 via-transparent to-[#05050B]/82',
@@ -333,7 +334,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'crimson_petal',
     name: 'Crimson Petal',
     subtitle: 'Red flower umbrella at golden ocean sunset',
-    imageUrl: '/assets/party-backgrounds/crimson_petal.png',
+    imageUrl: '/assets/party-backgrounds/crimson_petal.webp',
     fallbackGradient: 'from-[#36111B] via-[#1D0B14] to-[#090408]',
     imageClass: 'brightness-[0.88] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/18 via-transparent to-[#090408]/82',
@@ -346,7 +347,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'royal_taj',
     name: 'Royal Taj',
     subtitle: 'Glowing crimson palace mirrored at dusk',
-    imageUrl: '/assets/party-backgrounds/royal_taj.png',
+    imageUrl: '/assets/party-backgrounds/royal_taj.webp',
     fallbackGradient: 'from-[#0C2636] via-[#121628] to-[#060710]',
     imageClass: 'brightness-[0.90] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/16 via-transparent to-[#050710]/82',
@@ -359,7 +360,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'clockwork_shore',
     name: 'Clockwork Shore',
     subtitle: 'Mystic jewel butterflies at crimson sunset',
-    imageUrl: '/assets/party-backgrounds/clockwork_shore.png',
+    imageUrl: '/assets/party-backgrounds/clockwork_shore.webp',
     fallbackGradient: 'from-[#30141B] via-[#1B0F1A] to-[#09050B]',
     imageClass: 'brightness-[0.88] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/18 via-transparent to-[#08050A]/82',
@@ -372,7 +373,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'wild_cheetah',
     name: 'Wild Cheetah',
     subtitle: 'Sprinting cheetah on dark teal storm backdrop',
-    imageUrl: '/assets/party-backgrounds/wild_cheetah.png',
+    imageUrl: '/assets/party-backgrounds/wild_cheetah.webp',
     fallbackGradient: 'from-[#0D2530] via-[#101820] to-[#06090D]',
     imageClass: 'brightness-[0.88] contrast-[1.06] scale-[1.02]',
     overlayGradient: 'from-black/18 via-transparent to-[#06090D]/82',
@@ -385,7 +386,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'golden_mustang',
     name: 'Golden Mustang',
     subtitle: 'Noble brown stallion under amber storm sky',
-    imageUrl: '/assets/party-backgrounds/golden_mustang.png',
+    imageUrl: '/assets/party-backgrounds/golden_mustang.webp',
     fallbackGradient: 'from-[#2D1C12] via-[#19110E] to-[#080605]',
     imageClass: 'brightness-[0.86] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/20 via-black/10 to-[#080605]/82',
@@ -398,7 +399,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'lotus_magic',
     name: 'Lotus Magic',
     subtitle: 'Glowing twilight lotus & mystic butterflies',
-    imageUrl: '/assets/party-backgrounds/lotus_magic.png',
+    imageUrl: '/assets/party-backgrounds/lotus_magic.webp',
     fallbackGradient: 'from-[#181B36] via-[#141026] to-[#060511]',
     imageClass: 'brightness-[0.90] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/16 via-transparent to-[#060510]/82',
@@ -411,7 +412,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'amber_butterflies',
     name: 'Amber Butterflies',
     subtitle: 'Glowing golden wings in twilight wildflowers',
-    imageUrl: '/assets/party-backgrounds/amber_butterflies.png',
+    imageUrl: '/assets/party-backgrounds/amber_butterflies.webp',
     fallbackGradient: 'from-[#0E1E2B] via-[#131420] to-[#06080E]',
     imageClass: 'brightness-[0.90] contrast-[1.06] scale-[1.02]',
     overlayGradient: 'from-black/16 via-transparent to-[#06080E]/82',
@@ -424,7 +425,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'violet_wave',
     name: 'Violet Wave',
     subtitle: 'Golden sunset crest & deep purple tide',
-    imageUrl: '/assets/party-backgrounds/violet_wave.png',
+    imageUrl: '/assets/party-backgrounds/violet_wave.webp',
     fallbackGradient: 'from-[#28153E] via-[#180E30] to-[#080514]',
     imageClass: 'brightness-[0.88] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/18 via-transparent to-[#080514]/82',
@@ -437,7 +438,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'sparkle_beach',
     name: 'Sparkle Beach',
     subtitle: 'Glittering pink sand trail to turquoise sea',
-    imageUrl: '/assets/party-backgrounds/sparkle_beach.png',
+    imageUrl: '/assets/party-backgrounds/sparkle_beach.webp',
     fallbackGradient: 'from-[#182936] via-[#1F1729] to-[#090711]',
     imageClass: 'brightness-[0.84] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/22 via-black/12 to-[#090710]/84',
@@ -450,7 +451,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'prism_lion',
     name: 'Prism Lion',
     subtitle: 'Geometric crystal lion on mountain summit',
-    imageUrl: '/assets/party-backgrounds/prism_lion.png',
+    imageUrl: '/assets/party-backgrounds/prism_lion.webp',
     fallbackGradient: 'from-[#17283D] via-[#1B1829] to-[#080812]',
     imageClass: 'brightness-[0.86] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/22 via-black/10 to-[#080812]/84',
@@ -463,7 +464,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'aurora_unicorn',
     name: 'Aurora Unicorn',
     subtitle: 'Starlight unicorn beneath violet aurora sky',
-    imageUrl: '/assets/party-backgrounds/aurora_unicorn.png',
+    imageUrl: '/assets/party-backgrounds/aurora_unicorn.webp',
     fallbackGradient: 'from-[#281345] via-[#1A0D30] to-[#090414]',
     imageClass: 'brightness-[0.88] contrast-[1.05] scale-[1.02]',
     overlayGradient: 'from-black/18 via-transparent to-[#080412]/82',
@@ -476,7 +477,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'lilac_fairy',
     name: 'Lilac Fairy',
     subtitle: 'Pastel unicorn & lavender fairy dream',
-    imageUrl: '/assets/party-backgrounds/lilac_fairy.png',
+    imageUrl: '/assets/party-backgrounds/lilac_fairy.webp',
     fallbackGradient: 'from-[#2A1B3D] via-[#1C122B] to-[#0A0614]',
     imageClass: 'brightness-[0.82] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/24 via-black/12 to-[#090612]/84',
@@ -489,7 +490,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'moonlight_teddy',
     name: 'Moonlight Teddy',
     subtitle: 'Cozy plush bear under twilight crescent moon',
-    imageUrl: '/assets/party-backgrounds/moonlight_teddy.png',
+    imageUrl: '/assets/party-backgrounds/moonlight_teddy.webp',
     fallbackGradient: 'from-[#2F1B2E] via-[#1C1124] to-[#0A0611]',
     imageClass: 'brightness-[0.84] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/22 via-black/10 to-[#090610]/84',
@@ -502,7 +503,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'bubble_bears',
     name: 'Bubble Bears',
     subtitle: 'Sweet bear couple in glowing blue bubbles',
-    imageUrl: '/assets/party-backgrounds/bubble_bears.png',
+    imageUrl: '/assets/party-backgrounds/bubble_bears.webp',
     fallbackGradient: 'from-[#102B42] via-[#101C33] to-[#060B17]',
     imageClass: 'brightness-[0.84] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/24 via-black/12 to-[#060B16]/84',
@@ -515,7 +516,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'mint_kittens',
     name: 'Mint Kittens',
     subtitle: 'Three fluffy white kittens on mint teal',
-    imageUrl: '/assets/party-backgrounds/mint_kittens.png',
+    imageUrl: '/assets/party-backgrounds/mint_kittens.webp',
     fallbackGradient: 'from-[#123032] via-[#0E1E24] to-[#060D11]',
     imageClass: 'brightness-[0.83] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/24 via-black/12 to-[#060D11]/84',
@@ -528,7 +529,7 @@ export const PARTY_BACKGROUND_CATALOG: PartyBackgroundConfig[] = [
     id: 'daisy_kitten',
     name: 'Daisy Kitten',
     subtitle: 'Soft white kitten with pink bow & daisy',
-    imageUrl: '/assets/party-backgrounds/daisy_kitten.png',
+    imageUrl: '/assets/party-backgrounds/daisy_kitten.webp',
     fallbackGradient: 'from-[#16302B] via-[#101E20] to-[#060C0E]',
     imageClass: 'brightness-[0.83] contrast-[1.04] scale-[1.02]',
     overlayGradient: 'from-black/24 via-black/12 to-[#060C0E]/84',
@@ -570,6 +571,8 @@ export const PartyRoomAtmosphere: React.FC<PartyRoomAtmosphereProps> = ({
 }) => {
   const [customImageError, setCustomImageError] = useState(false);
   const [themeImageError, setThemeImageError] = useState(false);
+  const { tier: networkTier } = useSmartNetworkMode();
+  const isLightMode = networkTier === 'weak_4g' || networkTier === 'very_weak' || networkTier === 'offline';
 
   const activeConfig =
     PARTY_BACKGROUND_CATALOG.find((item) => item.id === theme) || PARTY_BACKGROUND_CATALOG[0];
@@ -597,13 +600,15 @@ export const PartyRoomAtmosphere: React.FC<PartyRoomAtmosphereProps> = ({
         className={`absolute inset-0 bg-gradient-to-b ${activeConfig.fallbackGradient} transition-colors duration-700`}
       />
 
-      {/* ACTIVE BACKGROUND ARTWORK LAYER (Custom Gallery Photo or PNG Themes) */}
+      {/* ACTIVE BACKGROUND ARTWORK LAYER (Custom Gallery Photo or WebP Themes) */}
       <div className="absolute inset-0 overflow-hidden">
         {resolvedImageSrc && !(isCustomActive ? customImageError : themeImageError) && (
           <img
             key={`${isCustomActive ? 'custom' : activeConfig.id}-${resolvedImageSrc.slice(0, 80)}`}
             src={resolvedImageSrc}
             alt={isCustomActive ? 'Custom Party Room Background' : activeConfig.name}
+            decoding="async"
+            fetchPriority="high"
             referrerPolicy="no-referrer"
             onError={() => {
               if (isCustomActive) {
@@ -627,10 +632,12 @@ export const PartyRoomAtmosphere: React.FC<PartyRoomAtmosphereProps> = ({
         <div className="absolute bottom-0 left-0 right-0 h-40 bg-gradient-to-t from-black/70 via-black/25 to-transparent" />
       </div>
 
-      {/* THEME-MATCHED AMBIENT STAGE LIGHTING */}
-      <div
-        className={`absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-72 bg-gradient-to-b ${activeConfig.ambientGlowClass} blur-3xl opacity-75 transition-all duration-700`}
-      />
+      {/* THEME-MATCHED AMBIENT STAGE LIGHTING (disabled blur on weak/budget links to keep 60fps smooth) */}
+      {!isLightMode && (
+        <div
+          className={`absolute top-0 left-1/2 -translate-x-1/2 w-full max-w-lg h-72 bg-gradient-to-b ${activeConfig.ambientGlowClass} blur-3xl opacity-75 transition-all duration-700`}
+        />
+      )}
 
       {/* Subtle Theme-Matched Audio Equalizer Behind Host Seat */}
       <div className="absolute top-14 left-1/2 -translate-x-1/2 w-64 h-14 flex items-end justify-between px-6 opacity-25">
@@ -640,33 +647,36 @@ export const PartyRoomAtmosphere: React.FC<PartyRoomAtmosphereProps> = ({
             className={`w-1 rounded-full bg-gradient-to-t ${activeConfig.eqGradientClass}`}
             style={{
               height: isMusicPlaying ? `${h}%` : '18%',
-              animation: isMusicPlaying
-                ? `bounce ${0.65 + (i % 5) * 0.15}s infinite alternate ease-in-out`
-                : 'none',
+              animation:
+                isMusicPlaying && !isLightMode
+                  ? `bounce ${0.65 + (i % 5) * 0.15}s infinite alternate ease-in-out`
+                  : 'none',
               animationDelay: `${(i * 0.08).toFixed(2)}s`,
             }}
           />
         ))}
       </div>
 
-      {/* Delicate Theme-Matched Floating Atmospheric Particles */}
-      <div className="absolute inset-0">
-        {FLOATING_PARTICLES.map((pt, i) => {
-          const colorClass = activeConfig.particleColors[i % activeConfig.particleColors.length];
-          return (
-            <div
-              key={i}
-              className={`absolute rounded-full ${pt.size} ${colorClass} shadow-[0_0_8px_currentColor] animate-float-heart opacity-55`}
-              style={{
-                top: pt.top,
-                left: pt.left,
-                animationDuration: pt.dur,
-                animationDelay: `${i * 0.45}s`,
-              }}
-            />
-          );
-        })}
-      </div>
+      {/* Delicate Theme-Matched Floating Atmospheric Particles (paused in lightweight network mode) */}
+      {!isLightMode && (
+        <div className="absolute inset-0">
+          {FLOATING_PARTICLES.map((pt, i) => {
+            const colorClass = activeConfig.particleColors[i % activeConfig.particleColors.length];
+            return (
+              <div
+                key={i}
+                className={`absolute rounded-full ${pt.size} ${colorClass} shadow-[0_0_8px_currentColor] animate-float-heart opacity-55`}
+                style={{
+                  top: pt.top,
+                  left: pt.left,
+                  animationDuration: pt.dur,
+                  animationDelay: `${i * 0.45}s`,
+                }}
+              />
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 };

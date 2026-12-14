@@ -71,7 +71,7 @@ const POLICIES: Record<SmartNetworkTier, SmartNetworkPolicy> = {
     liveVideoScaleDownBy: 1,
     liveVideoMaxFramerate: 30,
     voicePriorityMode: 'high',
-    agoraAudioProfile: 'music_standard',
+    agoraAudioProfile: 'speech_standard',
     backgroundPollMultiplier: 1,
   },
   normal_4g: {

@@ -1,12 +1,12 @@
 import { auth, registerPartySeatSyncPublisher } from './firebase';
 
 const PRODUCTION_API_URL = 'https://api.alphamate.app';
-const RECONNECT_BASE_MS = 600;
-const RECONNECT_MAX_MS = 8000;
-const HEARTBEAT_MS = 5000;
-const ZOMBIE_SOCKET_TIMEOUT_MS = 28000;
-const BACKGROUND_ZOMBIE_SOCKET_TIMEOUT_MS = 60000;
-const CONNECT_HANDSHAKE_TIMEOUT_MS = 12000;
+const RECONNECT_BASE_MS = 700;
+const RECONNECT_MAX_MS = 9000;
+const HEARTBEAT_MS = 8000;
+const ZOMBIE_SOCKET_TIMEOUT_MS = 38000;
+const BACKGROUND_ZOMBIE_SOCKET_TIMEOUT_MS = 70000;
+const CONNECT_HANDSHAKE_TIMEOUT_MS = 18000;
 const OUTBOX_TTL_MS = 60000;
 
 export interface RealtimeViewerProfile {

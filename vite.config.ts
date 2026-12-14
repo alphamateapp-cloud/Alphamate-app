@@ -185,19 +185,20 @@ export default defineConfig(() => {
                 },
               },
             },
-            // Core UI background & static image assets
+            // Core UI background, party room WebP themes & static image/font assets
             {
               urlPattern: ({url, request}) =>
                 url.origin === self.location.origin &&
-                !url.pathname.startsWith('/assets/aistudio/') &&
                 (url.pathname.startsWith('/assets/backgrounds/') ||
-                  request.destination === 'image' ||
-                  request.destination === 'font'),
+                  url.pathname.startsWith('/assets/party-backgrounds/') ||
+                  (url.pathname.startsWith('/assets/gifts/') && request.destination === 'image') ||
+                  (!url.pathname.startsWith('/assets/aistudio/') &&
+                    (request.destination === 'image' || request.destination === 'font'))),
               handler: 'CacheFirst',
               options: {
-                cacheName: 'alphamate-ui-assets-v1',
+                cacheName: 'alphamate-ui-assets-v2',
                 expiration: {
-                  maxEntries: 80,
+                  maxEntries: 140,
                   maxAgeSeconds: 60 * 60 * 24 * 30, // 30 days
                 },
                 cacheableResponse: {

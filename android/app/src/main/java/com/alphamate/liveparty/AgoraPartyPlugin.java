@@ -76,6 +76,10 @@ public class AgoraPartyPlugin extends Plugin {
     private volatile boolean mutedForAudioFocus = false;
     private volatile boolean desiredSpeakerphone = true;
     private volatile int lastMeasuredRttMs = -1;
+    private volatile int activeAudioProfile = Constants.AUDIO_PROFILE_DEFAULT;
+    private volatile long lastAudioProfileSwitchAtMs = 0L;
+    private volatile int consecutivePoorNetworkTicks = 0;
+    private volatile int consecutiveGoodNetworkTicks = 0;
     private volatile String activeRoomTitle = "Alpha Mate Party Room";
     private volatile boolean activeIsHost = false;
     private volatile boolean pendingForegroundServiceStart = false;
@@ -406,6 +410,7 @@ public class AgoraPartyPlugin extends Plugin {
         public void onNetworkQuality(int uid, int txQuality, int rxQuality) {
             try {
                 if (uid != 0) return;
+                adaptAudioProfileForNetworkQuality(txQuality, rxQuality);
                 JSObject data = new JSObject();
                 data.put("txQuality", txQuality);
                 data.put("rxQuality", rxQuality);
@@ -416,6 +421,92 @@ public class AgoraPartyPlugin extends Plugin {
             }
         }
     };
+
+    /**
+     * Configures Agora Voice SDK 4.x for crystal-clear human speech with AI noise suppression,
+     * acoustic echo cancellation, auto gain control, and Opus FEC/DTX packet-loss resilience.
+     */
+    private void configureCleanVoiceDsp(RtcEngine targetEngine, boolean weakNetworkMode) {
+        if (targetEngine == null) return;
+        final int targetProfile = weakNetworkMode
+            ? Constants.AUDIO_PROFILE_SPEECH_STANDARD
+            : Constants.AUDIO_PROFILE_DEFAULT;
+        try {
+            targetEngine.setAudioProfile(targetProfile);
+            activeAudioProfile = targetProfile;
+        } catch (Throwable ignored) {}
+        try {
+            // Agora 4.x AI Noise Suppression (0 = Balance Mode: removes fan/street noise while keeping natural voice)
+            targetEngine.setAINSMode(true, 0);
+        } catch (Throwable ignored) {}
+        try {
+            // Opus Forward Error Correction + Discontinuous Transmission (clean voice even on 2G/3G packet loss)
+            targetEngine.setParameters("{\"che.audio.enable.fec\":true}");
+            targetEngine.setParameters("{\"che.audio.opus.dtx\":true}");
+            targetEngine.setParameters("{\"che.audio.enable.aec\":true}");
+            targetEngine.setParameters("{\"che.audio.enable.ans\":true}");
+            targetEngine.setParameters("{\"che.audio.enable.agc\":true}");
+            // Smooth jitter-buffer handling for unstable mobile links
+            targetEngine.setParameters(
+                weakNetworkMode
+                    ? "{\"che.audio.neteq.prebuffer\":true}"
+                    : "{\"che.audio.neteq.prebuffer\":false}"
+            );
+        } catch (Throwable ignored) {}
+    }
+
+    /**
+     * Dynamically adapts Agora audio profile when real-time uplink/downlink quality degrades
+     * on weak 2G/3G/congested 4G networks, and restores full clarity once stable.
+     * Always dispatches RtcEngine mutations to AGORA_ENGINE_EXECUTOR (never on JNI callback thread).
+     */
+    private void adaptAudioProfileForNetworkQuality(int txQuality, int rxQuality) {
+        int worst = Math.max(txQuality, rxQuality);
+        if (worst <= 0) return;
+
+        long now = System.currentTimeMillis();
+        if (worst >= 4) {
+            consecutivePoorNetworkTicks++;
+            consecutiveGoodNetworkTicks = 0;
+            if (
+                consecutivePoorNetworkTicks >= 2 &&
+                activeAudioProfile != Constants.AUDIO_PROFILE_SPEECH_STANDARD &&
+                now - lastAudioProfileSwitchAtMs >= 8000L
+            ) {
+                lastAudioProfileSwitchAtMs = now;
+                AGORA_ENGINE_EXECUTOR.execute(() -> {
+                    RtcEngine currentEngine;
+                    synchronized (engineLock) {
+                        currentEngine = engine;
+                    }
+                    if (currentEngine != null && currentChannel != null) {
+                        configureCleanVoiceDsp(currentEngine, true);
+                        Log.i(TAG, "Switched Agora voice to low-bandwidth speech resilience mode (quality=" + worst + ")");
+                    }
+                });
+            }
+        } else if (worst <= 2) {
+            consecutiveGoodNetworkTicks++;
+            consecutivePoorNetworkTicks = 0;
+            if (
+                consecutiveGoodNetworkTicks >= 4 &&
+                activeAudioProfile != Constants.AUDIO_PROFILE_DEFAULT &&
+                now - lastAudioProfileSwitchAtMs >= 12000L
+            ) {
+                lastAudioProfileSwitchAtMs = now;
+                AGORA_ENGINE_EXECUTOR.execute(() -> {
+                    RtcEngine currentEngine;
+                    synchronized (engineLock) {
+                        currentEngine = engine;
+                    }
+                    if (currentEngine != null && currentChannel != null) {
+                        configureCleanVoiceDsp(currentEngine, false);
+                        Log.i(TAG, "Restored Agora voice to clean standard clarity mode (quality=" + worst + ")");
+                    }
+                });
+            }
+        }
+    }
 
     private AudioManager getAudioManager() {
         try {
@@ -811,15 +902,15 @@ public class AgoraPartyPlugin extends Plugin {
                     if (created == null) {
                         throw new IllegalStateException("RtcEngine.create returned null");
                     }
-                    created.setAudioProfile(Constants.AUDIO_PROFILE_MUSIC_STANDARD);
+                    configureCleanVoiceDsp(created, false);
                     created.enableAudio();
-                    created.enableAudioVolumeIndication(200, 3, true);
+                    created.enableAudioVolumeIndication(260, 3, true);
                     created.setDefaultAudioRoutetoSpeakerphone(true);
                     sharedEngine = created;
                     sharedAppId = appId;
                     attachedHandler = handler;
                     engine = created;
-                    Log.i(TAG, "Agora native Voice RtcEngine initialized cleanly (voice-sdk 4.7.1).");
+                    Log.i(TAG, "Agora native Voice RtcEngine initialized cleanly (voice-sdk 4.7.1, AINS+FEC+DTX).");
                     JSObject out = new JSObject();
                     out.put("initialized", true);
                     call.resolve(out);
