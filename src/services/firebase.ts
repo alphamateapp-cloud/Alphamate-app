@@ -3873,8 +3873,33 @@ export interface SixtyFortyGiftResult {
   vipUnlocked?: boolean;
 }
 
+const pendingGiftTxBySender = new Map<string, Promise<unknown>>();
+
+function enqueueSenderGiftTransaction<T>(senderUid: string, task: () => Promise<T>): Promise<T> {
+  const prev = pendingGiftTxBySender.get(senderUid) ?? Promise.resolve();
+  const next = prev.catch(() => undefined).then(task);
+  const cleanup = next.finally(() => {
+    if (pendingGiftTxBySender.get(senderUid) === cleanup) {
+      pendingGiftTxBySender.delete(senderUid);
+    }
+  });
+  pendingGiftTxBySender.set(senderUid, cleanup);
+  return next;
+}
+
 export async function executeSixtyFortyGiftTransaction(
   input: SixtyFortyGiftInput
+): Promise<SixtyFortyGiftResult> {
+  const authUid = auth.currentUser?.uid;
+  if (!authUid) {
+    throw new Error('You must be signed in to send gifts.');
+  }
+  return enqueueSenderGiftTransaction(authUid, () => executeSixtyFortyGiftTransactionInternal(input, authUid));
+}
+
+async function executeSixtyFortyGiftTransactionInternal(
+  input: SixtyFortyGiftInput,
+  authUid: string
 ): Promise<SixtyFortyGiftResult> {
   const split = calculateSixtyFortyGiftSplit(input.unitCoins, input.quantity);
   const { unitCoins, quantity: qty, totalCoins, recipientEarnings: hostDiamonds, platformShare: appShareCoins } = split;
@@ -3885,10 +3910,6 @@ export async function executeSixtyFortyGiftTransaction(
     ? buildIdempotentTxId('gift', input.txId)
     : buildIdempotentTxId('gift', input.idempotencyKey);
 
-  const authUid = auth.currentUser?.uid;
-  if (!authUid) {
-    throw new Error('You must be signed in to send gifts.');
-  }
   if (isFirestoreQuotaExceeded()) {
     throw new Error('Service temporarily busy (database quota). Please try again shortly.');
   }
@@ -3932,11 +3953,31 @@ export async function executeSixtyFortyGiftTransaction(
   const senderWalletTxId = `${txId}_sent`.slice(0, 128);
   const senderWalletTxRef = doc(db, 'users', authUid, 'walletTransactions', senderWalletTxId);
 
+  const MAX_GIFT_TX_ATTEMPTS = 6;
   try {
-    await runTransaction(db, async (transaction) => {
-      // Idempotency guard: check sender's own walletTransactions entry (always readable by owner)
-      // and the global giftTransactions ledger so duplicate retries never debit or credit twice.
-      const existingSenderWalletTxSnap = await transaction.get(senderWalletTxRef);
+    let lastTxErr: unknown = null;
+    let txCommitted = false;
+
+    for (let attempt = 1; attempt <= MAX_GIFT_TX_ATTEMPTS; attempt++) {
+      // Reset per-attempt outputs cleanly before every retry
+      creditedHostFirestore = false;
+      idempotentReplay = false;
+      senderNextCoins = undefined;
+      senderNextDiamonds = undefined;
+      recipientNextDiamonds = undefined;
+      senderNextXp = undefined;
+      senderNextTotalCoinsSpent = undefined;
+      senderNextLevel = undefined;
+      senderNextVipTier = undefined;
+      senderNextNextLevelXp = undefined;
+      leveledUp = false;
+      vipUnlocked = false;
+
+      try {
+        await runTransaction(db, async (transaction) => {
+          // Idempotency guard: check sender's own walletTransactions entry (always readable by owner)
+          // and the global giftTransactions ledger so duplicate retries never debit or credit twice.
+          const existingSenderWalletTxSnap = await transaction.get(senderWalletTxRef);
       if (existingSenderWalletTxSnap.exists()) {
         idempotentReplay = true;
         return;
@@ -4147,7 +4188,24 @@ export async function executeSixtyFortyGiftTransaction(
           createdAtMs: nowMs,
         })
       );
-    });
+        });
+        txCommitted = true;
+        break;
+      } catch (txErr) {
+        lastTxErr = txErr;
+        const retryable =
+          isFirestoreContentionError(txErr) || isTransientFirestoreNetworkError(txErr);
+        if (!retryable || attempt >= MAX_GIFT_TX_ATTEMPTS) {
+          throw txErr;
+        }
+        const backoffMs = Math.min(900, 75 * Math.pow(2, attempt - 1)) + Math.floor(Math.random() * 80);
+        await new Promise((resolve) => setTimeout(resolve, backoffMs));
+      }
+    }
+
+    if (!txCommitted && lastTxErr) {
+      throw lastTxErr;
+    }
   } catch (error) {
     if (isFirestoreQuotaExceededError(error)) {
       notifyFirestoreQuotaExceeded();

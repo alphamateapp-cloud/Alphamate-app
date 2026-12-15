@@ -84,6 +84,7 @@ import { keepScreenAwake } from './services/keepScreenAwake';
 import { startDeviceSecurityMonitoring, stopDeviceSecurityMonitoring } from './services/deviceSecurityService';
 import { initDeviceDimensions } from './services/deviceDimensions';
 import { hydrateGiftMediaCacheIndex } from './services/giftMediaCache';
+import { installAppFeaturePacksInBackground } from './services/deviceResourceCache';
 import { usePartyGiftAudioPreloader } from './hooks/usePartyGiftAudioPreloader';
 import { BatteryStatus } from './components/common/BatteryStatus';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
@@ -182,12 +183,14 @@ const NativePlatformBridge: React.FC = () => {
     return () => stopDeviceSecurityMonitoring();
   }, [isSessionReadyAndAuthed, isAccountAdminRestricted, currentUser?.id]);
 
-  // Hydrate already-cached gift media blobs from IndexedDB on boot (0 network bytes)
+  // Immediately hydrate cached gift media from Device Cache Storage + IndexedDB on boot (0ms network wait),
+  // and silently install heavy app feature packs (party themes, brand/level assets) into device storage in background.
   useEffect(() => {
+    void hydrateGiftMediaCacheIndex();
     if (!isSessionReadyAndAuthed || deviceMode === 'admin') return;
     const timer = window.setTimeout(() => {
-      void hydrateGiftMediaCacheIndex();
-    }, 600);
+      void installAppFeaturePacksInBackground();
+    }, 900);
     return () => window.clearTimeout(timer);
   }, [isSessionReadyAndAuthed, deviceMode]);
 

@@ -821,12 +821,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return published.sort((a, b) => (a.priority || 50) - (b.priority || 50));
   }, [unifiedCatalogGifts, adminCatalogLoaded]);
 
-  // Automatically download, verify, and cache newly added or updated Admin gifts into IndexedDB
+  // Automatically install & cache all published gift animations into persistent Device Cache Storage
   useEffect(() => {
     if (!publishedCatalogGifts || publishedCatalogGifts.length === 0) return;
     const timer = window.setTimeout(() => {
       void syncAdminGiftsCache(publishedCatalogGifts);
-    }, 600);
+    }, 150);
     return () => window.clearTimeout(timer);
   }, [publishedCatalogGifts]);
 

@@ -1041,25 +1041,45 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     });
   }, []);
 
-  const enqueuePartyGiftAnimation = useCallback((incoming: ActiveGiftEvent) => {
-    // Proactively pre-download into local Blob cache so queued gifts play with 0ms buffering on their turn
-    void downloadGiftToLocalCache(incoming.gift);
+  const enqueuePartyGiftAnimation = useCallback(
+    (incoming: ActiveGiftEvent, options?: { immediate?: boolean }) => {
+      // Proactively ensure media is in persistent Device Cache + RAM Blob URL for 0ms playback
+      void downloadGiftToLocalCache(incoming.gift);
 
-    setActivePartyGiftAnimations((current) => {
-      if (current.some((item) => item.id === incoming.id)) return current;
-      const maxConcurrent = getMaxConcurrentPartyGifts();
-      if (current.length < maxConcurrent) {
+      setActivePartyGiftAnimations((current) => {
+        if (current.some((item) => item.id === incoming.id)) return current;
+        const maxConcurrent = getMaxConcurrentPartyGifts();
         const now = Date.now();
-        partyGiftStartedAtRef.current.set(incoming.id, now);
-        partyGiftHeartbeatsRef.current.set(incoming.id, now);
-        return [...current, incoming];
-      }
-      if (!partyGiftQueueRef.current.some((item) => item.id === incoming.id)) {
-        partyGiftQueueRef.current = [...partyGiftQueueRef.current, incoming].slice(0, 25);
-      }
-      return current;
-    });
-  }, [getMaxConcurrentPartyGifts]);
+        if (options?.immediate) {
+          // Local sender pressed Send/Combo — ALWAYS start immediately on frame 0 without waiting in queue!
+          partyGiftStartedAtRef.current.set(incoming.id, now);
+          partyGiftHeartbeatsRef.current.set(incoming.id, now);
+          const immediateCap = Math.max(maxConcurrent, 2);
+          if (current.length < immediateCap) {
+            return [...current, incoming];
+          }
+          // Preempt the oldest active slot so rapid combo/send taps always fire immediately
+          const evicted = current[0];
+          if (evicted) {
+            partyGiftStartedAtRef.current.delete(evicted.id);
+            partyGiftHeartbeatsRef.current.delete(evicted.id);
+            partyGiftDurationMapRef.current.delete(evicted.id);
+          }
+          return [...current.slice(1), incoming];
+        }
+        if (current.length < maxConcurrent) {
+          partyGiftStartedAtRef.current.set(incoming.id, now);
+          partyGiftHeartbeatsRef.current.set(incoming.id, now);
+          return [...current, incoming];
+        }
+        if (!partyGiftQueueRef.current.some((item) => item.id === incoming.id)) {
+          partyGiftQueueRef.current = [...partyGiftQueueRef.current, incoming].slice(0, 25);
+        }
+        return current;
+      });
+    },
+    [getMaxConcurrentPartyGifts]
+  );
 
   const handlePartyGiftOverlayComplete = useCallback((completedEventId?: string) => {
     setActivePartyGiftAnimations((current) => {
@@ -5521,7 +5541,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       publishedCatalogGiftsRef.current
     );
 
-    // Broadcast gift animation signal ONLY to participants inside this Party Room (batched & compacted)
+    // Broadcast gift animation signal ONLY to participants inside this Party Room and flush immediately
     partyRoomDataService.enqueueGiftSignal(activePartyRoom.id, {
       eventId: giftEventId,
       gift: hydratedGiftToSend,
@@ -5533,20 +5553,24 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       quantity: succeededTargets.length,
       timestamp: now,
     });
+    partyRoomDataService.flushRoom(activePartyRoom.id);
 
-    // Trigger scoped banner / animation via priority queue immediately for sender
-    enqueuePartyGiftAnimation({
-      id: giftEventId,
-      gift: hydratedGiftToSend,
-      senderName: currentUser.displayName,
-      senderAvatar: currentUser.avatar,
-      senderVipTier: currentUser.vipTier ?? 0,
-      recipientName: recipientSummary,
-      comboCount: comboNum,
-      quantity: succeededTargets.length,
-      timestamp: now,
-      roomId: activePartyRoom.id,
-    });
+    // Trigger scoped banner / animation IMMEDIATELY (0ms queue wait) when sender presses Send
+    enqueuePartyGiftAnimation(
+      {
+        id: giftEventId,
+        gift: hydratedGiftToSend,
+        senderName: currentUser.displayName,
+        senderAvatar: currentUser.avatar,
+        senderVipTier: currentUser.vipTier ?? 0,
+        recipientName: recipientSummary,
+        comboCount: comboNum,
+        quantity: succeededTargets.length,
+        timestamp: now,
+        roomId: activePartyRoom.id,
+      },
+      { immediate: true }
+    );
 
     const giftMsgId = giftEventId;
     const comboSuffix = comboNum > 1 ? ` (Combo x${comboNum})` : '';

@@ -271,27 +271,45 @@ export const LiveStreamScreen: React.FC = () => {
     }
   }, []);
 
-  const enqueueLiveGiftAnimation = useCallback((incoming: ActiveGiftEvent) => {
-    // Proactively pre-download into local Blob cache so queued gifts start in 0ms when their turn arrives
-    void import('../services/giftMediaCache').then(({ downloadGiftToLocalCache }) => {
-      void downloadGiftToLocalCache(incoming.gift);
-    });
+  const enqueueLiveGiftAnimation = useCallback(
+    (incoming: ActiveGiftEvent, options?: { immediate?: boolean }) => {
+      // Proactively ensure media is in persistent Device Cache + RAM Blob URL for 0ms playback
+      void import('../services/giftMediaCache').then(({ downloadGiftToLocalCache }) => {
+        void downloadGiftToLocalCache(incoming.gift);
+      });
 
-    setActiveGiftAnimations((current) => {
-      if (current.some((item) => item.id === incoming.id)) return current;
-      const maxConcurrent = getMaxConcurrentLiveGifts();
-      if (current.length < maxConcurrent) {
+      setActiveGiftAnimations((current) => {
+        if (current.some((item) => item.id === incoming.id)) return current;
+        const maxConcurrent = getMaxConcurrentLiveGifts();
         const now = Date.now();
-        liveGiftStartedAtRef.current.set(incoming.id, now);
-        liveGiftHeartbeatsRef.current.set(incoming.id, now);
-        return [...current, incoming];
-      }
-      if (!giftQueueRef.current.some((item) => item.id === incoming.id)) {
-        giftQueueRef.current = [...giftQueueRef.current, incoming].slice(0, 25);
-      }
-      return current;
-    });
-  }, [getMaxConcurrentLiveGifts]);
+        if (options?.immediate) {
+          liveGiftStartedAtRef.current.set(incoming.id, now);
+          liveGiftHeartbeatsRef.current.set(incoming.id, now);
+          const immediateCap = Math.max(maxConcurrent, 2);
+          if (current.length < immediateCap) {
+            return [...current, incoming];
+          }
+          const evicted = current[0];
+          if (evicted) {
+            liveGiftStartedAtRef.current.delete(evicted.id);
+            liveGiftHeartbeatsRef.current.delete(evicted.id);
+            liveGiftDurationMapRef.current.delete(evicted.id);
+          }
+          return [...current.slice(1), incoming];
+        }
+        if (current.length < maxConcurrent) {
+          liveGiftStartedAtRef.current.set(incoming.id, now);
+          liveGiftHeartbeatsRef.current.set(incoming.id, now);
+          return [...current, incoming];
+        }
+        if (!giftQueueRef.current.some((item) => item.id === incoming.id)) {
+          giftQueueRef.current = [...giftQueueRef.current, incoming].slice(0, 25);
+        }
+        return current;
+      });
+    },
+    [getMaxConcurrentLiveGifts]
+  );
 
   const handleGiftOverlayComplete = useCallback((completedEventId?: string) => {
     setActiveGiftAnimations((current) => {
@@ -1867,19 +1885,22 @@ export const LiveStreamScreen: React.FC = () => {
       timestamp: now,
     });
 
-    // Trigger Scoped Gift Banner / Animation strictly for this streamId via priority queue
-    enqueueLiveGiftAnimation({
-      id: giftEventId,
-      gift: hydratedGiftToSend,
-      senderName: currentUser.displayName,
-      senderAvatar: currentUser.avatar,
-      senderVipTier: currentUser.vipTier ?? 0,
-      recipientName,
-      comboCount: nextCombo,
-      quantity: qty,
-      timestamp: now,
-      streamId: activeStream.id,
-    });
+    // Trigger Scoped Gift Banner / Animation IMMEDIATELY (0ms queue wait) when sender presses Send
+    enqueueLiveGiftAnimation(
+      {
+        id: giftEventId,
+        gift: hydratedGiftToSend,
+        senderName: currentUser.displayName,
+        senderAvatar: currentUser.avatar,
+        senderVipTier: currentUser.vipTier ?? 0,
+        recipientName,
+        comboCount: nextCombo,
+        quantity: qty,
+        timestamp: now,
+        streamId: activeStream.id,
+      },
+      { immediate: true }
+    );
 
     const giftChatText = `sent ${giftToSend.name} ${qty > 1 ? `x${qty} ` : ''}to ${recipientName}! ${giftToSend.icon} (+${requiredCoins.toLocaleString()} 💰)${
       nextCombo > 1 ? ` [Combo x${nextCombo} 🔥]` : ''

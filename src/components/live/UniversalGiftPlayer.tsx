@@ -440,7 +440,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
             autoCache: false,
             awaitVirtualAsset: false,
           }),
-          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 250)),
+          new Promise<null>((resolve) => window.setTimeout(() => resolve(null), 60)),
         ]);
         const idbResult = await idbRace;
         if (cancelled) return;
