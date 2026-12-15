@@ -261,6 +261,81 @@ export function isTransientFirestoreNetworkError(error: unknown): boolean {
   );
 }
 
+/**
+ * Detects Firestore optimistic-concurrency / transaction contention errors
+ * (e.g. Enterprise Edition "the stored version does not match the required base version"
+ * or "aborted" when concurrent writers update the same partyRooms/{roomId} doc).
+ */
+export function isFirestoreContentionError(error: unknown): boolean {
+  const code = String((error as any)?.code || '').toLowerCase();
+  const message = String((error as any)?.message || error || '').toLowerCase();
+  if (
+    message.includes('stored version does not match') ||
+    message.includes('required base version') ||
+    message.includes('too much contention') ||
+    message.includes('transaction lock timeout') ||
+    message.includes('contention on these documents')
+  ) {
+    return true;
+  }
+  return (
+    code === 'aborted' ||
+    code === 'firestore/aborted' ||
+    ((code === 'failed-precondition' || code === 'firestore/failed-precondition') &&
+      (message.includes('version') || message.includes('base') || message.includes('contention')))
+  );
+}
+
+const partyRoomTxQueue = new Map<string, Promise<unknown>>();
+const activePartyRoomTxCount = new Map<string, number>();
+
+async function runPartyRoomTransactionWithRetry<T>(
+  roomId: string,
+  txFn: (transaction: Parameters<Parameters<typeof runTransaction>[1]>[0]) => Promise<T>,
+  maxAttempts = 6
+): Promise<T> {
+  const prev = partyRoomTxQueue.get(roomId) || Promise.resolve();
+  let releaseQueue!: () => void;
+  const currentGate = new Promise<void>((resolve) => {
+    releaseQueue = resolve;
+  });
+  const chained = prev.catch(() => {}).then(() => currentGate);
+  partyRoomTxQueue.set(roomId, chained);
+
+  await prev.catch(() => {});
+  activePartyRoomTxCount.set(roomId, (activePartyRoomTxCount.get(roomId) || 0) + 1);
+  try {
+    let lastError: unknown;
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      try {
+        return await runTransaction(db, txFn);
+      } catch (err) {
+        lastError = err;
+        const retryable =
+          isFirestoreContentionError(err) || isTransientFirestoreNetworkError(err);
+        if (!retryable || attempt >= maxAttempts) {
+          throw err;
+        }
+        const baseDelayMs = Math.min(1100, 90 * Math.pow(1.85, attempt - 1));
+        const jitterMs = Math.floor(Math.random() * 85);
+        await new Promise((resolve) => setTimeout(resolve, Math.round(baseDelayMs + jitterMs)));
+      }
+    }
+    throw lastError;
+  } finally {
+    const nextCount = (activePartyRoomTxCount.get(roomId) || 1) - 1;
+    if (nextCount <= 0) {
+      activePartyRoomTxCount.delete(roomId);
+    } else {
+      activePartyRoomTxCount.set(roomId, nextCount);
+    }
+    releaseQueue();
+    if (partyRoomTxQueue.get(roomId) === chained) {
+      partyRoomTxQueue.delete(roomId);
+    }
+  }
+}
+
 let firestoreQuotaExceededState = false;
 const firestoreQuotaListeners = new Set<(exceeded: boolean) => void>();
 
@@ -1661,6 +1736,9 @@ export async function updatePartyRoomFields(roomId: string, fields: Record<strin
  */
 export async function updatePartyRoomHeartbeat(roomId: string, activeViewers?: number) {
   if (!roomId || isFirestoreQuotaExceeded() || !auth.currentUser?.uid) return;
+  // Yield to in-flight seat/coin/lock transactions on this room so heartbeat writes
+  // never trigger optimistic-concurrency version conflicts ("stored version does not match").
+  if ((activePartyRoomTxCount.get(roomId) || 0) > 0) return;
   try {
     const nowMs = Date.now();
     await updateDoc(doc(db, 'partyRooms', roomId), {
@@ -1995,7 +2073,7 @@ export async function updatePartyRoomSeat(
   const roomRef = doc(db, 'partyRooms', roomId);
   const effectiveUserId = user?.id || currentUserId || auth.currentUser.uid;
   try {
-    return await runTransaction(db, async (transaction) => {
+    return await runPartyRoomTransactionWithRetry(roomId, async (transaction) => {
       const snapshot = await transaction.get(roomRef);
       if (!snapshot.exists()) return { success: false, reason: 'ROOM_NOT_FOUND' };
 
@@ -2136,6 +2214,10 @@ export async function updatePartyRoomSeat(
       return result;
     });
   } catch (error) {
+    if (isFirestoreContentionError(error) || isTransientFirestoreNetworkError(error)) {
+      console.warn(`[PartySeats] Seat update busy after retries (${roomId}):`, error);
+      return { success: false, reason: 'SEAT_BUSY_RETRY' };
+    }
     handleFirestoreError(error, OperationType.WRITE, `partyRooms/${roomId}/seats`);
     return { success: false, reason: 'FIRESTORE_ERROR' };
   }
@@ -2152,7 +2234,7 @@ export async function mutatePartySeatsAtomic(
   if (!roomId || !auth.currentUser?.uid) return { success: false };
   const roomRef = doc(db, 'partyRooms', roomId);
   try {
-    const result = await runTransaction(db, async (transaction) => {
+    const result = await runPartyRoomTransactionWithRetry(roomId, async (transaction) => {
       const snapshot = await transaction.get(roomRef);
       if (!snapshot.exists()) return { success: false };
       const room = snapshot.data() as any;
@@ -2291,7 +2373,7 @@ export async function incrementPartyParticipantCoinsAtomic(
 
   const roomRef = doc(db, 'partyRooms', roomId);
   try {
-    const result = await runTransaction(db, async (transaction) => {
+    const result = await runPartyRoomTransactionWithRetry(roomId, async (transaction) => {
       const snapshot = await transaction.get(roomRef);
       if (!snapshot.exists()) return { success: false };
       const room = snapshot.data() as any;
@@ -2385,7 +2467,7 @@ export async function togglePartySeatLockInFirestore(
 ): Promise<{ success: boolean; seats?: any[] }> {
   const roomRef = doc(db, 'partyRooms', roomId);
   try {
-    return await runTransaction(db, async (transaction) => {
+    return await runPartyRoomTransactionWithRetry(roomId, async (transaction) => {
       const snapshot = await transaction.get(roomRef);
       if (!snapshot.exists()) return { success: false };
       const room = snapshot.data() as any;
@@ -2431,7 +2513,7 @@ export async function setAllPartySeatsLockInFirestore(
   if (!roomId || !uid) return { success: false, reason: 'AUTH_REQUIRED' };
   const roomRef = doc(db, 'partyRooms', roomId);
   try {
-    return await runTransaction(db, async (transaction) => {
+    return await runPartyRoomTransactionWithRetry(roomId, async (transaction) => {
       const snapshot = await transaction.get(roomRef);
       if (!snapshot.exists()) return { success: false, reason: 'ROOM_NOT_FOUND' };
       const room = snapshot.data() as any;

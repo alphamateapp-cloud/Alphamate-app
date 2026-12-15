@@ -1,4 +1,4 @@
-const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-DFCvNn2A.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-Bg6JgUV9.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
+const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/leaderboardService-Cc1hQCT_.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-firebase-Bg6JgUV9.js","assets/vendor-capacitor-BGfyiHk1.js"])))=>i.map(i=>d[i]);
 import { $ as doc, B as orderBy, C as signInWithEmailAndPassword, D as updateCurrentUser, E as signOut, F as getDocFromServer, G as runTransaction, H as persistentMultipleTabManager, I as getDocs, J as where, K as setDoc, L as limit, M as deleteDoc, N as getDoc, O as updatePassword, P as getDocFromCache, Q as collection, R as memoryLocalCache, S as signInWithCustomToken, T as signInWithRedirect, U as persistentSingleTabManager, V as persistentLocalCache, W as query, Y as writeBatch, a as getFunctions, at as getApp, b as sendPasswordResetEmail, c as GoogleAuthProvider, d as getAuth, et as getFirestore, f as getRedirectResult, h as linkWithCredential, it as deleteApp, j as addDoc, k as FirebaseAuthentication, l as browserLocalPersistence, m as initializeAuth, nt as initializeFirestore, ot as getApps, p as indexedDBLocalPersistence, q as updateDoc, rt as serverTimestamp, s as EmailAuthProvider, st as initializeApp, tt as increment, u as createUserWithEmailAndPassword, v as reload, w as signInWithPopup, x as signInWithCredential, y as sendEmailVerification, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { a as __vitePreload, l as registerPlugin, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 var firebase_applet_config_default = {
@@ -2350,6 +2350,49 @@ function isTransientFirestoreNetworkError(error) {
 	const message = String(error instanceof Error ? error.message : error).toLowerCase();
 	return code === "unavailable" || code === "deadline-exceeded" || code === "aborted" || code === "cancelled" || message.includes("timed out") || message.includes("deadline-exceeded") || message.includes("the client is offline") || message.includes("unavailable") || message.includes("network error") || message.includes("failed to get document because the client is offline") || message.includes("target id already exists");
 }
+/**
+* Detects Firestore optimistic-concurrency / transaction contention errors
+* (e.g. Enterprise Edition "the stored version does not match the required base version"
+* or "aborted" when concurrent writers update the same partyRooms/{roomId} doc).
+*/
+function isFirestoreContentionError(error) {
+	const code = String(error?.code || "").toLowerCase();
+	const message = String(error?.message || error || "").toLowerCase();
+	if (message.includes("stored version does not match") || message.includes("required base version") || message.includes("too much contention") || message.includes("transaction lock timeout") || message.includes("contention on these documents")) return true;
+	return code === "aborted" || code === "firestore/aborted" || (code === "failed-precondition" || code === "firestore/failed-precondition") && (message.includes("version") || message.includes("base") || message.includes("contention"));
+}
+var partyRoomTxQueue = /* @__PURE__ */ new Map();
+var activePartyRoomTxCount = /* @__PURE__ */ new Map();
+async function runPartyRoomTransactionWithRetry(roomId, txFn, maxAttempts = 6) {
+	const prev = partyRoomTxQueue.get(roomId) || Promise.resolve();
+	let releaseQueue;
+	const currentGate = new Promise((resolve) => {
+		releaseQueue = resolve;
+	});
+	const chained = prev.catch(() => {}).then(() => currentGate);
+	partyRoomTxQueue.set(roomId, chained);
+	await prev.catch(() => {});
+	activePartyRoomTxCount.set(roomId, (activePartyRoomTxCount.get(roomId) || 0) + 1);
+	try {
+		let lastError;
+		for (let attempt = 1; attempt <= maxAttempts; attempt += 1) try {
+			return await runTransaction(db, txFn);
+		} catch (err) {
+			lastError = err;
+			if (!(isFirestoreContentionError(err) || isTransientFirestoreNetworkError(err)) || attempt >= maxAttempts) throw err;
+			const baseDelayMs = Math.min(1100, 90 * Math.pow(1.85, attempt - 1));
+			const jitterMs = Math.floor(Math.random() * 85);
+			await new Promise((resolve) => setTimeout(resolve, Math.round(baseDelayMs + jitterMs)));
+		}
+		throw lastError;
+	} finally {
+		const nextCount = (activePartyRoomTxCount.get(roomId) || 1) - 1;
+		if (nextCount <= 0) activePartyRoomTxCount.delete(roomId);
+		else activePartyRoomTxCount.set(roomId, nextCount);
+		releaseQueue();
+		if (partyRoomTxQueue.get(roomId) === chained) partyRoomTxQueue.delete(roomId);
+	}
+}
 var firestoreQuotaExceededState = false;
 var firestoreQuotaListeners = /* @__PURE__ */ new Set();
 function isFirestoreQuotaExceeded() {
@@ -3252,6 +3295,7 @@ async function updatePartyRoomFields(roomId, fields) {
 */
 async function updatePartyRoomHeartbeat(roomId, activeViewers) {
 	if (!roomId || isFirestoreQuotaExceeded() || !auth.currentUser?.uid) return;
+	if ((activePartyRoomTxCount.get(roomId) || 0) > 0) return;
 	try {
 		const nowMs = Date.now();
 		await updateDoc(doc(db, "partyRooms", roomId), {
@@ -3451,7 +3495,7 @@ async function updatePartyRoomSeat(roomId, seatIndex, user, currentUserId, initi
 	const roomRef = doc(db, "partyRooms", roomId);
 	const effectiveUserId = user?.id || currentUserId || auth.currentUser.uid;
 	try {
-		return await runTransaction(db, async (transaction) => {
+		return await runPartyRoomTransactionWithRetry(roomId, async (transaction) => {
 			const snapshot = await transaction.get(roomRef);
 			if (!snapshot.exists()) return {
 				success: false,
@@ -3570,6 +3614,13 @@ async function updatePartyRoomSeat(roomId, seatIndex, user, currentUserId, initi
 			return result;
 		});
 	} catch (error) {
+		if (isFirestoreContentionError(error) || isTransientFirestoreNetworkError(error)) {
+			console.warn(`[PartySeats] Seat update busy after retries (${roomId}):`, error);
+			return {
+				success: false,
+				reason: "SEAT_BUSY_RETRY"
+			};
+		}
 		handleFirestoreError(error, "write", `partyRooms/${roomId}/seats`);
 		return {
 			success: false,
@@ -3585,7 +3636,7 @@ async function mutatePartySeatsAtomic(roomId, mutator) {
 	if (!roomId || !auth.currentUser?.uid) return { success: false };
 	const roomRef = doc(db, "partyRooms", roomId);
 	try {
-		const result = await runTransaction(db, async (transaction) => {
+		const result = await runPartyRoomTransactionWithRetry(roomId, async (transaction) => {
 			const snapshot = await transaction.get(roomRef);
 			if (!snapshot.exists()) return { success: false };
 			const room = snapshot.data();
@@ -3693,7 +3744,7 @@ async function incrementPartyParticipantCoinsAtomic(roomId, recipientDeltas) {
 	if (cleanDeltas.size === 0) return { success: false };
 	const roomRef = doc(db, "partyRooms", roomId);
 	try {
-		const result = await runTransaction(db, async (transaction) => {
+		const result = await runPartyRoomTransactionWithRetry(roomId, async (transaction) => {
 			const snapshot = await transaction.get(roomRef);
 			if (!snapshot.exists()) return { success: false };
 			const room = snapshot.data();
@@ -3754,7 +3805,7 @@ async function incrementPartyParticipantCoinsAtomic(roomId, recipientDeltas) {
 async function togglePartySeatLockInFirestore(roomId, seatIndex, isLocked) {
 	const roomRef = doc(db, "partyRooms", roomId);
 	try {
-		return await runTransaction(db, async (transaction) => {
+		return await runPartyRoomTransactionWithRetry(roomId, async (transaction) => {
 			const snapshot = await transaction.get(roomRef);
 			if (!snapshot.exists()) return { success: false };
 			const room = snapshot.data();
@@ -3807,7 +3858,7 @@ async function setAllPartySeatsLockInFirestore(roomId, shouldLock) {
 	};
 	const roomRef = doc(db, "partyRooms", roomId);
 	try {
-		return await runTransaction(db, async (transaction) => {
+		return await runPartyRoomTransactionWithRetry(roomId, async (transaction) => {
 			const snapshot = await transaction.get(roomRef);
 			if (!snapshot.exists()) return {
 				success: false,
@@ -4885,14 +4936,14 @@ async function executeSixtyFortyGiftTransaction(input) {
 				streamId: input.streamId,
 				reelId: input.reelId
 			}).catch((err) => console.warn("Gift notification dispatch warning:", err));
-			__vitePreload(() => import("./leaderboardService-DFCvNn2A.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
+			__vitePreload(() => import("./leaderboardService-Cc1hQCT_.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftReceived({
 				recipientId,
 				recipientName: input.recipientName,
 				giftCoins: totalCoins,
 				hostDiamonds
 			})), __vite__mapDeps([0,1,2,3])).catch((err) => console.warn("Leaderboard gift update warning:", err));
 		}
-		__vitePreload(() => import("./leaderboardService-DFCvNn2A.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
+		__vitePreload(() => import("./leaderboardService-Cc1hQCT_.js").then((n) => n.g).then((m) => m.recordLeaderboardGiftSent({
 			senderId: authUid,
 			senderName: input.senderName,
 			senderAvatar: input.senderAvatar,

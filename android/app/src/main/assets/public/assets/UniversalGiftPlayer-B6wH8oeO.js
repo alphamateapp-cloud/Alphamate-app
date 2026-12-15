@@ -2,8 +2,8 @@ import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { N as Sparkles, _r as require_react, c as VolumeX, l as Volume2 } from "./vendor-icons-CXYAPVy5.js";
 import { o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 import { t as require_svga_min } from "./vendor-svga-BQr-DHsV.js";
-import { M as resolvePlayableGiftUrl, R as isFirestoreGiftAssetUrl, h as resolveCachedGiftMediaUrl, i as downloadMediaUrlToCache, o as getCachedGiftMediaUrlSync, t as cacheMediaUrlAfterPlayback, z as toFirestoreGiftAssetUrl } from "./giftMediaCache-BVTNaDUL.js";
-import { Kt as safeImageSrc, Vt as audioManager } from "./AppContext-BpyZ_Rvz.js";
+import { M as resolvePlayableGiftUrl, R as isFirestoreGiftAssetUrl, h as resolveCachedGiftMediaUrl, i as downloadMediaUrlToCache, o as getCachedGiftMediaUrlSync, t as cacheMediaUrlAfterPlayback, z as toFirestoreGiftAssetUrl } from "./giftMediaCache-O9FVNk3h.js";
+import { Kt as safeImageSrc, Vt as audioManager } from "./AppContext-Babvhr_N.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
 // src/components/live/ChromaKeyVideoCanvas.tsx
 var import_svga_min = /* @__PURE__ */ __toESM(require_svga_min(), 1);
