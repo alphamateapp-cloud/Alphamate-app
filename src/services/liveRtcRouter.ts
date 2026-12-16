@@ -404,6 +404,16 @@ class LiveRtcRouter {
     p2pStreamingEngine.setHostCameraState(streamId, isVideoOn);
   }
 
+  public async replaceHostVideoTrack(
+    streamId: string,
+    customVideoTrack: MediaStreamTrack | null
+  ): Promise<boolean> {
+    if (this.hostEngineByStream.get(streamId) === 'agora') {
+      return agoraLiveEngine.replaceHostVideoTrack(streamId, customVideoTrack);
+    }
+    return p2pStreamingEngine.replaceHostVideoTrack(streamId, customVideoTrack);
+  }
+
   public resumeViewerAudio(streamId: string): void {
     if (this.viewerEngineByStream.get(streamId) === 'agora') {
       agoraLiveEngine.resumeViewerAudio(streamId);

@@ -27,6 +27,7 @@ interface ActiveAgoraHostSession {
   uid: number;
   client: any;
   localVideoTrack: any | null;
+  customVideoTrack: any | null;
   localAudioTrack: any | null;
   facing: 'user' | 'environment';
   isVideoOn: boolean;
@@ -226,6 +227,7 @@ class AgoraLiveEngine {
         uid: Number(payload.uid),
         client,
         localVideoTrack: null,
+        customVideoTrack: null,
         localAudioTrack: null,
         facing,
         isVideoOn,
@@ -285,15 +287,26 @@ class AgoraLiveEngine {
       }
 
       try {
+        const isPortraitViewport =
+          Capacitor.isNativePlatform() ||
+          (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
+        const encoderConfig = isGuestPublisher
+          ? isPortraitViewport
+            ? { width: 360, height: 640, frameRate: 24, bitrateMin: 250, bitrateMax: 750 }
+            : '480p_4'
+          : isPortraitViewport
+          ? {
+              width: 720,
+              height: 1280,
+              frameRate: Capacitor.isNativePlatform() ? 24 : 30,
+              bitrateMin: 600,
+              bitrateMax: 1800,
+            }
+          : '720p_2';
+
         localVideoTrack = await AgoraRTC.createCameraVideoTrack({
           facingMode: facing,
-          encoderConfig: isGuestPublisher
-            ? Capacitor.isNativePlatform()
-              ? '360p_4'
-              : '480p_4'
-            : Capacitor.isNativePlatform()
-            ? '720p_1'
-            : '720p_2',
+          encoderConfig,
         });
       } catch (videoErr) {
         console.warn('[AgoraLiveEngine] Camera capture warning:', videoErr);
@@ -391,6 +404,9 @@ class AgoraLiveEngine {
     const session = this.hostSessions.get(streamId);
     if (!session || session.closed) return;
     session.isVideoOn = isVideoOn;
+    if (session.customVideoTrack) {
+      session.customVideoTrack.setMuted?.(!isVideoOn)?.catch?.(() => {});
+    }
     if (session.localVideoTrack) {
       session.localVideoTrack.setMuted(!isVideoOn).catch(() => {});
     }
@@ -405,16 +421,89 @@ class AgoraLiveEngine {
     }
   }
 
+  /**
+   * Swaps the published Agora video track to a GPU beauty/zoom canvas track (or reverts to raw camera when null).
+   * Keeps the underlying raw camera track alive so switching presets or resetting is instant and zero-drop.
+   */
+  public async replaceHostVideoTrack(
+    streamId: string,
+    customMediaStreamTrack: MediaStreamTrack | null
+  ): Promise<boolean> {
+    const session = this.hostSessions.get(streamId);
+    if (!session || session.closed || !session.client) return false;
+    try {
+      const AgoraRTC = await this.loadAgoraSdk();
+      if (session.closed) return false;
+
+      if (customMediaStreamTrack && customMediaStreamTrack.readyState === 'live') {
+        const nextCustomTrack = AgoraRTC.createCustomVideoTrack({
+          mediaStreamTrack: customMediaStreamTrack,
+          optimizationMode: 'motion',
+        });
+        const prevPublished = session.customVideoTrack || session.localVideoTrack;
+        if (prevPublished) {
+          await session.client.unpublish([prevPublished]).catch(() => {});
+        }
+        if (session.customVideoTrack) {
+          try {
+            session.customVideoTrack.stop?.();
+            session.customVideoTrack.close?.();
+          } catch {
+            // ignore
+          }
+        }
+        session.customVideoTrack = nextCustomTrack;
+        if (!session.isVideoOn) {
+          await nextCustomTrack.setMuted?.(true)?.catch?.(() => {});
+        }
+        await session.client.publish([nextCustomTrack]);
+        return true;
+      }
+
+      // Revert back to raw camera track
+      if (session.customVideoTrack) {
+        const oldCustom = session.customVideoTrack;
+        session.customVideoTrack = null;
+        await session.client.unpublish([oldCustom]).catch(() => {});
+        try {
+          oldCustom.stop?.();
+          oldCustom.close?.();
+        } catch {
+          // ignore
+        }
+        if (session.localVideoTrack && !session.closed) {
+          await session.localVideoTrack.setMuted(!session.isVideoOn).catch(() => {});
+          await session.client.publish([session.localVideoTrack]).catch(() => {});
+        }
+      }
+      return true;
+    } catch (err) {
+      console.warn('[AgoraLiveEngine] replaceHostVideoTrack warning:', err);
+      return false;
+    }
+  }
+
   public async flipCamera(streamId: string): Promise<MediaStream | null> {
     const session = this.hostSessions.get(streamId);
     if (!session || session.closed) return null;
 
     const nextFacing: 'user' | 'environment' = session.facing === 'user' ? 'environment' : 'user';
     const AgoraRTC = await this.loadAgoraSdk();
+    const isPortraitViewport =
+      Capacitor.isNativePlatform() ||
+      (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
 
     const newVideoTrack = await AgoraRTC.createCameraVideoTrack({
       facingMode: nextFacing,
-      encoderConfig: Capacitor.isNativePlatform() ? '720p_1' : '720p_2',
+      encoderConfig: isPortraitViewport
+        ? {
+            width: 720,
+            height: 1280,
+            frameRate: Capacitor.isNativePlatform() ? 24 : 30,
+            bitrateMin: 600,
+            bitrateMax: 1800,
+          }
+        : '720p_2',
     });
 
     if (session.closed) {
@@ -425,6 +514,18 @@ class AgoraLiveEngine {
         // ignore
       }
       return null;
+    }
+
+    if (session.customVideoTrack) {
+      const oldCustom = session.customVideoTrack;
+      session.customVideoTrack = null;
+      await session.client.unpublish([oldCustom]).catch(() => {});
+      try {
+        oldCustom.stop?.();
+        oldCustom.close?.();
+      } catch {
+        // ignore
+      }
     }
 
     const oldVideoTrack = session.localVideoTrack;
@@ -488,6 +589,15 @@ class AgoraLiveEngine {
       if (session.localAudioTrack) {
         session.localAudioTrack.stop();
         session.localAudioTrack.close();
+      }
+    } catch {
+      // ignore
+    }
+    try {
+      if (session.customVideoTrack) {
+        session.customVideoTrack.stop?.();
+        session.customVideoTrack.close?.();
+        session.customVideoTrack = null;
       }
     } catch {
       // ignore

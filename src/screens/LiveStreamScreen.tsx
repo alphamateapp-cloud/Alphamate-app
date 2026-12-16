@@ -5,11 +5,13 @@ import { PullToRefresh, RefreshScopeButton } from '../components/common/PullToRe
 import { NetworkLatencyMonitor } from '../components/common/NetworkLatencyMonitor';
 import { VIRTUAL_GIFTS } from '../data/mockData';
 import { Gift } from '../types';
+import { CameraFilterOverlay } from '../components/stream/CameraFilterOverlay';
 import {
-  CameraFilterOverlay,
-  FilterPresetId,
-  CAMERA_FILTER_PRESETS,
-} from '../components/stream/CameraFilterOverlay';
+  DEFAULT_LIVE_BEAUTY_CONFIG,
+  LiveBeautyPipeline,
+  isBeautyConfigActive,
+  type LiveBeautyConfig,
+} from '../services/liveBeautyEngine';
 import { p2pStreamingEngine } from '../services/webrtcService';
 import { liveRtcRouter } from '../services/liveRtcRouter';
 import { VipAvatarFrame } from '../components/brand/VipAvatarFrame';
@@ -464,13 +466,17 @@ export const LiveStreamScreen: React.FC = () => {
     []
   );
 
-  // Host camera filters & settings (default to 'normal' on Android WebView to avoid per-frame
-  // OES->RGBA glCopyTexSubImage2D shader readbacks on Mali GPUs while live video initializes)
-  const [activeFilterPreset, setActiveFilterPreset] = useState<FilterPresetId>(() =>
-    Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android' ? 'normal' : 'neon'
-  );
-  const [filterIntensity, setFilterIntensity] = useState<number>(100);
+  // Host real-time GPU Beauty Engine & manual Camera Zoom (ALWAYS defaults to 100% Normal straight camera)
+  const [beautyConfig, setBeautyConfig] = useState<LiveBeautyConfig>(() => ({
+    ...DEFAULT_LIVE_BEAUTY_CONFIG,
+  }));
   const [showFilterDrawer, setShowFilterDrawer] = useState(false);
+  const [filterDrawerInitialTab, setFilterDrawerInitialTab] = useState<'beauty' | 'zoom'>('beauty');
+  const [isComparingOriginal, setIsComparingOriginal] = useState(false);
+  const [beautyMediaStream, setBeautyMediaStream] = useState<MediaStream | null>(null);
+  const [hostRawCameraTick, setHostRawCameraTick] = useState(0);
+  const beautyPipelineRef = useRef<LiveBeautyPipeline | null>(null);
+  const beautyPublishedTrackIdRef = useRef<string | null>(null);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showShareModal, setShowShareModal] = useState(false);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
@@ -760,8 +766,7 @@ export const LiveStreamScreen: React.FC = () => {
     setShowUserActionSheet(true);
   };
 
-  const currentPreset =
-    CAMERA_FILTER_PRESETS.find((p) => p.id === activeFilterPreset) || CAMERA_FILTER_PRESETS[0];
+  const isBeautyOrZoomActive = isBeautyConfigActive(beautyConfig);
 
   const commentsEndRef = useRef<HTMLDivElement>(null);
   const liveCommentInputRef = useRef<HTMLInputElement>(null);
@@ -1421,13 +1426,103 @@ export const LiveStreamScreen: React.FC = () => {
   const isCameraActive = activeRole === 'host' ? isHostVideoOn : isRemoteVideoOn;
   const isMicActive = activeRole === 'host' ? isHostMicOn : isRemoteMicOn;
 
-  // Keep remote, local host, and 1v1 partner video elements synchronized across Solo <-> 1v1 layout switches
+  // Reset beauty & zoom to 100% Normal straight camera whenever a new Solo Live session opens
+  useEffect(() => {
+    setBeautyConfig({ ...DEFAULT_LIVE_BEAUTY_CONFIG });
+    setIsComparingOriginal(false);
+    setBeautyMediaStream(null);
+    beautyPublishedTrackIdRef.current = null;
+    if (beautyPipelineRef.current) {
+      beautyPipelineRef.current.stop();
+    }
+  }, [activeStream?.id]);
+
+  // Real-time GPU Beauty & Camera Zoom Pipeline (zero overhead when Normal + 1.0x; publishes live to viewers when active)
+  useEffect(() => {
+    const streamId = activeStream?.id;
+    const rawStream = localHostStreamRef.current;
+    const effectiveConfig: LiveBeautyConfig = isComparingOriginal
+      ? {
+          ...DEFAULT_LIVE_BEAUTY_CONFIG,
+          zoom: beautyConfig.zoom,
+          panX: beautyConfig.panX,
+          panY: beautyConfig.panY,
+        }
+      : beautyConfig;
+
+    const shouldRun =
+      activeRole === 'host' &&
+      Boolean(streamId) &&
+      isHostVideoOn &&
+      Boolean(rawStream && rawStream.getVideoTracks()[0]?.readyState === 'live') &&
+      isBeautyConfigActive(effectiveConfig);
+
+    if (!shouldRun || !rawStream || !streamId) {
+      if (beautyPipelineRef.current?.isRunning()) {
+        beautyPipelineRef.current.stop();
+      }
+      if (beautyPublishedTrackIdRef.current && streamId) {
+        beautyPublishedTrackIdRef.current = null;
+        void liveRtcRouter.replaceHostVideoTrack(streamId, null).catch(() => {});
+      }
+      setBeautyMediaStream((prev) => (prev ? null : prev));
+      if (activeRole === 'host' && isHostVideoOn && hostVideoRef.current && rawStream) {
+        attachStreamToVideoSafely(hostVideoRef.current, rawStream, true);
+      }
+      return;
+    }
+
+    if (!beautyPipelineRef.current) {
+      beautyPipelineRef.current = new LiveBeautyPipeline();
+    }
+    const pipeline = beautyPipelineRef.current;
+    // Live shader uniforms update instantaneously with zero canvas restart or track drop
+    pipeline.updateConfig(effectiveConfig);
+
+    let cancelled = false;
+    void pipeline.start(rawStream, effectiveConfig).then((processedStream) => {
+      if (cancelled || !processedStream) return;
+      setBeautyMediaStream((prev) => (prev === processedStream ? prev : processedStream));
+      if (hostVideoRef.current) {
+        attachStreamToVideoSafely(hostVideoRef.current, processedStream, true);
+      }
+      const processedTrack = processedStream.getVideoTracks()[0] || null;
+      if (processedTrack && beautyPublishedTrackIdRef.current !== processedTrack.id) {
+        beautyPublishedTrackIdRef.current = processedTrack.id;
+        void liveRtcRouter.replaceHostVideoTrack(streamId, processedTrack).catch(() => {});
+      }
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    activeRole,
+    activeStream?.id,
+    isHostVideoOn,
+    beautyConfig,
+    isComparingOriginal,
+    hostRawCameraTick,
+    attachStreamToVideoSafely,
+  ]);
+
+  // Stop GPU beauty pipeline cleanly on unmount
+  useEffect(() => {
+    return () => {
+      beautyPipelineRef.current?.stop();
+      beautyPipelineRef.current = null;
+      beautyPublishedTrackIdRef.current = null;
+    };
+  }, []);
+
+  // Keep remote, local host (raw or GPU beauty), and 1v1 partner video elements synchronized across Solo <-> 1v1 layout switches
   useEffect(() => {
     if (activeRole === 'viewer' && isRemoteVideoOn && remoteVideoRef.current && (remoteMediaStream || remoteStreamRef.current)) {
       attachStreamToVideoSafely(remoteVideoRef.current, remoteMediaStream || remoteStreamRef.current, true);
     }
-    if (activeRole === 'host' && isHostVideoOn && hostVideoRef.current && localHostStreamRef.current) {
-      attachStreamToVideoSafely(hostVideoRef.current, localHostStreamRef.current, true);
+    const hostDisplayStream = beautyMediaStream || localHostStreamRef.current;
+    if (activeRole === 'host' && isHostVideoOn && hostVideoRef.current && hostDisplayStream) {
+      attachStreamToVideoSafely(hostVideoRef.current, hostDisplayStream, true);
     }
     if (isInCoHost1v1 && partnerIsVideoOn && partnerVideoRef.current && (partnerMediaStream || partnerStreamRef.current)) {
       attachStreamToVideoSafely(partnerVideoRef.current, partnerMediaStream || partnerStreamRef.current, true);
@@ -1439,6 +1534,7 @@ export const LiveStreamScreen: React.FC = () => {
     isInCoHost1v1,
     isMultiGuestStageActive,
     partnerIsVideoOn,
+    beautyMediaStream,
     remoteMediaStream,
     remoteTrackTick,
     partnerMediaStream,
@@ -2838,6 +2934,7 @@ export const LiveStreamScreen: React.FC = () => {
         earlyPublishedKey = key;
         localHostStreamRef.current = stream;
         setLocalHostMediaStream(stream);
+        setHostRawCameraTick((t) => t + 1);
         attachStreamToVideoSafely(hostVideoRef.current, stream, true);
         const streamPayload = {
           ...activeStream,
@@ -2905,6 +3002,7 @@ export const LiveStreamScreen: React.FC = () => {
               if (!isMounted) return;
               localHostStreamRef.current = stream;
               setLocalHostMediaStream(stream);
+              setHostRawCameraTick((t) => t + 1);
               attachStreamToVideoSafely(hostVideoRef.current, stream, true);
               setStreamStatus('live');
               setStreamError(null);
@@ -2982,6 +3080,8 @@ export const LiveStreamScreen: React.FC = () => {
       if (newStream) {
         localHostStreamRef.current = newStream;
         setLocalHostMediaStream(newStream);
+        beautyPublishedTrackIdRef.current = null;
+        setHostRawCameraTick((t) => t + 1);
         attachStreamToVideoSafely(hostVideoRef.current, newStream, true);
       }
       showToast(nextFacing === 'user' ? 'Front Camera 🤳' : 'Rear Camera 📷');
@@ -3860,11 +3960,6 @@ export const LiveStreamScreen: React.FC = () => {
                   className={`w-full h-full object-cover transition-transform duration-200 ${
                     facingMode === 'user' ? 'scale-x-[-1]' : 'scale-x-100'
                   } ${isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-                  style={
-                    currentPreset.id !== 'normal' && filterIntensity > 0
-                      ? { filter: currentPreset.cssFilter(filterIntensity) }
-                      : undefined
-                  }
                 />
               ) : (
                 <video
@@ -3879,17 +3974,8 @@ export const LiveStreamScreen: React.FC = () => {
               )}
 
               {isCameraActive && (
-                <>
-                  {/* Ambient gradient vignette & lightweight radial glow (zero Gaussian FBO blur) */}
-                  <div className="absolute inset-0 bg-gradient-to-t from-black via-black/25 to-black/60 pointer-events-none" />
-                  <div
-                    className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 rounded-full pointer-events-none"
-                    style={{
-                      background:
-                        'radial-gradient(circle, rgba(121, 40, 202, 0.24) 0%, rgba(121, 40, 202, 0) 70%)',
-                    }}
-                  />
-                </>
+                /* Clean neutral bottom/top edge readability gradient ONLY — zero pink or purple tint over the camera face */
+                <div className="absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/25 pointer-events-none" />
               )}
             </div>
 
@@ -4308,11 +4394,6 @@ export const LiveStreamScreen: React.FC = () => {
                       className={`w-full h-full object-cover ${
                         facingMode === 'user' ? 'scale-x-[-1]' : 'scale-x-100'
                       } ${meta.isVideoOn ? 'opacity-100' : 'opacity-0'}`}
-                      style={
-                        currentPreset.id !== 'normal' && filterIntensity > 0
-                          ? { filter: currentPreset.cssFilter(filterIntensity) }
-                          : undefined
-                      }
                     />
                   ) : (
                     <video
@@ -4400,17 +4481,13 @@ export const LiveStreamScreen: React.FC = () => {
             hostUser={activeStream.host}
             hostVideoStream={
               activeRole === 'host'
-                ? localHostMediaStream || localHostStreamRef.current
+                ? beautyMediaStream || localHostMediaStream || localHostStreamRef.current
                 : remoteMediaStream || remoteStreamRef.current
             }
             hostIsVideoOn={isCameraActive}
             hostIsMicOn={isMicActive}
             hostIsMirrored={activeRole === 'host' && facingMode === 'user'}
-            hostVideoFilterStyle={
-              activeRole === 'host' && currentPreset.id !== 'normal' && filterIntensity > 0
-                ? { filter: currentPreset.cssFilter(filterIntensity) }
-                : undefined
-            }
+            hostVideoFilterStyle={undefined}
             hostGiftCoinsReceived={hostGiftCoinsReceived}
             guests={liveGuests}
             currentUserId={myEffectiveUid}
@@ -5057,18 +5134,21 @@ export const LiveStreamScreen: React.FC = () => {
 
             {/* Bottom Row: 6 Direct Host Action Buttons — Compact & Mobile-fitting */}
             <div className="grid grid-cols-6 gap-1 w-full">
-              {/* 1. Camera Color Grading Filter Button */}
+              {/* 1. Real-Time GPU Beauty Engine & Zoom Studio Button */}
               <button
-                onClick={() => setShowFilterDrawer(true)}
+                onClick={() => {
+                  setFilterDrawerInitialTab('beauty');
+                  setShowFilterDrawer(true);
+                }}
                 className={`h-8.5 rounded-lg border flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer min-w-0 ${
-                  activeFilterPreset !== 'normal'
-                    ? 'bg-gradient-to-tr from-[#7928CA] to-[#EC4899] border-[#EC4899] text-white shadow-md'
+                  isBeautyOrZoomActive
+                    ? 'bg-gradient-to-tr from-amber-500 to-pink-500 border-amber-300 text-black shadow-md'
                     : 'bg-black/65 backdrop-blur-md border-white/15 text-zinc-300 hover:text-white'
                 }`}
-                title="Filters"
+                title="Beauty Engine & Zoom"
               >
-                <Wand2 className="w-3 h-3 text-[#EC4899]" />
-                <span className="text-[7.5px] font-bold tracking-tight truncate max-w-full">Filter</span>
+                <Wand2 className={`w-3 h-3 ${isBeautyOrZoomActive ? 'text-black' : 'text-amber-300'}`} />
+                <span className="text-[7.5px] font-bold tracking-tight truncate max-w-full">Beauty</span>
               </button>
 
               {/* 2. Cam On / Off Toggle Button */}
@@ -5242,11 +5322,105 @@ export const LiveStreamScreen: React.FC = () => {
                 </button>
               </div>
 
+              {/* Manual Camera Zoom & Framing Adjustment */}
+              <div className="p-3 rounded-xl bg-[#110A22] space-y-2.5 border border-white/5">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-white">Camera Zoom (Straight = 1.0x)</span>
+                  <div className="flex items-center gap-1.5">
+                    <span className="px-2 py-0.5 rounded-md bg-cyan-500/20 text-cyan-200 text-[11px] font-mono font-bold border border-cyan-400/30">
+                      {beautyConfig.zoom.toFixed(2)}x
+                    </span>
+                    {beautyConfig.zoom > 1.01 && (
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setBeautyConfig((prev) => ({ ...prev, zoom: 1.0, panX: 0, panY: 0 }))
+                        }
+                        className="px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-bold text-zinc-200 cursor-pointer"
+                      >
+                        Reset
+                      </button>
+                    )}
+                  </div>
+                </div>
+                <input
+                  type="range"
+                  min={1.0}
+                  max={3.0}
+                  step={0.05}
+                  value={beautyConfig.zoom}
+                  onChange={(e) => {
+                    const nextZoom = Number(e.target.value);
+                    setBeautyConfig((prev) => ({
+                      ...prev,
+                      zoom: nextZoom,
+                      panX: nextZoom <= 1.01 ? 0 : prev.panX,
+                      panY: nextZoom <= 1.01 ? 0 : prev.panY,
+                    }));
+                  }}
+                  className="w-full h-2 bg-white/15 rounded-lg appearance-none cursor-pointer accent-cyan-400"
+                />
+                {beautyConfig.zoom > 1.01 && (
+                  <div className="grid grid-cols-2 gap-2.5 pt-1">
+                    <div>
+                      <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                        <span>Left ↔ Right</span>
+                        <span className="font-mono">{Math.round(beautyConfig.panX * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.05}
+                        value={beautyConfig.panX}
+                        onChange={(e) =>
+                          setBeautyConfig((prev) => ({ ...prev, panX: Number(e.target.value) }))
+                        }
+                        className="w-full h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer accent-purple-400"
+                      />
+                    </div>
+                    <div>
+                      <div className="flex justify-between text-[10px] text-zinc-400 mb-0.5">
+                        <span>Down ↕ Up</span>
+                        <span className="font-mono">{Math.round(beautyConfig.panY * 100)}%</span>
+                      </div>
+                      <input
+                        type="range"
+                        min={-1}
+                        max={1}
+                        step={0.05}
+                        value={beautyConfig.panY}
+                        onChange={(e) =>
+                          setBeautyConfig((prev) => ({ ...prev, panY: Number(e.target.value) }))
+                        }
+                        className="w-full h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer accent-purple-400"
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Quick Open Beauty Engine */}
+              <div className="flex items-center justify-between p-3 rounded-xl bg-[#110A22]">
+                <span className="text-xs text-white">Beauty Engine</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowSettingsModal(false);
+                    setFilterDrawerInitialTab('beauty');
+                    setShowFilterDrawer(true);
+                  }}
+                  className="px-3 py-1 rounded-lg bg-amber-400/20 border border-amber-400/40 text-xs font-bold text-amber-200 cursor-pointer"
+                >
+                  {beautyConfig.presetId === 'normal' ? 'Normal (Open)' : 'Customize'}
+                </button>
+              </div>
+
               {/* Video Resolution */}
               <div className="flex items-center justify-between p-3 rounded-xl bg-[#110A22]">
                 <span className="text-xs text-white">Stream Quality</span>
                 <span className="px-2.5 py-1 rounded-lg bg-emerald-500/20 text-emerald-300 text-xs font-bold border border-emerald-500/30">
-                  1080p 60FPS
+                  720p HD Portrait
                 </span>
               </div>
 
@@ -5269,14 +5443,22 @@ export const LiveStreamScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Camera Filter Overlay & Color Grading Drawer */}
+      {/* Real-Time GPU Beauty Engine & Camera Zoom Studio Drawer */}
       <CameraFilterOverlay
-        activePresetId={activeFilterPreset}
-        intensity={filterIntensity}
+        config={beautyConfig}
         isOverlayOpen={showFilterDrawer}
-        onSelectPreset={(presetId) => setActiveFilterPreset(presetId)}
-        onChangeIntensity={(val) => setFilterIntensity(val)}
-        onClose={() => setShowFilterDrawer(false)}
+        initialTab={filterDrawerInitialTab}
+        isComparingOriginal={isComparingOriginal}
+        onChangeConfig={(next) => setBeautyConfig(next)}
+        onCompareOriginalChange={(comparing) => setIsComparingOriginal(comparing)}
+        onOpenDrawer={() => {
+          setFilterDrawerInitialTab('beauty');
+          setShowFilterDrawer(true);
+        }}
+        onClose={() => {
+          setIsComparingOriginal(false);
+          setShowFilterDrawer(false);
+        }}
       />
 
       {/* Master User Action Sheet Modal for Viewers & Comments */}

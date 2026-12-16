@@ -1271,24 +1271,33 @@ class RealtimeSfuStreamingEngine {
 
     const isAndroidNative =
       Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
+    const isPortraitViewport =
+      isAndroidNative ||
+      (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
 
     const constraints: MediaStreamConstraints = {
       video: adaptiveGuestProfile
+        ? isPortraitViewport
+          ? {
+              // Adaptive multi-guest portrait profile for smooth 4G/5G 1+8 grid streaming
+              facingMode: { ideal: facing },
+              width: { ideal: 360, max: 480 },
+              height: { ideal: 640, max: 640 },
+              frameRate: { ideal: 20, max: 24 },
+            }
+          : {
+              facingMode: { ideal: facing },
+              width: { ideal: 480, max: 640 },
+              height: { ideal: 360, max: 480 },
+              frameRate: { ideal: 20, max: 24 },
+            }
+        : isPortraitViewport
         ? {
-            // Adaptive multi-guest profile for smooth 4G/5G 1+8 grid streaming & battery efficiency
-            facingMode: { ideal: facing },
-            width: { ideal: 480, max: 640 },
-            height: { ideal: 360, max: 480 },
-            frameRate: { ideal: 20, max: 24 },
-          }
-        : isAndroidNative
-        ? {
-            // Mali-G52 / MediaTek Android 11 safe HD profile: avoids 1080p@60fps OES buffer
-            // oversubscription and glCopyTexSubImage2D crashes during live video startup.
+            // Natural straight 9:16 portrait framing (no accidental landscape crop-zoom)
             facingMode: { ideal: facing },
             width: { ideal: 720, max: 1280 },
-            height: { ideal: 1280, max: 1280 },
-            frameRate: { ideal: 24, max: 30 },
+            height: { ideal: 1280, max: 1920 },
+            frameRate: { ideal: isAndroidNative ? 24 : 30, max: 30 },
           }
         : {
             facingMode: { ideal: facing },
@@ -1501,6 +1510,41 @@ class RealtimeSfuStreamingEngine {
     }
 
     return this.getLocalMediaStream(nextFacing, !this.isMuted);
+  }
+
+  /**
+   * Swaps the outbound Cloudflare SFU video track via RTCRtpSender.replaceTrack
+   * so viewers receive the Host's real-time GPU beauty & zoom stream with zero disconnect.
+   * Passing null restores the raw camera track cleanly.
+   */
+  public async replaceHostVideoTrack(
+    streamId: string,
+    customVideoTrack: MediaStreamTrack | null
+  ): Promise<boolean> {
+    const hostSession = this.hostSfuSessions.get(streamId);
+    if (!hostSession || !hostSession.pc) return false;
+    try {
+      const videoSender = hostSession.pc
+        .getSenders()
+        .find((s: RTCRtpSender) => s.track?.kind === 'video' || (!s.track && s.dtmf === null));
+      if (!videoSender) return false;
+
+      if (customVideoTrack && customVideoTrack.readyState === 'live') {
+        customVideoTrack.enabled = hostSession.isVideoOn;
+        await videoSender.replaceTrack(customVideoTrack);
+        return true;
+      }
+
+      const rawTrack = hostSession.stream.getVideoTracks()[0] || null;
+      if (rawTrack && rawTrack.readyState === 'live') {
+        rawTrack.enabled = hostSession.isVideoOn;
+        await videoSender.replaceTrack(rawTrack);
+      }
+      return true;
+    } catch (err) {
+      console.warn('[Live SFU] replaceHostVideoTrack warning:', err);
+      return false;
+    }
   }
 
   public getFacingMode(): 'user' | 'environment' {
