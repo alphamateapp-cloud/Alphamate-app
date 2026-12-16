@@ -5587,67 +5587,57 @@ function readTrackDimensions(track) {
 		const s = typeof track.getSettings === "function" ? track.getSettings() : {};
 		return {
 			w: typeof s.width === "number" && Number.isFinite(s.width) ? s.width : 0,
-			h: typeof s.height === "number" && Number.isFinite(s.height) ? s.height : 0
+			h: typeof s.height === "number" && Number.isFinite(s.height) ? s.height : 0,
+			resizeMode: typeof s.resizeMode === "string" ? s.resizeMode : ""
 		};
 	} catch {
 		return {
 			w: 0,
-			h: 0
+			h: 0,
+			resizeMode: ""
 		};
 	}
 }
 /**
-* Guarantees a true vertical portrait camera track (height > width) on portrait mobile phones
-* AND resets hardware optical zoom to its widest lens (`capabilities.zoom.min`).
-*
-* Why this matters on Android Chrome / WebView:
-* Many Android Camera2 HALs invert width/height constraints in portrait mode and return a
-* 4:3 or 16:9 LANDSCAPE frame (e.g. 960x720 or 640x480) instead of portrait (720x1280).
-* Displaying a landscape track inside a tall 9:20 phone screen with `object-cover` causes
-* 3x–4x forced zoom, while `object-contain` creates huge black bars top & bottom.
-* Fixing the track to true vertical portrait delivers FULL-SCREEN VERTICAL video with
-* natural, wide, zero-zoom framing (identical to TikTok Live / Instagram Live).
+* Ensures portrait mobile cameras capture true full-sensor vertical portrait (`3:4`, 720x960)
+* instead of 16:9 EIS-cropped video or 4:3 landscape, AND locks hardware optical zoom
+* to its widest possible lens (`capabilities.zoom.min`).
 */
 async function resetCameraTrackToWidestFov(streamOrTrack, options) {
 	if (!streamOrTrack) return {
 		width: 0,
 		height: 0,
-		isPortrait: false
+		isPortrait: false,
+		resizeMode: ""
 	};
 	const videoTrack = "getVideoTracks" in streamOrTrack ? streamOrTrack.getVideoTracks()[0] : streamOrTrack;
 	if (!videoTrack || videoTrack.readyState !== "live") return {
 		width: 0,
 		height: 0,
-		isPortrait: false
+		isPortrait: false,
+		resizeMode: ""
 	};
 	const isPortraitViewport = options?.isPortraitViewport ?? (typeof window !== "undefined" && window.innerHeight > window.innerWidth);
 	const isGuest = Boolean(options?.isGuest);
 	let dims = readTrackDimensions(videoTrack);
 	if (isPortraitViewport && typeof videoTrack.applyConstraints === "function" && (dims.w === 0 || dims.h === 0 || dims.w >= dims.h)) {
-		const portraitAttempts = [
+		const attempts = [
 			{
-				aspectRatio: { ideal: typeof window !== "undefined" && window.innerHeight > 0 ? Math.max(.48, Math.min(.6, window.innerWidth / window.innerHeight)) : 9 / 16 },
+				aspectRatio: { ideal: 3 / 4 },
+				width: { ideal: isGuest ? 480 : 720 },
+				height: { ideal: isGuest ? 640 : 960 }
+			},
+			{
+				aspectRatio: { ideal: 9 / 16 },
 				width: { ideal: isGuest ? 480 : 720 },
 				height: { ideal: isGuest ? 854 : 1280 }
 			},
 			{
-				width: { ideal: isGuest ? 854 : 1280 },
+				width: { ideal: isGuest ? 640 : 960 },
 				height: { ideal: isGuest ? 480 : 720 }
-			},
-			{
-				aspectRatio: {
-					max: .78,
-					ideal: 9 / 16
-				},
-				width: { ideal: isGuest ? 480 : 720 },
-				height: { ideal: isGuest ? 854 : 1280 }
-			},
-			{
-				width: { ideal: isGuest ? 640 : 1280 },
-				height: { ideal: isGuest ? 480 : 960 }
 			}
 		];
-		for (const attempt of portraitAttempts) try {
+		for (const attempt of attempts) try {
 			await videoTrack.applyConstraints(attempt);
 			dims = readTrackDimensions(videoTrack);
 			if (dims.h > dims.w && dims.w > 0) break;
@@ -5661,33 +5651,30 @@ async function resetCameraTrackToWidestFov(streamOrTrack, options) {
 	return {
 		width: dims.w,
 		height: dims.h,
-		isPortrait: dims.h > dims.w
+		isPortrait: dims.h > dims.w,
+		resizeMode: dims.resizeMode
 	};
 }
 /**
-* Fallback camera capture specifically for portrait mobile browsers where an SDK's default
-* getUserMedia call (without aspectRatio) locks the camera into 4:3 landscape.
-* Tests portrait-enforced getUserMedia constraints and returns a live vertical track if acquired.
+* Captures a clean, wide vertical portrait camera track (3:4 native sensor ratio 720x960 first
+* to avoid Android 16:9 EIS crop-zoom, falling back to 9:16 portrait) with widest optical lens.
 */
 async function captureTruePortraitCameraTrack(facing, options) {
 	if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return null;
 	const isGuest = Boolean(options?.isGuest);
 	const candidates = [{
 		facingMode: { ideal: facing },
-		aspectRatio: {
-			max: .78,
-			ideal: 9 / 16
-		},
+		aspectRatio: { ideal: 3 / 4 },
 		width: { ideal: isGuest ? 480 : 720 },
-		height: { ideal: isGuest ? 854 : 1280 },
+		height: { ideal: isGuest ? 640 : 960 },
 		frameRate: {
 			ideal: isGuest ? 24 : 30,
 			max: 30
 		}
 	}, {
 		facingMode: { ideal: facing },
-		width: { ideal: isGuest ? 854 : 1280 },
-		height: { ideal: isGuest ? 480 : 720 },
+		width: { ideal: isGuest ? 480 : 720 },
+		height: { ideal: isGuest ? 854 : 1280 },
 		frameRate: {
 			ideal: isGuest ? 24 : 30,
 			max: 30
@@ -5699,11 +5686,11 @@ async function captureTruePortraitCameraTrack(facing, options) {
 			audio: false
 		})).getVideoTracks()[0];
 		if (!track) continue;
-		if ((await resetCameraTrackToWidestFov(track, {
+		await resetCameraTrackToWidestFov(track, {
 			isPortraitViewport: true,
 			isGuest
-		})).isPortrait) return track;
-		track.stop();
+		});
+		return track;
 	} catch {}
 	return null;
 }
@@ -6894,15 +6881,9 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 		const constraints = {
 			video: adaptiveGuestProfile ? isPortraitViewport ? {
 				facingMode: { ideal: facing },
-				aspectRatio: { ideal: 9 / 16 },
-				width: {
-					ideal: 480,
-					max: 720
-				},
-				height: {
-					ideal: 854,
-					max: 1280
-				},
+				aspectRatio: { ideal: 3 / 4 },
+				width: { ideal: 480 },
+				height: { ideal: 640 },
 				frameRate: {
 					ideal: 20,
 					max: 24
@@ -6923,15 +6904,9 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 				}
 			} : isPortraitViewport ? {
 				facingMode: { ideal: facing },
-				aspectRatio: { ideal: 9 / 16 },
-				width: {
-					ideal: 720,
-					max: 1080
-				},
-				height: {
-					ideal: 1280,
-					max: 1920
-				},
+				aspectRatio: { ideal: 3 / 4 },
+				width: { ideal: 720 },
+				height: { ideal: 960 },
 				frameRate: {
 					ideal: isAndroidNative ? 24 : 30,
 					max: 30
@@ -7029,15 +7004,9 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 			const isPortraitViewport = isAndroidNative || typeof window !== "undefined" && window.innerHeight > window.innerWidth;
 			const videoConstraints = isPortraitViewport ? {
 				facingMode: { ideal: nextFacing },
-				aspectRatio: { ideal: 9 / 16 },
-				width: {
-					ideal: 720,
-					max: 1080
-				},
-				height: {
-					ideal: 1280,
-					max: 1920
-				},
+				aspectRatio: { ideal: 3 / 4 },
+				width: { ideal: 720 },
+				height: { ideal: 960 },
 				frameRate: {
 					ideal: isAndroidNative ? 24 : 30,
 					max: 30
@@ -11674,39 +11643,35 @@ var AgoraLiveEngine = class {
 				const isPortraitViewport = Capacitor.isNativePlatform() || typeof window !== "undefined" && window.innerHeight > window.innerWidth;
 				const encoderConfig = isGuestPublisher ? isPortraitViewport ? {
 					width: 480,
-					height: 854,
+					height: 640,
 					frameRate: 24,
 					bitrateMin: 300,
 					bitrateMax: 850
 				} : "480p_4" : isPortraitViewport ? {
 					width: 720,
-					height: 1280,
+					height: 960,
 					frameRate: Capacitor.isNativePlatform() ? 24 : 30,
 					bitrateMin: 800,
 					bitrateMax: 2e3
 				} : "720p_2";
-				localVideoTrack = await AgoraRTC.createCameraVideoTrack({
-					facingMode: facing,
-					encoderConfig
-				});
-				const fovResult = await resetCameraTrackToWidestFov(localVideoTrack?.getMediaStreamTrack?.(), {
-					isPortraitViewport,
-					isGuest: isGuestPublisher
-				});
-				if (isPortraitViewport && !fovResult.isPortrait) {
-					const portraitRawTrack = await captureTruePortraitCameraTrack(facing, { isGuest: isGuestPublisher });
-					if (portraitRawTrack) {
-						try {
-							localVideoTrack?.stop?.();
-							localVideoTrack?.close?.();
-						} catch {}
-						localVideoTrack = AgoraRTC.createCustomVideoTrack({
-							mediaStreamTrack: portraitRawTrack,
-							bitrateMin: isGuestPublisher ? 300 : 800,
-							bitrateMax: isGuestPublisher ? 850 : 2e3,
-							optimizationMode: "detail"
-						});
-					}
+				if (isPortraitViewport) {
+					const uncroppedTrack = await captureTruePortraitCameraTrack(facing, { isGuest: isGuestPublisher });
+					if (uncroppedTrack) localVideoTrack = AgoraRTC.createCustomVideoTrack({
+						mediaStreamTrack: uncroppedTrack,
+						bitrateMin: isGuestPublisher ? 300 : 800,
+						bitrateMax: isGuestPublisher ? 850 : 2e3,
+						optimizationMode: "detail"
+					});
+				}
+				if (!localVideoTrack) {
+					localVideoTrack = await AgoraRTC.createCameraVideoTrack({
+						facingMode: facing,
+						encoderConfig
+					});
+					await resetCameraTrackToWidestFov(localVideoTrack?.getMediaStreamTrack?.(), {
+						isPortraitViewport,
+						isGuest: isGuestPublisher
+					});
 				}
 			} catch (videoErr) {
 				console.warn("[AgoraLiveEngine] Camera capture warning:", videoErr);
@@ -11844,33 +11809,40 @@ var AgoraLiveEngine = class {
 		const isPortraitViewport = Capacitor.isNativePlatform() || typeof window !== "undefined" && window.innerHeight > window.innerWidth;
 		const flipEncoderConfig = isPortraitViewport ? {
 			width: 720,
-			height: 1280,
+			height: 960,
 			frameRate: Capacitor.isNativePlatform() ? 24 : 30,
 			bitrateMin: 800,
 			bitrateMax: 2e3
 		} : "720p_2";
-		let newVideoTrack = await AgoraRTC.createCameraVideoTrack({
-			facingMode: nextFacing,
-			encoderConfig: flipEncoderConfig
-		});
-		const flipFovResult = await resetCameraTrackToWidestFov(newVideoTrack?.getMediaStreamTrack?.(), {
-			isPortraitViewport,
-			isGuest: false
-		});
-		if (isPortraitViewport && !flipFovResult.isPortrait) {
-			const portraitRawTrack = await captureTruePortraitCameraTrack(nextFacing, { isGuest: false });
-			if (portraitRawTrack) {
-				try {
-					newVideoTrack?.stop?.();
-					newVideoTrack?.close?.();
-				} catch {}
-				newVideoTrack = AgoraRTC.createCustomVideoTrack({
-					mediaStreamTrack: portraitRawTrack,
-					bitrateMin: 800,
-					bitrateMax: 2e3,
-					optimizationMode: "detail"
-				});
-			}
+		const oldVideoTrack = session.localVideoTrack;
+		const isAndroid = Capacitor.getPlatform() === "android" || typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent || "");
+		if (isAndroid && oldVideoTrack) {
+			await session.client.unpublish([oldVideoTrack]).catch(() => {});
+			try {
+				oldVideoTrack.stop();
+				oldVideoTrack.close();
+			} catch {}
+			session.localVideoTrack = null;
+		}
+		let newVideoTrack = null;
+		if (isPortraitViewport) {
+			const uncroppedTrack = await captureTruePortraitCameraTrack(nextFacing, { isGuest: false });
+			if (uncroppedTrack) newVideoTrack = AgoraRTC.createCustomVideoTrack({
+				mediaStreamTrack: uncroppedTrack,
+				bitrateMin: 800,
+				bitrateMax: 2e3,
+				optimizationMode: "detail"
+			});
+		}
+		if (!newVideoTrack) {
+			newVideoTrack = await AgoraRTC.createCameraVideoTrack({
+				facingMode: nextFacing,
+				encoderConfig: flipEncoderConfig
+			});
+			await resetCameraTrackToWidestFov(newVideoTrack?.getMediaStreamTrack?.(), {
+				isPortraitViewport,
+				isGuest: false
+			});
 		}
 		if (session.closed) {
 			try {
@@ -11888,8 +11860,7 @@ var AgoraLiveEngine = class {
 				oldCustom.close?.();
 			} catch {}
 		}
-		const oldVideoTrack = session.localVideoTrack;
-		if (oldVideoTrack) {
+		if (!isAndroid && oldVideoTrack) {
 			await session.client.unpublish([oldVideoTrack]).catch(() => {});
 			try {
 				oldVideoTrack.stop();

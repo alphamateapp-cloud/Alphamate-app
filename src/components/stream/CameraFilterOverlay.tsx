@@ -345,7 +345,7 @@ export const CameraFilterOverlay: React.FC<CameraFilterOverlayProps> = ({
             ) : (
               /* TAB 2: MANUAL CAMERA ZOOM & FRAMING ADJUSTMENT */
               <div className="pt-3.5 space-y-3">
-                {/* Camera Frame Mode: Full Vertical (default TikTok-style) vs Fit Frame */}
+                {/* Camera Frame Mode: Full Screen (default live view) vs Fit Frame */}
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
@@ -356,7 +356,7 @@ export const CameraFilterOverlay: React.FC<CameraFilterOverlayProps> = ({
                         : 'bg-white/6 text-zinc-300 border-white/10 hover:bg-white/12'
                     }`}
                   >
-                    Full Vertical
+                    Full Screen
                   </button>
                   <button
                     type="button"

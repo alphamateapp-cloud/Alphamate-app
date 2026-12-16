@@ -1426,7 +1426,7 @@ export const LiveStreamScreen: React.FC = () => {
   const isCameraActive = activeRole === 'host' ? isHostVideoOn : isRemoteVideoOn;
   const isMicActive = activeRole === 'host' ? isHostMicOn : isRemoteMicOn;
 
-  // Reset beauty & zoom to 100% Normal straight camera whenever a new Solo Live session opens
+  // Reset beauty & zoom whenever a new Solo Live session opens so camera always starts in straight Normal full-screen mode
   useEffect(() => {
     setBeautyConfig({ ...DEFAULT_LIVE_BEAUTY_CONFIG });
     setIsComparingOriginal(false);
@@ -1516,10 +1516,11 @@ export const LiveStreamScreen: React.FC = () => {
     };
   }, []);
 
-  // Keep remote, local host (raw or GPU beauty), and 1v1 partner video elements synchronized across Solo <-> 1v1 layout switches
+  // Keep remote, local host (raw or GPU beauty), and 1v1 partner video elements synchronized
   useEffect(() => {
-    if (activeRole === 'viewer' && isRemoteVideoOn && remoteVideoRef.current && (remoteMediaStream || remoteStreamRef.current)) {
-      attachStreamToVideoSafely(remoteVideoRef.current, remoteMediaStream || remoteStreamRef.current, true);
+    const activeViewerStream = remoteMediaStream || remoteStreamRef.current;
+    if (activeRole === 'viewer' && isRemoteVideoOn && remoteVideoRef.current && activeViewerStream) {
+      attachStreamToVideoSafely(remoteVideoRef.current, activeViewerStream, true);
     }
     const hostDisplayStream = beautyMediaStream || localHostStreamRef.current;
     if (activeRole === 'host' && isHostVideoOn && hostVideoRef.current && hostDisplayStream) {
@@ -1534,6 +1535,7 @@ export const LiveStreamScreen: React.FC = () => {
     isRemoteVideoOn,
     isInCoHost1v1,
     isMultiGuestStageActive,
+    hostRawCameraTick,
     partnerIsVideoOn,
     beautyMediaStream,
     remoteMediaStream,
@@ -3951,7 +3953,7 @@ export const LiveStreamScreen: React.FC = () => {
           <>
             {/* Single stable <video> surface per role — prevents Android WebView GPU texture thrashing
                 and SurfaceTexture corruption when camera toggles off/on or during initial stream load */}
-            <div className="relative w-full h-full flex items-center justify-center bg-black">
+            <div className="relative w-full h-full flex items-center justify-center bg-black overflow-hidden">
               {activeRole === 'host' ? (
                 <video
                   ref={hostVideoRef}
@@ -5329,26 +5331,26 @@ export const LiveStreamScreen: React.FC = () => {
               <div className="p-3 rounded-xl bg-[#110A22] space-y-2.5 border border-white/5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-white">Camera Framing</span>
-                  <div className="grid grid-cols-2 gap-1">
+                  <div className="grid grid-cols-2 gap-1.5">
                     <button
                       type="button"
                       onClick={() =>
                         setBeautyConfig((prev) => ({ ...prev, fitMode: 'fill' }))
                       }
-                      className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${
                         beautyConfig.fitMode !== 'wide'
                           ? 'bg-cyan-500/25 border-cyan-400 text-white'
                           : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
                       }`}
                     >
-                      Full Vertical
+                      Full Screen
                     </button>
                     <button
                       type="button"
                       onClick={() =>
                         setBeautyConfig((prev) => ({ ...prev, fitMode: 'wide' }))
                       }
-                      className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${
+                      className={`px-2.5 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${
                         beautyConfig.fitMode === 'wide'
                           ? 'bg-cyan-500/25 border-cyan-400 text-white'
                           : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
@@ -5365,7 +5367,7 @@ export const LiveStreamScreen: React.FC = () => {
                     <span className="px-2 py-0.5 rounded-md bg-cyan-500/20 text-cyan-200 text-[11px] font-mono font-bold border border-cyan-400/30">
                       {beautyConfig.zoom.toFixed(2)}x
                     </span>
-                    {(beautyConfig.zoom > 1.01 || beautyConfig.fitMode === 'wide') && (
+                    {(beautyConfig.zoom > 1.01 || beautyConfig.fitMode !== 'fill') && (
                       <button
                         type="button"
                         onClick={() =>

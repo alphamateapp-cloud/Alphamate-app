@@ -1280,11 +1280,11 @@ class RealtimeSfuStreamingEngine {
       video: adaptiveGuestProfile
         ? isPortraitViewport
           ? {
-              // Full vertical 9:16 portrait profile for guests
+              // Full-sensor 3:4 vertical portrait (avoids 16:9 EIS zoom & landscape bars)
               facingMode: { ideal: facing },
-              aspectRatio: { ideal: 9 / 16 },
-              width: { ideal: 480, max: 720 },
-              height: { ideal: 854, max: 1280 },
+              aspectRatio: { ideal: 3 / 4 },
+              width: { ideal: 480 },
+              height: { ideal: 640 },
               frameRate: { ideal: 20, max: 24 },
             }
           : {
@@ -1295,12 +1295,11 @@ class RealtimeSfuStreamingEngine {
             }
         : isPortraitViewport
         ? {
-            // Full vertical 9:16 portrait framing (720x1280) with explicit portrait aspectRatio
-            // so Android Chrome delivers a true vertical stream instead of 4:3 landscape
+            // Full-sensor 3:4 vertical portrait (720x960) — widest vertical mobile view with zero EIS crop-zoom
             facingMode: { ideal: facing },
-            aspectRatio: { ideal: 9 / 16 },
-            width: { ideal: 720, max: 1080 },
-            height: { ideal: 1280, max: 1920 },
+            aspectRatio: { ideal: 3 / 4 },
+            width: { ideal: 720 },
+            height: { ideal: 960 },
             frameRate: { ideal: isAndroidNative ? 24 : 30, max: 30 },
           }
         : {
@@ -1422,11 +1421,11 @@ class RealtimeSfuStreamingEngine {
         (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
       const videoConstraints: MediaTrackConstraints = isPortraitViewport
         ? {
-            // Full vertical 9:16 portrait framing with explicit portrait aspectRatio
+            // Full-sensor 3:4 vertical portrait (720x960) — widest vertical view with zero EIS crop-zoom
             facingMode: { ideal: nextFacing },
-            aspectRatio: { ideal: 9 / 16 },
-            width: { ideal: 720, max: 1080 },
-            height: { ideal: 1280, max: 1920 },
+            aspectRatio: { ideal: 3 / 4 },
+            width: { ideal: 720 },
+            height: { ideal: 960 },
             frameRate: { ideal: isAndroidNative ? 24 : 30, max: 30 },
           }
         : {
