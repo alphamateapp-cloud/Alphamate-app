@@ -1280,10 +1280,11 @@ class RealtimeSfuStreamingEngine {
       video: adaptiveGuestProfile
         ? isPortraitViewport
           ? {
-              // Full-sensor 3:4 portrait profile for guests (wide natural FOV, zero crop-zoom)
+              // Full vertical 9:16 portrait profile for guests
               facingMode: { ideal: facing },
-              width: { ideal: 480, max: 640 },
-              height: { ideal: 640, max: 800 },
+              aspectRatio: { ideal: 9 / 16 },
+              width: { ideal: 480, max: 720 },
+              height: { ideal: 854, max: 1280 },
               frameRate: { ideal: 20, max: 24 },
             }
           : {
@@ -1294,10 +1295,12 @@ class RealtimeSfuStreamingEngine {
             }
         : isPortraitViewport
         ? {
-            // Native full-sensor 3:4 portrait framing (720x960) — eliminates Android Camera2 9:16 digital crop-zoom
+            // Full vertical 9:16 portrait framing (720x1280) with explicit portrait aspectRatio
+            // so Android Chrome delivers a true vertical stream instead of 4:3 landscape
             facingMode: { ideal: facing },
-            width: { ideal: 720, max: 1200 },
-            height: { ideal: 960, max: 1600 },
+            aspectRatio: { ideal: 9 / 16 },
+            width: { ideal: 720, max: 1080 },
+            height: { ideal: 1280, max: 1920 },
             frameRate: { ideal: isAndroidNative ? 24 : 30, max: 30 },
           }
         : {
@@ -1317,7 +1320,10 @@ class RealtimeSfuStreamingEngine {
 
     try {
       const stream = await this.requestMediaWithTimeout(constraints, 12000, 'Camera and microphone');
-      await resetCameraTrackToWidestFov(stream);
+      await resetCameraTrackToWidestFov(stream, {
+        isPortraitViewport,
+        isGuest: adaptiveGuestProfile,
+      });
       this.localStream = stream;
       if (this.isVideoPaused) stream.getVideoTracks().forEach((t) => (t.enabled = false));
       if (this.isMuted) stream.getAudioTracks().forEach((t) => (t.enabled = false));
@@ -1416,17 +1422,17 @@ class RealtimeSfuStreamingEngine {
         (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
       const videoConstraints: MediaTrackConstraints = isPortraitViewport
         ? {
-            // Native 3:4 portrait uses the full wide camera sensor on Android/mobile
-            // instead of 9:16 center-crop zoom.
+            // Full vertical 9:16 portrait framing with explicit portrait aspectRatio
             facingMode: { ideal: nextFacing },
-            width: { ideal: 720, max: 1200 },
-            height: { ideal: 960, max: 1600 },
-            frameRate: { ideal: 24, max: 30 },
+            aspectRatio: { ideal: 9 / 16 },
+            width: { ideal: 720, max: 1080 },
+            height: { ideal: 1280, max: 1920 },
+            frameRate: { ideal: isAndroidNative ? 24 : 30, max: 30 },
           }
         : {
             facingMode: { ideal: nextFacing },
             width: { ideal: 1280, max: 1920 },
-            height: { ideal: 960, max: 1440 },
+            height: { ideal: 720, max: 1080 },
             frameRate: { ideal: 30, max: 60 },
           };
 
@@ -1465,7 +1471,7 @@ class RealtimeSfuStreamingEngine {
               8000,
               'Previous camera'
             );
-            await resetCameraTrackToWidestFov(restored);
+            await resetCameraTrackToWidestFov(restored, { isPortraitViewport });
             const restoredTrack = restored.getVideoTracks()[0];
             if (restoredTrack) {
               restoredTrack.enabled = hostSession.isVideoOn;
@@ -1499,7 +1505,7 @@ class RealtimeSfuStreamingEngine {
         }
       }
 
-      await resetCameraTrackToWidestFov(newCamStream);
+      await resetCameraTrackToWidestFov(newCamStream, { isPortraitViewport });
       const newVideoTrack = newCamStream.getVideoTracks()[0];
       if (!newVideoTrack) {
         throw new Error('Could not capture video track from rotated camera.');

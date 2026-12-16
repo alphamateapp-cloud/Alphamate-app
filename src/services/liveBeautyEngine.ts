@@ -47,7 +47,7 @@ export interface LiveBeautyConfig {
   panX: number;
   /** Vertical framing offset when zoomed (-1.0 .. +1.0; 0 = center) */
   panY: number;
-  /** Viewport framing mode: 'wide' = 100% un-cropped natural camera FOV (zero forced zoom); 'fill' = edge-to-edge cover */
+  /** Viewport framing mode: 'fill' = edge-to-edge full-screen vertical (default); 'wide' = letterboxed contain */
   fitMode: 'wide' | 'fill';
 }
 
@@ -72,7 +72,7 @@ export const DEFAULT_LIVE_BEAUTY_CONFIG: LiveBeautyConfig = {
   zoom: 1.0,
   panX: 0,
   panY: 0,
-  fitMode: 'wide',
+  fitMode: 'fill',
 };
 
 export const LIVE_BEAUTY_PRESETS: BeautyPresetDefinition[] = [
@@ -238,34 +238,170 @@ export function clampBeautyConfig(input: Partial<LiveBeautyConfig>): LiveBeautyC
     zoom: Math.round(zoom * 100) / 100,
     panX: zoom <= 1.01 ? 0 : Math.round(clamp(input.panX, -1, 1, 0) * 100) / 100,
     panY: zoom <= 1.01 ? 0 : Math.round(clamp(input.panY, -1, 1, 0) * 100) / 100,
-    fitMode: input.fitMode === 'fill' ? 'fill' : 'wide',
+    fitMode: input.fitMode === 'wide' ? 'wide' : 'fill',
   };
 }
 
+function readTrackDimensions(track: MediaStreamTrack): { w: number; h: number } {
+  try {
+    const s = typeof track.getSettings === 'function' ? track.getSettings() : {};
+    const w = typeof s.width === 'number' && Number.isFinite(s.width) ? s.width : 0;
+    const h = typeof s.height === 'number' && Number.isFinite(s.height) ? s.height : 0;
+    return { w, h };
+  } catch {
+    return { w: 0, h: 0 };
+  }
+}
+
 /**
- * Forces the phone's hardware camera track to its widest optical FOV (`capabilities.zoom.min`)
- * immediately after capture so Android Camera2 HAL never starts digitally zoomed in.
+ * Guarantees a true vertical portrait camera track (height > width) on portrait mobile phones
+ * AND resets hardware optical zoom to its widest lens (`capabilities.zoom.min`).
+ *
+ * Why this matters on Android Chrome / WebView:
+ * Many Android Camera2 HALs invert width/height constraints in portrait mode and return a
+ * 4:3 or 16:9 LANDSCAPE frame (e.g. 960x720 or 640x480) instead of portrait (720x1280).
+ * Displaying a landscape track inside a tall 9:20 phone screen with `object-cover` causes
+ * 3x–4x forced zoom, while `object-contain` creates huge black bars top & bottom.
+ * Fixing the track to true vertical portrait delivers FULL-SCREEN VERTICAL video with
+ * natural, wide, zero-zoom framing (identical to TikTok Live / Instagram Live).
  */
 export async function resetCameraTrackToWidestFov(
-  streamOrTrack: MediaStream | MediaStreamTrack | null | undefined
-): Promise<void> {
-  if (!streamOrTrack) return;
+  streamOrTrack: MediaStream | MediaStreamTrack | null | undefined,
+  options?: { isPortraitViewport?: boolean; isGuest?: boolean }
+): Promise<{ width: number; height: number; isPortrait: boolean }> {
+  if (!streamOrTrack) return { width: 0, height: 0, isPortrait: false };
   const videoTrack =
     'getVideoTracks' in streamOrTrack
       ? streamOrTrack.getVideoTracks()[0]
       : streamOrTrack;
-  if (!videoTrack || videoTrack.readyState !== 'live') return;
-  if (typeof videoTrack.getCapabilities !== 'function') return;
-  try {
-    const caps = videoTrack.getCapabilities() as any;
-    if (caps?.zoom && typeof caps.zoom.min === 'number' && Number.isFinite(caps.zoom.min)) {
-      await videoTrack.applyConstraints({
-        advanced: [{ zoom: caps.zoom.min } as any],
-      });
-    }
-  } catch {
-    // Some WebViews do not expose mutable zoom constraints; GPU/display framing handles it cleanly.
+  if (!videoTrack || videoTrack.readyState !== 'live') {
+    return { width: 0, height: 0, isPortrait: false };
   }
+
+  const isPortraitViewport =
+    options?.isPortraitViewport ??
+    (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
+  const isGuest = Boolean(options?.isGuest);
+
+  let dims = readTrackDimensions(videoTrack);
+
+  // If the phone is held vertically (portrait) yet Chrome/Android HAL delivered a landscape
+  // track (w >= h, e.g., 640x480 or 960x720), run a verified portrait negotiation cascade
+  // and stop the instant the track flips to true vertical portrait (h > w).
+  if (
+    isPortraitViewport &&
+    typeof videoTrack.applyConstraints === 'function' &&
+    (dims.w === 0 || dims.h === 0 || dims.w >= dims.h)
+  ) {
+    const screenRatio =
+      typeof window !== 'undefined' && window.innerHeight > 0
+        ? Math.max(0.48, Math.min(0.6, window.innerWidth / window.innerHeight))
+        : 9 / 16;
+
+    const portraitAttempts: MediaTrackConstraints[] = [
+      // 1. Explicit vertical portrait aspectRatio (standard modern Chrome & Safari)
+      {
+        aspectRatio: { ideal: screenRatio },
+        width: { ideal: isGuest ? 480 : 720 },
+        height: { ideal: isGuest ? 854 : 1280 },
+      },
+      // 2. Android Chrome Camera2 sensor-landscape dimensions that Chrome auto-rotates 90° to 720x1280 portrait
+      {
+        width: { ideal: isGuest ? 854 : 1280 },
+        height: { ideal: isGuest ? 480 : 720 },
+      },
+      // 3. Strict portrait aspectRatio ceiling (disallows 4:3/16:9 landscape, forces true vertical track)
+      {
+        aspectRatio: { max: 0.78, ideal: 9 / 16 },
+        width: { ideal: isGuest ? 480 : 720 },
+        height: { ideal: isGuest ? 854 : 1280 },
+      },
+      // 4. Native 4:3 sensor dimensions that Android Camera2 rotates 90° into 720x960 / 960x1280 portrait
+      {
+        width: { ideal: isGuest ? 640 : 1280 },
+        height: { ideal: isGuest ? 480 : 960 },
+      },
+    ];
+
+    for (const attempt of portraitAttempts) {
+      try {
+        await videoTrack.applyConstraints(attempt);
+        dims = readTrackDimensions(videoTrack);
+        if (dims.h > dims.w && dims.w > 0) {
+          break;
+        }
+      } catch {
+        // Try next candidate cleanly
+      }
+    }
+  }
+
+  // Always lock hardware optical lens to its widest FOV (minimum zoom) if exposed
+  if (typeof videoTrack.getCapabilities === 'function') {
+    try {
+      const caps = videoTrack.getCapabilities() as any;
+      if (caps?.zoom && typeof caps.zoom.min === 'number' && Number.isFinite(caps.zoom.min)) {
+        await videoTrack.applyConstraints({
+          advanced: [{ zoom: caps.zoom.min } as any],
+        });
+      }
+    } catch {
+      // Ignore if hardware zoom constraint is read-only
+    }
+  }
+
+  dims = readTrackDimensions(videoTrack);
+  return { width: dims.w, height: dims.h, isPortrait: dims.h > dims.w };
+}
+
+/**
+ * Fallback camera capture specifically for portrait mobile browsers where an SDK's default
+ * getUserMedia call (without aspectRatio) locks the camera into 4:3 landscape.
+ * Tests portrait-enforced getUserMedia constraints and returns a live vertical track if acquired.
+ */
+export async function captureTruePortraitCameraTrack(
+  facing: 'user' | 'environment',
+  options?: { isGuest?: boolean }
+): Promise<MediaStreamTrack | null> {
+  if (typeof navigator === 'undefined' || !navigator.mediaDevices?.getUserMedia) {
+    return null;
+  }
+  const isGuest = Boolean(options?.isGuest);
+  const candidates: MediaTrackConstraints[] = [
+    {
+      facingMode: { ideal: facing },
+      aspectRatio: { max: 0.78, ideal: 9 / 16 },
+      width: { ideal: isGuest ? 480 : 720 },
+      height: { ideal: isGuest ? 854 : 1280 },
+      frameRate: { ideal: isGuest ? 24 : 30, max: 30 },
+    },
+    {
+      facingMode: { ideal: facing },
+      width: { ideal: isGuest ? 854 : 1280 },
+      height: { ideal: isGuest ? 480 : 720 },
+      frameRate: { ideal: isGuest ? 24 : 30, max: 30 },
+    },
+  ];
+
+  for (const video of candidates) {
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video, audio: false });
+      const track = stream.getVideoTracks()[0];
+      if (!track) continue;
+      const result = await resetCameraTrackToWidestFov(track, {
+        isPortraitViewport: true,
+        isGuest,
+      });
+      if (result.isPortrait) {
+        return track;
+      }
+      // Release if still landscape and try next candidate
+      track.stop();
+    } catch {
+      // Try next candidate
+    }
+  }
+  return null;
 }
 
 /**

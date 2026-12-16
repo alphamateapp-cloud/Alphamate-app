@@ -3959,7 +3959,7 @@ export const LiveStreamScreen: React.FC = () => {
                   playsInline
                   muted
                   className={`w-full h-full ${
-                    beautyConfig.fitMode === 'fill' ? 'object-cover' : 'object-contain'
+                    beautyConfig.fitMode === 'wide' ? 'object-contain' : 'object-cover'
                   } transition-transform duration-200 ${
                     facingMode === 'user' ? 'scale-x-[-1]' : 'scale-x-100'
                   } ${isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
@@ -3970,7 +3970,7 @@ export const LiveStreamScreen: React.FC = () => {
                   autoPlay
                   playsInline
                   muted
-                  className={`w-full h-full object-contain ${
+                  className={`w-full h-full object-cover ${
                     isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
                   }`}
                 />
@@ -5333,28 +5333,28 @@ export const LiveStreamScreen: React.FC = () => {
                     <button
                       type="button"
                       onClick={() =>
-                        setBeautyConfig((prev) => ({ ...prev, fitMode: 'wide' }))
+                        setBeautyConfig((prev) => ({ ...prev, fitMode: 'fill' }))
                       }
                       className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${
-                        beautyConfig.fitMode !== 'fill'
+                        beautyConfig.fitMode !== 'wide'
                           ? 'bg-cyan-500/25 border-cyan-400 text-white'
                           : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
                       }`}
                     >
-                      Wide Normal
+                      Full Vertical
                     </button>
                     <button
                       type="button"
                       onClick={() =>
-                        setBeautyConfig((prev) => ({ ...prev, fitMode: 'fill' }))
+                        setBeautyConfig((prev) => ({ ...prev, fitMode: 'wide' }))
                       }
                       className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${
-                        beautyConfig.fitMode === 'fill'
+                        beautyConfig.fitMode === 'wide'
                           ? 'bg-cyan-500/25 border-cyan-400 text-white'
                           : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
                       }`}
                     >
-                      Full Fill
+                      Fit Frame
                     </button>
                   </div>
                 </div>
@@ -5365,7 +5365,7 @@ export const LiveStreamScreen: React.FC = () => {
                     <span className="px-2 py-0.5 rounded-md bg-cyan-500/20 text-cyan-200 text-[11px] font-mono font-bold border border-cyan-400/30">
                       {beautyConfig.zoom.toFixed(2)}x
                     </span>
-                    {(beautyConfig.zoom > 1.01 || beautyConfig.fitMode === 'fill') && (
+                    {(beautyConfig.zoom > 1.01 || beautyConfig.fitMode === 'wide') && (
                       <button
                         type="button"
                         onClick={() =>
@@ -5374,7 +5374,7 @@ export const LiveStreamScreen: React.FC = () => {
                             zoom: 1.0,
                             panX: 0,
                             panY: 0,
-                            fitMode: 'wide',
+                            fitMode: 'fill',
                           }))
                         }
                         className="px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-bold text-zinc-200 cursor-pointer"

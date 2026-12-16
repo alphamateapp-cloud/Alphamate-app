@@ -112,7 +112,7 @@ export const CameraFilterOverlay: React.FC<CameraFilterOverlayProps> = ({
       zoom: 1.0,
       panX: 0,
       panY: 0,
-      fitMode: 'wide',
+      fitMode: 'fill',
     });
   };
 
@@ -345,29 +345,29 @@ export const CameraFilterOverlay: React.FC<CameraFilterOverlayProps> = ({
             ) : (
               /* TAB 2: MANUAL CAMERA ZOOM & FRAMING ADJUSTMENT */
               <div className="pt-3.5 space-y-3">
-                {/* Camera Frame Mode: Wide Normal (Zero Crop-Zoom) vs Full Fill */}
+                {/* Camera Frame Mode: Full Vertical (default TikTok-style) vs Fit Frame */}
                 <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => onChangeConfig({ ...config, fitMode: 'fill' })}
+                    className={`py-2 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer transition-all ${
+                      config.fitMode !== 'wide'
+                        ? 'bg-cyan-400 text-black border-cyan-300 shadow'
+                        : 'bg-white/6 text-zinc-300 border-white/10 hover:bg-white/12'
+                    }`}
+                  >
+                    Full Vertical
+                  </button>
                   <button
                     type="button"
                     onClick={() => onChangeConfig({ ...config, fitMode: 'wide' })}
                     className={`py-2 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer transition-all ${
                       config.fitMode === 'wide'
-                        ? 'bg-cyan-400 text-black border-cyan-300 shadow'
-                        : 'bg-white/6 text-zinc-300 border-white/10 hover:bg-white/12'
-                    }`}
-                  >
-                    Wide Normal (No Zoom)
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onChangeConfig({ ...config, fitMode: 'fill' })}
-                    className={`py-2 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer transition-all ${
-                      config.fitMode === 'fill'
                         ? 'bg-purple-500 text-white border-purple-400 shadow'
                         : 'bg-white/6 text-zinc-300 border-white/10 hover:bg-white/12'
                     }`}
                   >
-                    Full Screen Fill
+                    Fit Frame
                   </button>
                 </div>
 

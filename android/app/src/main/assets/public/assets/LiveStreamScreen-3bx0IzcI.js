@@ -2,14 +2,14 @@ const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/giftMediaCache-
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $ as Send, A as Sun, Bt as LockOpen, C as TrendingUp, Ct as Move, Dt as Mic, F as Smile, In as Clock, Kn as ChevronRight, Kt as LayoutGrid, L as SlidersHorizontal, Lt as LogOut, Ot as MicOff, P as Sparkles, R as SlidersVertical, X as Share2, Yn as Check, Z as Settings, _ as UserPlus, a as WifiOff, an as Gift, at as Reply, ct as Radio, d as Video, dt as Plus, en as Heart, f as VideoOff, fn as Flame, gt as Pencil, h as UserX, it as RotateCcw, k as Swords, kn as Crown, l as VolumeX, n as Zap, p as Users, r as X, s as WandSparkles, t as ZoomIn, tt as ScanFace, u as Volume2, un as FlipHorizontal, w as Trash2, x as Trophy, xn as ExternalLink, xr as require_react, yn as Eye, yr as Aperture, zt as Lock } from "./vendor-icons-BTdpsz-M.js";
 import { a as __vitePreload, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
-import { $ as DEFAULT_LIVE_BEAUTY_CONFIG, Gt as audioManager, H as liveRtcRouter, Kt as DEFAULT_AVATAR_URL, Q as p2pStreamingEngine, U as partyRtcRouter, Xt as safeImageSrc, at as realtimeSocket, et as LIVE_BEAUTY_PRESETS, n as useApp, nt as isBeautyConfigActive, qt as getHdImageUrl, tt as LiveBeautyPipeline, vt as VIRTUAL_GIFTS } from "./AppContext-DWmTd0g8.js";
-import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-SyHxs2Pc.js";
+import { $ as DEFAULT_LIVE_BEAUTY_CONFIG, Gt as audioManager, H as liveRtcRouter, Kt as DEFAULT_AVATAR_URL, Q as p2pStreamingEngine, U as partyRtcRouter, Xt as safeImageSrc, at as realtimeSocket, et as LIVE_BEAUTY_PRESETS, n as useApp, nt as isBeautyConfigActive, qt as getHdImageUrl, tt as LiveBeautyPipeline, vt as VIRTUAL_GIFTS } from "./AppContext-Cv6Lp4gH.js";
+import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-BBPGPoPs.js";
 import { r as require_jsx_runtime } from "./vendor-motion-7MnpM6yq.js";
 import { At as subscribeToLiveStreamMessages, H as joinLiveStreamViewer, Jt as updateLiveStreamMessageText, U as leaveLiveStreamViewer, _ as deleteLiveStreamMessage, ct as sendLiveStreamMessage, g as deleteLiveStreamFromFirestore, h as db, jt as subscribeToLiveStreamViewers, l as auth, p as clearLiveStreamMessages, qt as updateLiveStreamFields } from "./firebase-C7XFEa4G.js";
 import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, N as getDoc, Q as collection, Y as writeBatch, q as updateDoc, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-Ck3S7qY7.js";
-import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-DG8SvSfE.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-B3fn2Cef.js";
+import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-Cd2x7z98.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-C92eviH6.js";
 import { D as resolveGiftWithOfficialCatalog, c as hydrateGiftMediaCacheIndex, p as syncAdminGiftsCache } from "./giftMediaCache-D22dT7EQ.js";
 import { i as GEMINI_ASSISTANT_NAME, t as GEMINI_ASSISTANT_AVATAR } from "./geminiChatService-7okxSZpW.js";
 // src/components/common/NetworkLatencyMonitor.tsx
@@ -309,7 +309,7 @@ var CameraFilterOverlay = ({ config, isOverlayOpen, initialTab = "beauty", isCom
 			zoom: 1,
 			panX: 0,
 			panY: 0,
-			fitMode: "wide"
+			fitMode: "fill"
 		});
 	};
 	const currentSliderMeta = BEAUTY_SLIDERS.find((s) => s.key === activeSliderKey) || BEAUTY_SLIDERS[0];
@@ -486,18 +486,18 @@ var CameraFilterOverlay = ({ config, isOverlayOpen, initialTab = "beauty", isCom
 							type: "button",
 							onClick: () => onChangeConfig({
 								...config,
-								fitMode: "wide"
+								fitMode: "fill"
 							}),
-							className: `py-2 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer transition-all ${config.fitMode === "wide" ? "bg-cyan-400 text-black border-cyan-300 shadow" : "bg-white/6 text-zinc-300 border-white/10 hover:bg-white/12"}`,
-							children: "Wide Normal (No Zoom)"
+							className: `py-2 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer transition-all ${config.fitMode !== "wide" ? "bg-cyan-400 text-black border-cyan-300 shadow" : "bg-white/6 text-zinc-300 border-white/10 hover:bg-white/12"}`,
+							children: "Full Vertical"
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 							type: "button",
 							onClick: () => onChangeConfig({
 								...config,
-								fitMode: "fill"
+								fitMode: "wide"
 							}),
-							className: `py-2 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer transition-all ${config.fitMode === "fill" ? "bg-purple-500 text-white border-purple-400 shadow" : "bg-white/6 text-zinc-300 border-white/10 hover:bg-white/12"}`,
-							children: "Full Screen Fill"
+							className: `py-2 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer transition-all ${config.fitMode === "wide" ? "bg-purple-500 text-white border-purple-400 shadow" : "bg-white/6 text-zinc-300 border-white/10 hover:bg-white/12"}`,
+							children: "Fit Frame"
 						})]
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -6634,13 +6634,13 @@ var LiveStreamScreen = () => {
 						autoPlay: true,
 						playsInline: true,
 						muted: true,
-						className: `w-full h-full ${beautyConfig.fitMode === "fill" ? "object-cover" : "object-contain"} transition-transform duration-200 ${facingMode === "user" ? "scale-x-[-1]" : "scale-x-100"} ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
+						className: `w-full h-full ${beautyConfig.fitMode === "wide" ? "object-contain" : "object-cover"} transition-transform duration-200 ${facingMode === "user" ? "scale-x-[-1]" : "scale-x-100"} ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
 					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 						ref: remoteVideoRef,
 						autoPlay: true,
 						playsInline: true,
 						muted: true,
-						className: `w-full h-full object-contain ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
+						className: `w-full h-full object-cover ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
 					}), isCameraActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/25 pointer-events-none" })]
 				}), !isCameraActive && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "absolute inset-0 z-[1] overflow-hidden bg-[#0A0614]",
@@ -7688,18 +7688,18 @@ var LiveStreamScreen = () => {
 													type: "button",
 													onClick: () => setBeautyConfig((prev) => ({
 														...prev,
-														fitMode: "wide"
+														fitMode: "fill"
 													})),
-													className: `px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${beautyConfig.fitMode !== "fill" ? "bg-cyan-500/25 border-cyan-400 text-white" : "bg-white/5 border-white/10 text-zinc-400 hover:text-white"}`,
-													children: "Wide Normal"
+													className: `px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${beautyConfig.fitMode !== "wide" ? "bg-cyan-500/25 border-cyan-400 text-white" : "bg-white/5 border-white/10 text-zinc-400 hover:text-white"}`,
+													children: "Full Vertical"
 												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 													type: "button",
 													onClick: () => setBeautyConfig((prev) => ({
 														...prev,
-														fitMode: "fill"
+														fitMode: "wide"
 													})),
-													className: `px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${beautyConfig.fitMode === "fill" ? "bg-cyan-500/25 border-cyan-400 text-white" : "bg-white/5 border-white/10 text-zinc-400 hover:text-white"}`,
-													children: "Full Fill"
+													className: `px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${beautyConfig.fitMode === "wide" ? "bg-cyan-500/25 border-cyan-400 text-white" : "bg-white/5 border-white/10 text-zinc-400 hover:text-white"}`,
+													children: "Fit Frame"
 												})]
 											})]
 										}),
@@ -7713,14 +7713,14 @@ var LiveStreamScreen = () => {
 												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 													className: "px-2 py-0.5 rounded-md bg-cyan-500/20 text-cyan-200 text-[11px] font-mono font-bold border border-cyan-400/30",
 													children: [beautyConfig.zoom.toFixed(2), "x"]
-												}), (beautyConfig.zoom > 1.01 || beautyConfig.fitMode === "fill") && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												}), (beautyConfig.zoom > 1.01 || beautyConfig.fitMode === "wide") && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 													type: "button",
 													onClick: () => setBeautyConfig((prev) => ({
 														...prev,
 														zoom: 1,
 														panX: 0,
 														panY: 0,
-														fitMode: "wide"
+														fitMode: "fill"
 													})),
 													className: "px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-bold text-zinc-200 cursor-pointer",
 													children: "Reset"
