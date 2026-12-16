@@ -2,14 +2,14 @@ const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/giftMediaCache-
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $ as Send, A as Sun, Bt as LockOpen, C as TrendingUp, Ct as Move, Dt as Mic, F as Smile, In as Clock, Kn as ChevronRight, Kt as LayoutGrid, L as SlidersHorizontal, Lt as LogOut, Ot as MicOff, P as Sparkles, R as SlidersVertical, X as Share2, Yn as Check, Z as Settings, _ as UserPlus, a as WifiOff, an as Gift, at as Reply, ct as Radio, d as Video, dt as Plus, en as Heart, f as VideoOff, fn as Flame, gt as Pencil, h as UserX, it as RotateCcw, k as Swords, kn as Crown, l as VolumeX, n as Zap, p as Users, r as X, s as WandSparkles, t as ZoomIn, tt as ScanFace, u as Volume2, un as FlipHorizontal, w as Trash2, x as Trophy, xn as ExternalLink, xr as require_react, yn as Eye, yr as Aperture, zt as Lock } from "./vendor-icons-BTdpsz-M.js";
 import { a as __vitePreload, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
-import { H as liveRtcRouter, Ht as DEFAULT_AVATAR_URL, Kt as safeImageSrc, Q as p2pStreamingEngine, U as partyRtcRouter, Ut as getHdImageUrl, Vt as audioManager, mt as VIRTUAL_GIFTS, n as useApp, tt as realtimeSocket } from "./AppContext-tAUtKsP4.js";
-import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-CVxEcPT-.js";
+import { $ as DEFAULT_LIVE_BEAUTY_CONFIG, Gt as audioManager, H as liveRtcRouter, Kt as DEFAULT_AVATAR_URL, Q as p2pStreamingEngine, U as partyRtcRouter, Xt as safeImageSrc, at as realtimeSocket, et as LIVE_BEAUTY_PRESETS, n as useApp, nt as isBeautyConfigActive, qt as getHdImageUrl, tt as LiveBeautyPipeline, vt as VIRTUAL_GIFTS } from "./AppContext-DWmTd0g8.js";
+import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-SyHxs2Pc.js";
 import { r as require_jsx_runtime } from "./vendor-motion-7MnpM6yq.js";
 import { At as subscribeToLiveStreamMessages, H as joinLiveStreamViewer, Jt as updateLiveStreamMessageText, U as leaveLiveStreamViewer, _ as deleteLiveStreamMessage, ct as sendLiveStreamMessage, g as deleteLiveStreamFromFirestore, h as db, jt as subscribeToLiveStreamViewers, l as auth, p as clearLiveStreamMessages, qt as updateLiveStreamFields } from "./firebase-C7XFEa4G.js";
 import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, N as getDoc, Q as collection, Y as writeBatch, q as updateDoc, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-Ck3S7qY7.js";
-import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-CgidzSaO.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-DDrqL0EB.js";
+import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-DG8SvSfE.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-B3fn2Cef.js";
 import { D as resolveGiftWithOfficialCatalog, c as hydrateGiftMediaCacheIndex, p as syncAdminGiftsCache } from "./giftMediaCache-D22dT7EQ.js";
 import { i as GEMINI_ASSISTANT_NAME, t as GEMINI_ASSISTANT_AVATAR } from "./geminiChatService-7okxSZpW.js";
 // src/components/common/NetworkLatencyMonitor.tsx
@@ -226,639 +226,6 @@ var NetworkLatencyMonitor = ({ mode, sessionId, enabled = true, className = "" }
 		})]
 	}) });
 };
-// src/services/liveBeautyEngine.ts
-var DEFAULT_LIVE_BEAUTY_CONFIG = {
-	presetId: "normal",
-	skinSmooth: 0,
-	skinBrighten: 0,
-	naturalRadiance: 0,
-	clarity: 0,
-	studioLight: 0,
-	faceContour: 0,
-	toneWarmth: 0,
-	zoom: 1,
-	panX: 0,
-	panY: 0
-};
-var LIVE_BEAUTY_PRESETS = [
-	{
-		id: "normal",
-		name: "Normal",
-		badge: "Original",
-		description: "100% straight natural camera with zero filter or smoothing",
-		swatch: "linear-gradient(135deg, #27272A, #18181B)",
-		values: {
-			skinSmooth: 0,
-			skinBrighten: 0,
-			naturalRadiance: 0,
-			clarity: 0,
-			studioLight: 0,
-			faceContour: 0,
-			toneWarmth: 0
-		}
-	},
-	{
-		id: "tiktok_beauty",
-		name: "TikTok Pro",
-		badge: "Silky Smooth",
-		description: "TikTok-style poreless skin smoothing with sharp eyes & balanced light",
-		swatch: "linear-gradient(135deg, #F5D0C5, #D4A387)",
-		values: {
-			skinSmooth: 74,
-			skinBrighten: 30,
-			naturalRadiance: 26,
-			clarity: 40,
-			studioLight: 30,
-			faceContour: 0,
-			toneWarmth: 3
-		}
-	},
-	{
-		id: "natural_smooth",
-		name: "Natural",
-		badge: "Everyday Clean",
-		description: "Gentle true-tone skin touch-up that looks effortlessly real",
-		swatch: "linear-gradient(135deg, #E8C5B0, #B68973)",
-		values: {
-			skinSmooth: 48,
-			skinBrighten: 20,
-			naturalRadiance: 18,
-			clarity: 26,
-			studioLight: 20,
-			faceContour: 0,
-			toneWarmth: 2
-		}
-	},
-	{
-		id: "silky_clean",
-		name: "Silky Max",
-		badge: "Ultra Smooth",
-		description: "Maximum silky skin smoothing with clean neutral studio brightness",
-		swatch: "linear-gradient(135deg, #FCE7DB, #DEB8A0)",
-		values: {
-			skinSmooth: 88,
-			skinBrighten: 38,
-			naturalRadiance: 30,
-			clarity: 42,
-			studioLight: 36,
-			faceContour: 0,
-			toneWarmth: 0
-		}
-	},
-	{
-		id: "hd_studio",
-		name: "HD Studio",
-		badge: "Ring Light",
-		description: "Crisp studio ring-light fill with sharp eyes, lashes & balanced skin",
-		swatch: "linear-gradient(135deg, #F3F4F6, #9CA3AF)",
-		values: {
-			skinSmooth: 56,
-			skinBrighten: 26,
-			naturalRadiance: 22,
-			clarity: 54,
-			studioLight: 48,
-			faceContour: 0,
-			toneWarmth: 0
-		}
-	},
-	{
-		id: "sculpted_v",
-		name: "V-Contour",
-		badge: "Snap Smooth",
-		description: "Silky smooth skin paired with subtle Snapchat-style V-line framing",
-		swatch: "linear-gradient(135deg, #E7C6B6, #A87C6A)",
-		values: {
-			skinSmooth: 68,
-			skinBrighten: 28,
-			naturalRadiance: 24,
-			clarity: 38,
-			studioLight: 26,
-			faceContour: 38,
-			toneWarmth: 2
-		}
-	},
-	{
-		id: "soft_warm",
-		name: "Soft Warm",
-		badge: "Daylight Gold",
-		description: "Subtle natural sunlit warmth with silky skin — never orange or pink",
-		swatch: "linear-gradient(135deg, #F6D5A8, #C89B6E)",
-		values: {
-			skinSmooth: 58,
-			skinBrighten: 22,
-			naturalRadiance: 32,
-			clarity: 30,
-			studioLight: 24,
-			faceContour: 0,
-			toneWarmth: 12
-		}
-	},
-	{
-		id: "fresh_clear",
-		name: "Fresh Clear",
-		badge: "Crisp Neutral",
-		description: "Clean crisp daylight tone with light smoothing and HD clarity",
-		swatch: "linear-gradient(135deg, #E2E8F0, #94A3B8)",
-		values: {
-			skinSmooth: 46,
-			skinBrighten: 28,
-			naturalRadiance: 16,
-			clarity: 46,
-			studioLight: 30,
-			faceContour: 0,
-			toneWarmth: -8
-		}
-	}
-];
-function isBeautyConfigActive(config) {
-	return config.skinSmooth > 0 || config.skinBrighten > 0 || config.naturalRadiance > 0 || config.clarity > 0 || config.studioLight > 0 || config.faceContour > 0 || Math.abs(config.toneWarmth) > .5 || config.zoom > 1.01;
-}
-function clampBeautyConfig(input) {
-	const clamp = (v, min, max, fb) => {
-		const n = Number(v);
-		if (!Number.isFinite(n)) return fb;
-		return Math.max(min, Math.min(max, n));
-	};
-	const zoom = clamp(input.zoom, 1, 3, 1);
-	return {
-		presetId: input.presetId || "normal",
-		skinSmooth: Math.round(clamp(input.skinSmooth, 0, 100, 0)),
-		skinBrighten: Math.round(clamp(input.skinBrighten, 0, 100, 0)),
-		naturalRadiance: Math.round(clamp(input.naturalRadiance, 0, 100, 0)),
-		clarity: Math.round(clamp(input.clarity, 0, 100, 0)),
-		studioLight: Math.round(clamp(input.studioLight, 0, 100, 0)),
-		faceContour: Math.round(clamp(input.faceContour, 0, 100, 0)),
-		toneWarmth: Math.round(clamp(input.toneWarmth, -20, 20, 0)),
-		zoom: Math.round(zoom * 100) / 100,
-		panX: zoom <= 1.01 ? 0 : Math.round(clamp(input.panX, -1, 1, 0) * 100) / 100,
-		panY: zoom <= 1.01 ? 0 : Math.round(clamp(input.panY, -1, 1, 0) * 100) / 100
-	};
-}
-var VERTEX_SHADER_SRC = `
-attribute vec2 aPosition;
-attribute vec2 aTexCoord;
-varying vec2 vUv;
-void main() {
-  gl_Position = vec4(aPosition, 0.0, 1.0);
-  vUv = aTexCoord;
-}
-`;
-/**
-* TikTok / Snapchat-style Natural Skin Beauty GLSL Fragment Shader:
-* 1. Smooth Zoom + Pan Framing (zero black borders)
-* 2. Optional subtle center-ellipse Face Contour (0% by default)
-* 3. YCbCr Skin-Tone Probability Mask (works naturally on all skin tones, zero color cast)
-* 4. 13-Tap Dual-Ring Edge-Preserving Bilateral Filter (smooths pores/blemishes while keeping
-*    eyes, eyelashes, lips, beard, eyebrows & hair razor sharp)
-* 5. Micro-texture retention so skin looks silky & real, never waxy
-* 6. Hue-preserving Luminance Brightening & Studio Ring-Light shadow recovery
-* 7. Non-skin Unsharp-Mask HD Eye & Feature Clarity
-* 8. Ultra-subtle natural white-balance shift (strictly bounded, zero pink/blue tint)
-*/
-var FRAGMENT_SHADER_SRC = `
-precision mediump float;
-
-uniform sampler2D uTexture;
-uniform vec2 uTexelSize;
-uniform float uSkinSmooth;      // 0.0 .. 1.0
-uniform float uSkinBrighten;    // 0.0 .. 1.0
-uniform float uNaturalRadiance; // 0.0 .. 1.0
-uniform float uClarity;         // 0.0 .. 1.0
-uniform float uStudioLight;     // 0.0 .. 1.0
-uniform float uFaceContour;     // 0.0 .. 1.0
-uniform float uToneWarmth;      // -1.0 .. +1.0 (strictly subtle)
-uniform float uZoom;            // 1.0 .. 3.0
-uniform vec2 uPan;              // -1.0 .. +1.0
-
-varying vec2 vUv;
-
-float getLuma(vec3 c) {
-  return dot(c, vec3(0.299, 0.587, 0.114));
-}
-
-// Smooth human skin-tone probability in YCbCr space (fair, wheatish, tan & deep tones)
-float computeSkinMask(vec3 rgb) {
-  float y  = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
-  float cb = 0.500 - 0.168736 * rgb.r - 0.331264 * rgb.g + 0.500 * rgb.b;
-  float cr = 0.500 + 0.500 * rgb.r - 0.418688 * rgb.g - 0.081312 * rgb.b;
-
-  float yMask  = smoothstep(0.10, 0.22, y) * (1.0 - smoothstep(0.92, 0.99, y));
-  float cbMask = smoothstep(0.26, 0.33, cb) * (1.0 - smoothstep(0.49, 0.54, cb));
-  float crMask = smoothstep(0.50, 0.54, cr) * (1.0 - smoothstep(0.69, 0.75, cr));
-  return clamp(yMask * cbMask * crMask, 0.0, 1.0);
-}
-
-vec2 applyZoomAndContour(vec2 uv) {
-  // 1. Zoom + clamped pan (guaranteed inside [0, 1] with zero black edges)
-  float z = max(1.0, uZoom);
-  float maxShift = (z - 1.0) / (2.0 * z);
-  vec2 centerOffset = vec2(uPan.x, -uPan.y) * maxShift;
-  vec2 zoomed = (uv - 0.5) / z + 0.5 + centerOffset;
-  zoomed = clamp(zoomed, vec2(0.001), vec2(0.999));
-
-  // 2. Optional subtle TikTok-style optical contour around upper-center face ellipse
-  if (uFaceContour > 0.005) {
-    vec2 faceCenter = vec2(0.5, 0.46);
-    vec2 d = zoomed - faceCenter;
-    // Slightly narrower horizontal focus in lower cheeks/jaw area
-    vec2 scaled = vec2(d.x * 1.45, (d.y - 0.05) * 1.15);
-    float dist = length(scaled);
-    float radius = 0.44;
-    if (dist < radius && dist > 0.0001) {
-      float falloff = 1.0 - (dist / radius);
-      float smoothFalloff = falloff * falloff * (3.0 - 2.0 * falloff);
-      // Gently pull horizontal sides inward by up to 6.5% at max slider
-      float strength = uFaceContour * 0.065 * smoothFalloff;
-      zoomed.x += d.x * strength;
-      zoomed = clamp(zoomed, vec2(0.001), vec2(0.999));
-    }
-  }
-  return zoomed;
-}
-
-void main() {
-  vec2 uv = applyZoomAndContour(vUv);
-  vec3 center = texture2D(uTexture, uv).rgb;
-  float centerLuma = getLuma(center);
-  float skinMask = computeSkinMask(center);
-
-  vec3 color = center;
-
-  // 1. Edge-Preserving 13-Tap Dual-Ring Bilateral Skin Smoothing
-  if (uSkinSmooth > 0.005 || uClarity > 0.005) {
-    float radiusScale = 1.0 + uSkinSmooth * 1.75;
-    vec2 step1 = uTexelSize * (1.6 * radiusScale);
-    vec2 step2 = uTexelSize * (3.4 * radiusScale);
-
-    // Tight color sigma preserves eyes, lashes, eyebrows, lips & hair crispness
-    float sigmaColor = 0.055 + uSkinSmooth * 0.075;
-    float invTwoSigmaSq = 1.0 / (2.0 * sigmaColor * sigmaColor);
-
-    vec3 sumColor = center * 1.35;
-    float sumWeight = 1.35;
-    vec3 blurRef = center;
-
-    // Inner ring (4 axial + 4 diagonal taps)
-    vec2 offsets1[8];
-    offsets1[0] = vec2( step1.x, 0.0);
-    offsets1[1] = vec2(-step1.x, 0.0);
-    offsets1[2] = vec2(0.0,  step1.y);
-    offsets1[3] = vec2(0.0, -step1.y);
-    offsets1[4] = vec2( step1.x,  step1.y) * 0.72;
-    offsets1[5] = vec2(-step1.x,  step1.y) * 0.72;
-    offsets1[6] = vec2( step1.x, -step1.y) * 0.72;
-    offsets1[7] = vec2(-step1.x, -step1.y) * 0.72;
-
-    for (int i = 0; i < 8; i++) {
-      vec3 s = texture2D(uTexture, clamp(uv + offsets1[i], vec2(0.001), vec2(0.999))).rgb;
-      vec3 diff = s - center;
-      float colorDistSq = dot(diff, diff);
-      float w = exp(-colorDistSq * invTwoSigmaSq) * 0.95;
-      sumColor += s * w;
-      sumWeight += w;
-      blurRef += s * 0.125;
-    }
-
-    // Outer ring (4 wide taps for silky blemish/pore removal on skin)
-    vec2 offsets2[4];
-    offsets2[0] = vec2( step2.x,  step2.y * 0.45);
-    offsets2[1] = vec2(-step2.x,  step2.y * 0.45);
-    offsets2[2] = vec2( step2.x, -step2.y * 0.45);
-    offsets2[3] = vec2(-step2.x, -step2.y * 0.45);
-
-    for (int j = 0; j < 4; j++) {
-      vec3 s2 = texture2D(uTexture, clamp(uv + offsets2[j], vec2(0.001), vec2(0.999))).rgb;
-      vec3 diff2 = s2 - center;
-      float colorDistSq2 = dot(diff2, diff2);
-      float w2 = exp(-colorDistSq2 * invTwoSigmaSq) * 0.65;
-      sumColor += s2 * w2;
-      sumWeight += w2;
-    }
-
-    vec3 bilateral = sumColor / max(sumWeight, 0.0001);
-    blurRef *= 0.5;
-
-    // Apply strong smoothing primarily to skin, plus subtle noise reduction everywhere
-    if (uSkinSmooth > 0.005) {
-      float effectiveSmooth = uSkinSmooth * (0.18 + 0.82 * skinMask);
-      // Retain a touch of fine natural grain so skin never looks plastic
-      vec3 highFreq = center - bilateral;
-      vec3 silky = bilateral + highFreq * (0.14 * (1.0 - 0.55 * uSkinSmooth));
-      color = mix(center, silky, clamp(effectiveSmooth * 0.94, 0.0, 0.94));
-    }
-
-    // 2. Unsharp-Mask HD Clarity (strongest on eyes, lashes, hair & jewelry; gentle on skin)
-    if (uClarity > 0.005) {
-      vec3 detail = center - blurRef;
-      float nonSkinWeight = mix(1.0, 0.25, skinMask);
-      color += detail * (uClarity * 0.62 * nonSkinWeight);
-    }
-  }
-
-  // 3. Studio Ring-Light Shadow Lift (lifts dark under-eye/indoor shadows cleanly)
-  if (uStudioLight > 0.005) {
-    float l = getLuma(color);
-    float shadowMask = (1.0 - smoothstep(0.18, 0.72, l));
-    float lift = uStudioLight * 0.18 * shadowMask;
-    color = color + vec3(lift) * (1.0 - color * 0.65);
-  }
-
-  // 4. Hue-Preserving Natural Skin Brightening (pure clean brightness, ZERO pink/blue cast)
-  if (uSkinBrighten > 0.005) {
-    float bStrength = uSkinBrighten * (0.35 + 0.65 * skinMask);
-    // Gentle soft-screen lift preserves highlights without blowing out white areas
-    vec3 lifted = 1.0 - (1.0 - color) * (1.0 - vec3(0.24 * bStrength));
-    color = mix(color, lifted, 0.78);
-  }
-
-  // 5. Healthy Natural Radiance (clean micro-contrast + gentle fresh glow)
-  if (uNaturalRadiance > 0.005) {
-    float rAmt = uNaturalRadiance * 0.16;
-    // Soft S-curve contrast without color shift
-    vec3 sCurve = color * color * (3.0 - 2.0 * color);
-    color = mix(color, sCurve, rAmt * 0.55);
-    // Slight vibrant freshness on natural skin only (capped so skin never turns red/pink)
-    float l2 = getLuma(color);
-    color = mix(vec3(l2), color, 1.0 + uNaturalRadiance * 0.07 * skinMask);
-  }
-
-  // 6. Strictly Bounded Natural White-Balance Tone (-20..+20 -> subtle daylight warm/cool)
-  if (abs(uToneWarmth) > 0.005) {
-    float w = clamp(uToneWarmth, -1.0, 1.0) * 0.042;
-    color.r = clamp(color.r + w * 0.85, 0.0, 1.0);
-    color.g = clamp(color.g + w * 0.25, 0.0, 1.0);
-    color.b = clamp(color.b - w * 0.90, 0.0, 1.0);
-  }
-
-  gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
-}
-`;
-var LiveBeautyPipeline = class {
-	constructor() {
-		this.sourceStream = null;
-		this.sourceVideo = null;
-		this.canvas = null;
-		this.gl = null;
-		this.program = null;
-		this.texture = null;
-		this.uniforms = {};
-		this.outputStream = null;
-		this.rafId = null;
-		this.lastFrameMs = 0;
-		this.targetFps = 25;
-		this.running = false;
-		this.config = { ...DEFAULT_LIVE_BEAUTY_CONFIG };
-		this.fallback2dCtx = null;
-		this.use2dFallback = false;
-	}
-	getConfig() {
-		return { ...this.config };
-	}
-	isRunning() {
-		return this.running;
-	}
-	getOutputStream() {
-		return this.outputStream;
-	}
-	getProcessedVideoTrack() {
-		return this.outputStream?.getVideoTracks()[0] || null;
-	}
-	updateConfig(next) {
-		this.config = clampBeautyConfig(next);
-	}
-	initWebGL(canvas) {
-		const gl = canvas.getContext("webgl", {
-			alpha: false,
-			antialias: false,
-			depth: false,
-			stencil: false,
-			preserveDrawingBuffer: false,
-			powerPreference: "high-performance"
-		}) || canvas.getContext("experimental-webgl");
-		if (!gl) return false;
-		const compileShader = (type, source) => {
-			const shader = gl.createShader(type);
-			if (!shader) return null;
-			gl.shaderSource(shader, source);
-			gl.compileShader(shader);
-			if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
-				console.warn("[LiveBeautyEngine] Shader compile warning:", gl.getShaderInfoLog(shader));
-				gl.deleteShader(shader);
-				return null;
-			}
-			return shader;
-		};
-		const vs = compileShader(gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
-		const fs = compileShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
-		if (!vs || !fs) return false;
-		const program = gl.createProgram();
-		if (!program) return false;
-		gl.attachShader(program, vs);
-		gl.attachShader(program, fs);
-		gl.linkProgram(program);
-		if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
-			console.warn("[LiveBeautyEngine] Program link warning:", gl.getProgramInfoLog(program));
-			gl.deleteProgram(program);
-			return false;
-		}
-		gl.useProgram(program);
-		const vertices = new Float32Array([
-			-1,
-			-1,
-			0,
-			1,
-			1,
-			-1,
-			1,
-			1,
-			-1,
-			1,
-			0,
-			0,
-			1,
-			1,
-			1,
-			0
-		]);
-		const buffer = gl.createBuffer();
-		gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
-		gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
-		const aPos = gl.getAttribLocation(program, "aPosition");
-		const aUv = gl.getAttribLocation(program, "aTexCoord");
-		gl.enableVertexAttribArray(aPos);
-		gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 16, 0);
-		gl.enableVertexAttribArray(aUv);
-		gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 16, 8);
-		const texture = gl.createTexture();
-		gl.bindTexture(gl.TEXTURE_2D, texture);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
-		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-		this.gl = gl;
-		this.program = program;
-		this.texture = texture;
-		this.uniforms = {
-			uTexture: gl.getUniformLocation(program, "uTexture"),
-			uTexelSize: gl.getUniformLocation(program, "uTexelSize"),
-			uSkinSmooth: gl.getUniformLocation(program, "uSkinSmooth"),
-			uSkinBrighten: gl.getUniformLocation(program, "uSkinBrighten"),
-			uNaturalRadiance: gl.getUniformLocation(program, "uNaturalRadiance"),
-			uClarity: gl.getUniformLocation(program, "uClarity"),
-			uStudioLight: gl.getUniformLocation(program, "uStudioLight"),
-			uFaceContour: gl.getUniformLocation(program, "uFaceContour"),
-			uToneWarmth: gl.getUniformLocation(program, "uToneWarmth"),
-			uZoom: gl.getUniformLocation(program, "uZoom"),
-			uPan: gl.getUniformLocation(program, "uPan")
-		};
-		return true;
-	}
-	/**
-	* Starts real-time GPU processing on the provided raw camera MediaStream.
-	* Returns a MediaStream containing the beauty-processed video track + original audio tracks.
-	*/
-	async start(rawStream, initialConfig) {
-		this.config = clampBeautyConfig(initialConfig);
-		const rawVideoTrack = rawStream.getVideoTracks()[0];
-		if (!rawVideoTrack || rawVideoTrack.readyState !== "live") return null;
-		const existingTrack = this.sourceStream?.getVideoTracks()[0];
-		if (this.running && existingTrack && existingTrack.id === rawVideoTrack.id && this.outputStream) return this.outputStream;
-		this.stop();
-		this.sourceStream = rawStream;
-		const video = document.createElement("video");
-		video.muted = true;
-		video.playsInline = true;
-		video.autoplay = true;
-		video.srcObject = new MediaStream([rawVideoTrack]);
-		this.sourceVideo = video;
-		try {
-			await video.play();
-		} catch {}
-		const waitStart = Date.now();
-		while ((video.videoWidth === 0 || video.videoHeight === 0) && Date.now() - waitStart < 800) await new Promise((r) => setTimeout(r, 40));
-		const srcW = video.videoWidth || 720;
-		const srcH = video.videoHeight || 1280;
-		const scale = Math.min(1, 960 / Math.max(srcW, srcH));
-		const outW = Math.max(2, Math.round(srcW * scale / 2) * 2);
-		const outH = Math.max(2, Math.round(srcH * scale / 2) * 2);
-		const canvas = document.createElement("canvas");
-		canvas.width = outW;
-		canvas.height = outH;
-		this.canvas = canvas;
-		this.use2dFallback = !this.initWebGL(canvas);
-		if (this.use2dFallback) this.fallback2dCtx = canvas.getContext("2d");
-		this.renderSingleFrame();
-		if (typeof canvas.captureStream !== "function") {
-			this.stop();
-			return null;
-		}
-		const captured = canvas.captureStream(this.targetFps);
-		rawStream.getAudioTracks().forEach((aTrack) => {
-			if (aTrack.readyState === "live") captured.addTrack(aTrack);
-		});
-		this.outputStream = captured;
-		this.running = true;
-		this.lastFrameMs = 0;
-		const tick = (now) => {
-			if (!this.running) return;
-			const minInterval = 1e3 / this.targetFps;
-			if (now - this.lastFrameMs >= minInterval - 2) {
-				this.lastFrameMs = now;
-				this.renderSingleFrame();
-			}
-			this.rafId = window.requestAnimationFrame(tick);
-		};
-		this.rafId = window.requestAnimationFrame(tick);
-		return this.outputStream;
-	}
-	renderSingleFrame() {
-		const video = this.sourceVideo;
-		const canvas = this.canvas;
-		if (!video || !canvas || video.readyState < 2 || video.videoWidth === 0) return;
-		const srcW = video.videoWidth;
-		const srcH = video.videoHeight;
-		const scale = Math.min(1, 960 / Math.max(srcW, srcH));
-		const targetW = Math.max(2, Math.round(srcW * scale / 2) * 2);
-		const targetH = Math.max(2, Math.round(srcH * scale / 2) * 2);
-		if (Math.abs(canvas.width - targetW) > 4 || Math.abs(canvas.height - targetH) > 4) {
-			canvas.width = targetW;
-			canvas.height = targetH;
-		}
-		const cfg = this.config;
-		if (this.use2dFallback && this.fallback2dCtx) {
-			const ctx = this.fallback2dCtx;
-			const z = Math.max(1, cfg.zoom);
-			const sw = srcW / z;
-			const sh = srcH / z;
-			const maxDx = (srcW - sw) / 2;
-			const maxDy = (srcH - sh) / 2;
-			const sx = maxDx + cfg.panX * maxDx;
-			const sy = maxDy - cfg.panY * maxDy;
-			const bright = 1 + cfg.skinBrighten * .0014 + cfg.studioLight * .001;
-			const contrast = 1 + cfg.clarity * .001 - cfg.skinSmooth * 5e-4;
-			ctx.filter = `brightness(${bright.toFixed(3)}) contrast(${contrast.toFixed(3)})`;
-			ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
-			return;
-		}
-		const gl = this.gl;
-		const program = this.program;
-		const texture = this.texture;
-		if (!gl || !program || !texture) return;
-		try {
-			gl.viewport(0, 0, canvas.width, canvas.height);
-			gl.useProgram(program);
-			gl.activeTexture(gl.TEXTURE0);
-			gl.bindTexture(gl.TEXTURE_2D, texture);
-			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
-			gl.uniform1i(this.uniforms.uTexture, 0);
-			gl.uniform2f(this.uniforms.uTexelSize, 1 / canvas.width, 1 / canvas.height);
-			gl.uniform1f(this.uniforms.uSkinSmooth, cfg.skinSmooth / 100);
-			gl.uniform1f(this.uniforms.uSkinBrighten, cfg.skinBrighten / 100);
-			gl.uniform1f(this.uniforms.uNaturalRadiance, cfg.naturalRadiance / 100);
-			gl.uniform1f(this.uniforms.uClarity, cfg.clarity / 100);
-			gl.uniform1f(this.uniforms.uStudioLight, cfg.studioLight / 100);
-			gl.uniform1f(this.uniforms.uFaceContour, cfg.faceContour / 100);
-			gl.uniform1f(this.uniforms.uToneWarmth, cfg.toneWarmth / 20);
-			gl.uniform1f(this.uniforms.uZoom, cfg.zoom);
-			gl.uniform2f(this.uniforms.uPan, cfg.panX, cfg.panY);
-			gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
-		} catch {}
-	}
-	stop() {
-		this.running = false;
-		if (this.rafId !== null) {
-			window.cancelAnimationFrame(this.rafId);
-			this.rafId = null;
-		}
-		if (this.outputStream) {
-			this.outputStream.getVideoTracks().forEach((t) => {
-				try {
-					t.stop();
-				} catch {}
-			});
-			this.outputStream = null;
-		}
-		if (this.sourceVideo) {
-			try {
-				this.sourceVideo.pause();
-				this.sourceVideo.srcObject = null;
-			} catch {}
-			this.sourceVideo = null;
-		}
-		if (this.gl) {
-			try {
-				if (this.texture) this.gl.deleteTexture(this.texture);
-				if (this.program) this.gl.deleteProgram(this.program);
-			} catch {}
-			this.gl = null;
-		}
-		this.texture = null;
-		this.program = null;
-		this.fallback2dCtx = null;
-		this.canvas = null;
-		this.sourceStream = null;
-	}
-};
 // src/components/stream/CameraFilterOverlay.tsx
 var BEAUTY_SLIDERS = [
 	{
@@ -932,7 +299,8 @@ var CameraFilterOverlay = ({ config, isOverlayOpen, initialTab = "beauty", isCom
 			...DEFAULT_LIVE_BEAUTY_CONFIG,
 			zoom: config.zoom,
 			panX: config.panX,
-			panY: config.panY
+			panY: config.panY,
+			fitMode: config.fitMode
 		});
 	};
 	const handleResetZoom = () => {
@@ -940,7 +308,8 @@ var CameraFilterOverlay = ({ config, isOverlayOpen, initialTab = "beauty", isCom
 			...config,
 			zoom: 1,
 			panX: 0,
-			panY: 0
+			panY: 0,
+			fitMode: "wide"
 		});
 	};
 	const currentSliderMeta = BEAUTY_SLIDERS.find((s) => s.key === activeSliderKey) || BEAUTY_SLIDERS[0];
@@ -1110,110 +479,133 @@ var CameraFilterOverlay = ({ config, isOverlayOpen, initialTab = "beauty", isCom
 				]
 			}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "pt-3.5 space-y-3",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "p-3 rounded-2xl bg-white/6 border border-white/10 space-y-2.5",
-					children: [
-						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "grid grid-cols-2 gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => onChangeConfig({
+								...config,
+								fitMode: "wide"
+							}),
+							className: `py-2 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer transition-all ${config.fitMode === "wide" ? "bg-cyan-400 text-black border-cyan-300 shadow" : "bg-white/6 text-zinc-300 border-white/10 hover:bg-white/12"}`,
+							children: "Wide Normal (No Zoom)"
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: () => onChangeConfig({
+								...config,
+								fitMode: "fill"
+							}),
+							className: `py-2 px-3 rounded-xl text-[11px] font-extrabold border cursor-pointer transition-all ${config.fitMode === "fill" ? "bg-purple-500 text-white border-purple-400 shadow" : "bg-white/6 text-zinc-300 border-white/10 hover:bg-white/12"}`,
+							children: "Full Screen Fill"
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-3 rounded-2xl bg-white/6 border border-white/10 space-y-2.5",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ZoomIn, { className: "w-4 h-4 text-cyan-300" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "text-xs font-extrabold text-white",
+										children: "Camera Zoom"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-[11px] font-mono font-black tabular-nums",
+									children: [config.zoom.toFixed(2), "x"]
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "range",
+								min: 1,
+								max: 3,
+								step: .05,
+								value: config.zoom,
+								onChange: (e) => {
+									const nextZoom = Number(e.target.value);
+									onChangeConfig({
+										...config,
+										zoom: nextZoom,
+										panX: nextZoom <= 1.01 ? 0 : config.panX,
+										panY: nextZoom <= 1.01 ? 0 : config.panY
+									});
+								},
+								className: "w-full h-2 bg-white/15 rounded-lg appearance-none cursor-pointer accent-cyan-400"
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "grid grid-cols-5 gap-1.5",
+								children: QUICK_ZOOM_LEVELS.map((z) => {
+									const active = Math.abs(config.zoom - z) < .06;
+									return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => onChangeConfig({
+											...config,
+											zoom: z,
+											panX: z <= 1.01 ? 0 : config.panX,
+											panY: z <= 1.01 ? 0 : config.panY
+										}),
+										className: `py-1.5 rounded-xl text-[10.5px] font-black cursor-pointer transition-all ${active ? "bg-cyan-400 text-black shadow" : "bg-white/8 text-zinc-200 hover:bg-white/15 border border-white/10"}`,
+										children: z === 1 ? "1.0x" : `${z.toFixed(1)}x`
+									}, z);
+								})
+							})
+						]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "p-3 rounded-2xl bg-white/6 border border-white/10 space-y-2.5",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "flex items-center justify-between",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "flex items-center gap-1.5",
-								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ZoomIn, { className: "w-4 h-4 text-cyan-300" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Move, { className: "w-3.5 h-3.5 text-purple-300" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "text-xs font-extrabold text-white",
-									children: "Camera Zoom"
+									children: "Adjust Zoom Position"
 								})]
-							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "px-2 py-0.5 rounded-full bg-cyan-500/20 border border-cyan-400/40 text-cyan-200 text-[11px] font-mono font-black tabular-nums",
-								children: [config.zoom.toFixed(2), "x"]
+							}), !hasZoom && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[10px] text-zinc-400",
+								children: "Zoom above 1.0x to move"
 							})]
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							type: "range",
-							min: 1,
-							max: 3,
-							step: .05,
-							value: config.zoom,
-							onChange: (e) => {
-								const nextZoom = Number(e.target.value);
-								onChangeConfig({
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: hasZoom ? "space-y-2" : "space-y-2 opacity-40 pointer-events-none",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between text-[10px] text-zinc-300 mb-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Left ↔ Right" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "font-mono",
+									children: [Math.round(config.panX * 100), "%"]
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "range",
+								min: -1,
+								max: 1,
+								step: .05,
+								value: config.panX,
+								onChange: (e) => onChangeConfig({
 									...config,
-									zoom: nextZoom,
-									panX: nextZoom <= 1.01 ? 0 : config.panX,
-									panY: nextZoom <= 1.01 ? 0 : config.panY
-								});
-							},
-							className: "w-full h-2 bg-white/15 rounded-lg appearance-none cursor-pointer accent-cyan-400"
-						}),
-						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-							className: "grid grid-cols-5 gap-1.5",
-							children: QUICK_ZOOM_LEVELS.map((z) => {
-								const active = Math.abs(config.zoom - z) < .06;
-								return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
-									type: "button",
-									onClick: () => onChangeConfig({
-										...config,
-										zoom: z,
-										panX: z <= 1.01 ? 0 : config.panX,
-										panY: z <= 1.01 ? 0 : config.panY
-									}),
-									className: `py-1.5 rounded-xl text-[10.5px] font-black cursor-pointer transition-all ${active ? "bg-cyan-400 text-black shadow" : "bg-white/8 text-zinc-200 hover:bg-white/15 border border-white/10"}`,
-									children: z === 1 ? "1.0x" : `${z.toFixed(1)}x`
-								}, z);
-							})
-						})
-					]
-				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "p-3 rounded-2xl bg-white/6 border border-white/10 space-y-2.5",
-					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: "flex items-center justify-between",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center gap-1.5",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Move, { className: "w-3.5 h-3.5 text-purple-300" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-								className: "text-xs font-extrabold text-white",
-								children: "Adjust Zoom Position"
-							})]
-						}), !hasZoom && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
-							className: "text-[10px] text-zinc-400",
-							children: "Zoom above 1.0x to move"
+									panX: Number(e.target.value)
+								}),
+								className: "w-full h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer accent-purple-400"
+							})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between text-[10px] text-zinc-300 mb-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Down ↕ Up" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "font-mono",
+									children: [Math.round(config.panY * 100), "%"]
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
+								type: "range",
+								min: -1,
+								max: 1,
+								step: .05,
+								value: config.panY,
+								onChange: (e) => onChangeConfig({
+									...config,
+									panY: Number(e.target.value)
+								}),
+								className: "w-full h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer accent-purple-400"
+							})] })]
 						})]
-					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: hasZoom ? "space-y-2" : "space-y-2 opacity-40 pointer-events-none",
-						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center justify-between text-[10px] text-zinc-300 mb-1",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Left ↔ Right" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "font-mono",
-								children: [Math.round(config.panX * 100), "%"]
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							type: "range",
-							min: -1,
-							max: 1,
-							step: .05,
-							value: config.panX,
-							onChange: (e) => onChangeConfig({
-								...config,
-								panX: Number(e.target.value)
-							}),
-							className: "w-full h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer accent-purple-400"
-						})] }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-							className: "flex items-center justify-between text-[10px] text-zinc-300 mb-1",
-							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Down ↕ Up" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
-								className: "font-mono",
-								children: [Math.round(config.panY * 100), "%"]
-							})]
-						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("input", {
-							type: "range",
-							min: -1,
-							max: 1,
-							step: .05,
-							value: config.panY,
-							onChange: (e) => onChangeConfig({
-								...config,
-								panY: Number(e.target.value)
-							}),
-							className: "w-full h-1.5 bg-white/15 rounded-lg appearance-none cursor-pointer accent-purple-400"
-						})] })]
-					})]
-				})]
+					})
+				]
 			})]
 		})]
 	})] });
@@ -5314,7 +4706,8 @@ var LiveStreamScreen = () => {
 			...DEFAULT_LIVE_BEAUTY_CONFIG,
 			zoom: beautyConfig.zoom,
 			panX: beautyConfig.panX,
-			panY: beautyConfig.panY
+			panY: beautyConfig.panY,
+			fitMode: beautyConfig.fitMode
 		} : beautyConfig;
 		if (!(activeRole === "host" && Boolean(streamId) && isHostVideoOn && Boolean(rawStream && rawStream.getVideoTracks()[0]?.readyState === "live") && isBeautyConfigActive(effectiveConfig)) || !rawStream || !streamId) {
 			if (beautyPipelineRef.current?.isRunning()) beautyPipelineRef.current.stop();
@@ -7235,19 +6628,19 @@ var LiveStreamScreen = () => {
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 				className: "absolute inset-0 z-0 bg-[#0A0614] overflow-hidden",
 				children: !isInCoHost1v1 && !isMultiGuestStageActive ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-					className: "relative w-full h-full",
+					className: "relative w-full h-full flex items-center justify-center bg-black",
 					children: [activeRole === "host" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 						ref: hostVideoRef,
 						autoPlay: true,
 						playsInline: true,
 						muted: true,
-						className: `w-full h-full object-cover transition-transform duration-200 ${facingMode === "user" ? "scale-x-[-1]" : "scale-x-100"} ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
+						className: `w-full h-full ${beautyConfig.fitMode === "fill" ? "object-cover" : "object-contain"} transition-transform duration-200 ${facingMode === "user" ? "scale-x-[-1]" : "scale-x-100"} ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
 					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 						ref: remoteVideoRef,
 						autoPlay: true,
 						playsInline: true,
 						muted: true,
-						className: `w-full h-full object-cover ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
+						className: `w-full h-full object-contain ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
 					}), isCameraActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-0 bg-gradient-to-t from-black/70 via-transparent to-black/25 pointer-events-none" })]
 				}), !isCameraActive && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "absolute inset-0 z-[1] overflow-hidden bg-[#0A0614]",
@@ -8285,6 +7678,32 @@ var LiveStreamScreen = () => {
 									className: "p-3 rounded-xl bg-[#110A22] space-y-2.5 border border-white/5",
 									children: [
 										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "flex items-center justify-between gap-2",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+												className: "text-xs font-bold text-white",
+												children: "Camera Framing"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "grid grid-cols-2 gap-1",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+													type: "button",
+													onClick: () => setBeautyConfig((prev) => ({
+														...prev,
+														fitMode: "wide"
+													})),
+													className: `px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${beautyConfig.fitMode !== "fill" ? "bg-cyan-500/25 border-cyan-400 text-white" : "bg-white/5 border-white/10 text-zinc-400 hover:text-white"}`,
+													children: "Wide Normal"
+												}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+													type: "button",
+													onClick: () => setBeautyConfig((prev) => ({
+														...prev,
+														fitMode: "fill"
+													})),
+													className: `px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${beautyConfig.fitMode === "fill" ? "bg-cyan-500/25 border-cyan-400 text-white" : "bg-white/5 border-white/10 text-zinc-400 hover:text-white"}`,
+													children: "Full Fill"
+												})]
+											})]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 											className: "flex items-center justify-between",
 											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 												className: "text-xs font-bold text-white",
@@ -8294,13 +7713,14 @@ var LiveStreamScreen = () => {
 												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 													className: "px-2 py-0.5 rounded-md bg-cyan-500/20 text-cyan-200 text-[11px] font-mono font-bold border border-cyan-400/30",
 													children: [beautyConfig.zoom.toFixed(2), "x"]
-												}), beautyConfig.zoom > 1.01 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+												}), (beautyConfig.zoom > 1.01 || beautyConfig.fitMode === "fill") && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
 													type: "button",
 													onClick: () => setBeautyConfig((prev) => ({
 														...prev,
 														zoom: 1,
 														panX: 0,
-														panY: 0
+														panY: 0,
+														fitMode: "wide"
 													})),
 													className: "px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-bold text-zinc-200 cursor-pointer",
 													children: "Reset"

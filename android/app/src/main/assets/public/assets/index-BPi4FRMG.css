@@ -7914,6 +7914,10 @@
     }
   }
 
+  .bg-purple-500 {
+    background-color: var(--color-purple-500);
+  }
+
   .bg-purple-500\/10 {
     background-color: #ac4bff1a;
   }

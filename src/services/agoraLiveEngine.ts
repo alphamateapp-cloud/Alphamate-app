@@ -1,6 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { auth } from './firebase';
 import { rtcEngineManager } from './rtcEngineManager';
+import { resetCameraTrackToWidestFov } from './liveBeautyEngine';
 import type { ConnectionState } from './webrtcService';
 
 const TOKEN_FETCH_TIMEOUT_MS = 15_000;
@@ -290,14 +291,16 @@ class AgoraLiveEngine {
         const isPortraitViewport =
           Capacitor.isNativePlatform() ||
           (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
+        // Use native 3:4 full-width portrait sensor ratio (720x960) instead of 9:16 cropped 720x1280
+        // so Android Camera2 HAL captures 100% of the wide lens FOV with zero digital crop-zoom.
         const encoderConfig = isGuestPublisher
           ? isPortraitViewport
-            ? { width: 360, height: 640, frameRate: 24, bitrateMin: 250, bitrateMax: 750 }
+            ? { width: 480, height: 640, frameRate: 24, bitrateMin: 250, bitrateMax: 750 }
             : '480p_4'
           : isPortraitViewport
           ? {
               width: 720,
-              height: 1280,
+              height: 960,
               frameRate: Capacitor.isNativePlatform() ? 24 : 30,
               bitrateMin: 600,
               bitrateMax: 1800,
@@ -308,6 +311,7 @@ class AgoraLiveEngine {
           facingMode: facing,
           encoderConfig,
         });
+        await resetCameraTrackToWidestFov(localVideoTrack?.getMediaStreamTrack?.());
       } catch (videoErr) {
         console.warn('[AgoraLiveEngine] Camera capture warning:', videoErr);
       }
@@ -498,13 +502,14 @@ class AgoraLiveEngine {
       encoderConfig: isPortraitViewport
         ? {
             width: 720,
-            height: 1280,
+            height: 960,
             frameRate: Capacitor.isNativePlatform() ? 24 : 30,
             bitrateMin: 600,
             bitrateMax: 1800,
           }
         : '720p_2',
     });
+    await resetCameraTrackToWidestFov(newVideoTrack?.getMediaStreamTrack?.());
 
     if (session.closed) {
       try {

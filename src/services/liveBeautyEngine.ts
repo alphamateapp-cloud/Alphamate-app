@@ -47,6 +47,8 @@ export interface LiveBeautyConfig {
   panX: number;
   /** Vertical framing offset when zoomed (-1.0 .. +1.0; 0 = center) */
   panY: number;
+  /** Viewport framing mode: 'wide' = 100% un-cropped natural camera FOV (zero forced zoom); 'fill' = edge-to-edge cover */
+  fitMode: 'wide' | 'fill';
 }
 
 export interface BeautyPresetDefinition {
@@ -55,7 +57,7 @@ export interface BeautyPresetDefinition {
   badge: string;
   description: string;
   swatch: string;
-  values: Omit<LiveBeautyConfig, 'presetId' | 'zoom' | 'panX' | 'panY'>;
+  values: Omit<LiveBeautyConfig, 'presetId' | 'zoom' | 'panX' | 'panY' | 'fitMode'>;
 }
 
 export const DEFAULT_LIVE_BEAUTY_CONFIG: LiveBeautyConfig = {
@@ -70,6 +72,7 @@ export const DEFAULT_LIVE_BEAUTY_CONFIG: LiveBeautyConfig = {
   zoom: 1.0,
   panX: 0,
   panY: 0,
+  fitMode: 'wide',
 };
 
 export const LIVE_BEAUTY_PRESETS: BeautyPresetDefinition[] = [
@@ -235,7 +238,34 @@ export function clampBeautyConfig(input: Partial<LiveBeautyConfig>): LiveBeautyC
     zoom: Math.round(zoom * 100) / 100,
     panX: zoom <= 1.01 ? 0 : Math.round(clamp(input.panX, -1, 1, 0) * 100) / 100,
     panY: zoom <= 1.01 ? 0 : Math.round(clamp(input.panY, -1, 1, 0) * 100) / 100,
+    fitMode: input.fitMode === 'fill' ? 'fill' : 'wide',
   };
+}
+
+/**
+ * Forces the phone's hardware camera track to its widest optical FOV (`capabilities.zoom.min`)
+ * immediately after capture so Android Camera2 HAL never starts digitally zoomed in.
+ */
+export async function resetCameraTrackToWidestFov(
+  streamOrTrack: MediaStream | MediaStreamTrack | null | undefined
+): Promise<void> {
+  if (!streamOrTrack) return;
+  const videoTrack =
+    'getVideoTracks' in streamOrTrack
+      ? streamOrTrack.getVideoTracks()[0]
+      : streamOrTrack;
+  if (!videoTrack || videoTrack.readyState !== 'live') return;
+  if (typeof videoTrack.getCapabilities !== 'function') return;
+  try {
+    const caps = videoTrack.getCapabilities() as any;
+    if (caps?.zoom && typeof caps.zoom.min === 'number' && Number.isFinite(caps.zoom.min)) {
+      await videoTrack.applyConstraints({
+        advanced: [{ zoom: caps.zoom.min } as any],
+      });
+    }
+  } catch {
+    // Some WebViews do not expose mutable zoom constraints; GPU/display framing handles it cleanly.
+  }
 }
 
 /**

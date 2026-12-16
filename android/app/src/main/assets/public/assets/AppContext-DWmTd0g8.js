@@ -5412,6 +5412,655 @@ var AudioFilter = class {
 	}
 };
 var audioFilter = new AudioFilter();
+// src/services/liveBeautyEngine.ts
+var DEFAULT_LIVE_BEAUTY_CONFIG = {
+	presetId: "normal",
+	skinSmooth: 0,
+	skinBrighten: 0,
+	naturalRadiance: 0,
+	clarity: 0,
+	studioLight: 0,
+	faceContour: 0,
+	toneWarmth: 0,
+	zoom: 1,
+	panX: 0,
+	panY: 0,
+	fitMode: "wide"
+};
+var LIVE_BEAUTY_PRESETS = [
+	{
+		id: "normal",
+		name: "Normal",
+		badge: "Original",
+		description: "100% straight natural camera with zero filter or smoothing",
+		swatch: "linear-gradient(135deg, #27272A, #18181B)",
+		values: {
+			skinSmooth: 0,
+			skinBrighten: 0,
+			naturalRadiance: 0,
+			clarity: 0,
+			studioLight: 0,
+			faceContour: 0,
+			toneWarmth: 0
+		}
+	},
+	{
+		id: "tiktok_beauty",
+		name: "TikTok Pro",
+		badge: "Silky Smooth",
+		description: "TikTok-style poreless skin smoothing with sharp eyes & balanced light",
+		swatch: "linear-gradient(135deg, #F5D0C5, #D4A387)",
+		values: {
+			skinSmooth: 74,
+			skinBrighten: 30,
+			naturalRadiance: 26,
+			clarity: 40,
+			studioLight: 30,
+			faceContour: 0,
+			toneWarmth: 3
+		}
+	},
+	{
+		id: "natural_smooth",
+		name: "Natural",
+		badge: "Everyday Clean",
+		description: "Gentle true-tone skin touch-up that looks effortlessly real",
+		swatch: "linear-gradient(135deg, #E8C5B0, #B68973)",
+		values: {
+			skinSmooth: 48,
+			skinBrighten: 20,
+			naturalRadiance: 18,
+			clarity: 26,
+			studioLight: 20,
+			faceContour: 0,
+			toneWarmth: 2
+		}
+	},
+	{
+		id: "silky_clean",
+		name: "Silky Max",
+		badge: "Ultra Smooth",
+		description: "Maximum silky skin smoothing with clean neutral studio brightness",
+		swatch: "linear-gradient(135deg, #FCE7DB, #DEB8A0)",
+		values: {
+			skinSmooth: 88,
+			skinBrighten: 38,
+			naturalRadiance: 30,
+			clarity: 42,
+			studioLight: 36,
+			faceContour: 0,
+			toneWarmth: 0
+		}
+	},
+	{
+		id: "hd_studio",
+		name: "HD Studio",
+		badge: "Ring Light",
+		description: "Crisp studio ring-light fill with sharp eyes, lashes & balanced skin",
+		swatch: "linear-gradient(135deg, #F3F4F6, #9CA3AF)",
+		values: {
+			skinSmooth: 56,
+			skinBrighten: 26,
+			naturalRadiance: 22,
+			clarity: 54,
+			studioLight: 48,
+			faceContour: 0,
+			toneWarmth: 0
+		}
+	},
+	{
+		id: "sculpted_v",
+		name: "V-Contour",
+		badge: "Snap Smooth",
+		description: "Silky smooth skin paired with subtle Snapchat-style V-line framing",
+		swatch: "linear-gradient(135deg, #E7C6B6, #A87C6A)",
+		values: {
+			skinSmooth: 68,
+			skinBrighten: 28,
+			naturalRadiance: 24,
+			clarity: 38,
+			studioLight: 26,
+			faceContour: 38,
+			toneWarmth: 2
+		}
+	},
+	{
+		id: "soft_warm",
+		name: "Soft Warm",
+		badge: "Daylight Gold",
+		description: "Subtle natural sunlit warmth with silky skin — never orange or pink",
+		swatch: "linear-gradient(135deg, #F6D5A8, #C89B6E)",
+		values: {
+			skinSmooth: 58,
+			skinBrighten: 22,
+			naturalRadiance: 32,
+			clarity: 30,
+			studioLight: 24,
+			faceContour: 0,
+			toneWarmth: 12
+		}
+	},
+	{
+		id: "fresh_clear",
+		name: "Fresh Clear",
+		badge: "Crisp Neutral",
+		description: "Clean crisp daylight tone with light smoothing and HD clarity",
+		swatch: "linear-gradient(135deg, #E2E8F0, #94A3B8)",
+		values: {
+			skinSmooth: 46,
+			skinBrighten: 28,
+			naturalRadiance: 16,
+			clarity: 46,
+			studioLight: 30,
+			faceContour: 0,
+			toneWarmth: -8
+		}
+	}
+];
+function isBeautyConfigActive(config) {
+	return config.skinSmooth > 0 || config.skinBrighten > 0 || config.naturalRadiance > 0 || config.clarity > 0 || config.studioLight > 0 || config.faceContour > 0 || Math.abs(config.toneWarmth) > .5 || config.zoom > 1.01;
+}
+function clampBeautyConfig(input) {
+	const clamp = (v, min, max, fb) => {
+		const n = Number(v);
+		if (!Number.isFinite(n)) return fb;
+		return Math.max(min, Math.min(max, n));
+	};
+	const zoom = clamp(input.zoom, 1, 3, 1);
+	return {
+		presetId: input.presetId || "normal",
+		skinSmooth: Math.round(clamp(input.skinSmooth, 0, 100, 0)),
+		skinBrighten: Math.round(clamp(input.skinBrighten, 0, 100, 0)),
+		naturalRadiance: Math.round(clamp(input.naturalRadiance, 0, 100, 0)),
+		clarity: Math.round(clamp(input.clarity, 0, 100, 0)),
+		studioLight: Math.round(clamp(input.studioLight, 0, 100, 0)),
+		faceContour: Math.round(clamp(input.faceContour, 0, 100, 0)),
+		toneWarmth: Math.round(clamp(input.toneWarmth, -20, 20, 0)),
+		zoom: Math.round(zoom * 100) / 100,
+		panX: zoom <= 1.01 ? 0 : Math.round(clamp(input.panX, -1, 1, 0) * 100) / 100,
+		panY: zoom <= 1.01 ? 0 : Math.round(clamp(input.panY, -1, 1, 0) * 100) / 100,
+		fitMode: input.fitMode === "fill" ? "fill" : "wide"
+	};
+}
+/**
+* Forces the phone's hardware camera track to its widest optical FOV (`capabilities.zoom.min`)
+* immediately after capture so Android Camera2 HAL never starts digitally zoomed in.
+*/
+async function resetCameraTrackToWidestFov(streamOrTrack) {
+	if (!streamOrTrack) return;
+	const videoTrack = "getVideoTracks" in streamOrTrack ? streamOrTrack.getVideoTracks()[0] : streamOrTrack;
+	if (!videoTrack || videoTrack.readyState !== "live") return;
+	if (typeof videoTrack.getCapabilities !== "function") return;
+	try {
+		const caps = videoTrack.getCapabilities();
+		if (caps?.zoom && typeof caps.zoom.min === "number" && Number.isFinite(caps.zoom.min)) await videoTrack.applyConstraints({ advanced: [{ zoom: caps.zoom.min }] });
+	} catch {}
+}
+var VERTEX_SHADER_SRC = `
+attribute vec2 aPosition;
+attribute vec2 aTexCoord;
+varying vec2 vUv;
+void main() {
+  gl_Position = vec4(aPosition, 0.0, 1.0);
+  vUv = aTexCoord;
+}
+`;
+/**
+* TikTok / Snapchat-style Natural Skin Beauty GLSL Fragment Shader:
+* 1. Smooth Zoom + Pan Framing (zero black borders)
+* 2. Optional subtle center-ellipse Face Contour (0% by default)
+* 3. YCbCr Skin-Tone Probability Mask (works naturally on all skin tones, zero color cast)
+* 4. 13-Tap Dual-Ring Edge-Preserving Bilateral Filter (smooths pores/blemishes while keeping
+*    eyes, eyelashes, lips, beard, eyebrows & hair razor sharp)
+* 5. Micro-texture retention so skin looks silky & real, never waxy
+* 6. Hue-preserving Luminance Brightening & Studio Ring-Light shadow recovery
+* 7. Non-skin Unsharp-Mask HD Eye & Feature Clarity
+* 8. Ultra-subtle natural white-balance shift (strictly bounded, zero pink/blue tint)
+*/
+var FRAGMENT_SHADER_SRC = `
+precision mediump float;
+
+uniform sampler2D uTexture;
+uniform vec2 uTexelSize;
+uniform float uSkinSmooth;      // 0.0 .. 1.0
+uniform float uSkinBrighten;    // 0.0 .. 1.0
+uniform float uNaturalRadiance; // 0.0 .. 1.0
+uniform float uClarity;         // 0.0 .. 1.0
+uniform float uStudioLight;     // 0.0 .. 1.0
+uniform float uFaceContour;     // 0.0 .. 1.0
+uniform float uToneWarmth;      // -1.0 .. +1.0 (strictly subtle)
+uniform float uZoom;            // 1.0 .. 3.0
+uniform vec2 uPan;              // -1.0 .. +1.0
+
+varying vec2 vUv;
+
+float getLuma(vec3 c) {
+  return dot(c, vec3(0.299, 0.587, 0.114));
+}
+
+// Smooth human skin-tone probability in YCbCr space (fair, wheatish, tan & deep tones)
+float computeSkinMask(vec3 rgb) {
+  float y  = 0.299 * rgb.r + 0.587 * rgb.g + 0.114 * rgb.b;
+  float cb = 0.500 - 0.168736 * rgb.r - 0.331264 * rgb.g + 0.500 * rgb.b;
+  float cr = 0.500 + 0.500 * rgb.r - 0.418688 * rgb.g - 0.081312 * rgb.b;
+
+  float yMask  = smoothstep(0.10, 0.22, y) * (1.0 - smoothstep(0.92, 0.99, y));
+  float cbMask = smoothstep(0.26, 0.33, cb) * (1.0 - smoothstep(0.49, 0.54, cb));
+  float crMask = smoothstep(0.50, 0.54, cr) * (1.0 - smoothstep(0.69, 0.75, cr));
+  return clamp(yMask * cbMask * crMask, 0.0, 1.0);
+}
+
+vec2 applyZoomAndContour(vec2 uv) {
+  // 1. Zoom + clamped pan (guaranteed inside [0, 1] with zero black edges)
+  float z = max(1.0, uZoom);
+  float maxShift = (z - 1.0) / (2.0 * z);
+  vec2 centerOffset = vec2(uPan.x, -uPan.y) * maxShift;
+  vec2 zoomed = (uv - 0.5) / z + 0.5 + centerOffset;
+  zoomed = clamp(zoomed, vec2(0.001), vec2(0.999));
+
+  // 2. Optional subtle TikTok-style optical contour around upper-center face ellipse
+  if (uFaceContour > 0.005) {
+    vec2 faceCenter = vec2(0.5, 0.46);
+    vec2 d = zoomed - faceCenter;
+    // Slightly narrower horizontal focus in lower cheeks/jaw area
+    vec2 scaled = vec2(d.x * 1.45, (d.y - 0.05) * 1.15);
+    float dist = length(scaled);
+    float radius = 0.44;
+    if (dist < radius && dist > 0.0001) {
+      float falloff = 1.0 - (dist / radius);
+      float smoothFalloff = falloff * falloff * (3.0 - 2.0 * falloff);
+      // Gently pull horizontal sides inward by up to 6.5% at max slider
+      float strength = uFaceContour * 0.065 * smoothFalloff;
+      zoomed.x += d.x * strength;
+      zoomed = clamp(zoomed, vec2(0.001), vec2(0.999));
+    }
+  }
+  return zoomed;
+}
+
+void main() {
+  vec2 uv = applyZoomAndContour(vUv);
+  vec3 center = texture2D(uTexture, uv).rgb;
+  float centerLuma = getLuma(center);
+  float skinMask = computeSkinMask(center);
+
+  vec3 color = center;
+
+  // 1. Edge-Preserving 13-Tap Dual-Ring Bilateral Skin Smoothing
+  if (uSkinSmooth > 0.005 || uClarity > 0.005) {
+    float radiusScale = 1.0 + uSkinSmooth * 1.75;
+    vec2 step1 = uTexelSize * (1.6 * radiusScale);
+    vec2 step2 = uTexelSize * (3.4 * radiusScale);
+
+    // Tight color sigma preserves eyes, lashes, eyebrows, lips & hair crispness
+    float sigmaColor = 0.055 + uSkinSmooth * 0.075;
+    float invTwoSigmaSq = 1.0 / (2.0 * sigmaColor * sigmaColor);
+
+    vec3 sumColor = center * 1.35;
+    float sumWeight = 1.35;
+    vec3 blurRef = center;
+
+    // Inner ring (4 axial + 4 diagonal taps)
+    vec2 offsets1[8];
+    offsets1[0] = vec2( step1.x, 0.0);
+    offsets1[1] = vec2(-step1.x, 0.0);
+    offsets1[2] = vec2(0.0,  step1.y);
+    offsets1[3] = vec2(0.0, -step1.y);
+    offsets1[4] = vec2( step1.x,  step1.y) * 0.72;
+    offsets1[5] = vec2(-step1.x,  step1.y) * 0.72;
+    offsets1[6] = vec2( step1.x, -step1.y) * 0.72;
+    offsets1[7] = vec2(-step1.x, -step1.y) * 0.72;
+
+    for (int i = 0; i < 8; i++) {
+      vec3 s = texture2D(uTexture, clamp(uv + offsets1[i], vec2(0.001), vec2(0.999))).rgb;
+      vec3 diff = s - center;
+      float colorDistSq = dot(diff, diff);
+      float w = exp(-colorDistSq * invTwoSigmaSq) * 0.95;
+      sumColor += s * w;
+      sumWeight += w;
+      blurRef += s * 0.125;
+    }
+
+    // Outer ring (4 wide taps for silky blemish/pore removal on skin)
+    vec2 offsets2[4];
+    offsets2[0] = vec2( step2.x,  step2.y * 0.45);
+    offsets2[1] = vec2(-step2.x,  step2.y * 0.45);
+    offsets2[2] = vec2( step2.x, -step2.y * 0.45);
+    offsets2[3] = vec2(-step2.x, -step2.y * 0.45);
+
+    for (int j = 0; j < 4; j++) {
+      vec3 s2 = texture2D(uTexture, clamp(uv + offsets2[j], vec2(0.001), vec2(0.999))).rgb;
+      vec3 diff2 = s2 - center;
+      float colorDistSq2 = dot(diff2, diff2);
+      float w2 = exp(-colorDistSq2 * invTwoSigmaSq) * 0.65;
+      sumColor += s2 * w2;
+      sumWeight += w2;
+    }
+
+    vec3 bilateral = sumColor / max(sumWeight, 0.0001);
+    blurRef *= 0.5;
+
+    // Apply strong smoothing primarily to skin, plus subtle noise reduction everywhere
+    if (uSkinSmooth > 0.005) {
+      float effectiveSmooth = uSkinSmooth * (0.18 + 0.82 * skinMask);
+      // Retain a touch of fine natural grain so skin never looks plastic
+      vec3 highFreq = center - bilateral;
+      vec3 silky = bilateral + highFreq * (0.14 * (1.0 - 0.55 * uSkinSmooth));
+      color = mix(center, silky, clamp(effectiveSmooth * 0.94, 0.0, 0.94));
+    }
+
+    // 2. Unsharp-Mask HD Clarity (strongest on eyes, lashes, hair & jewelry; gentle on skin)
+    if (uClarity > 0.005) {
+      vec3 detail = center - blurRef;
+      float nonSkinWeight = mix(1.0, 0.25, skinMask);
+      color += detail * (uClarity * 0.62 * nonSkinWeight);
+    }
+  }
+
+  // 3. Studio Ring-Light Shadow Lift (lifts dark under-eye/indoor shadows cleanly)
+  if (uStudioLight > 0.005) {
+    float l = getLuma(color);
+    float shadowMask = (1.0 - smoothstep(0.18, 0.72, l));
+    float lift = uStudioLight * 0.18 * shadowMask;
+    color = color + vec3(lift) * (1.0 - color * 0.65);
+  }
+
+  // 4. Hue-Preserving Natural Skin Brightening (pure clean brightness, ZERO pink/blue cast)
+  if (uSkinBrighten > 0.005) {
+    float bStrength = uSkinBrighten * (0.35 + 0.65 * skinMask);
+    // Gentle soft-screen lift preserves highlights without blowing out white areas
+    vec3 lifted = 1.0 - (1.0 - color) * (1.0 - vec3(0.24 * bStrength));
+    color = mix(color, lifted, 0.78);
+  }
+
+  // 5. Healthy Natural Radiance (clean micro-contrast + gentle fresh glow)
+  if (uNaturalRadiance > 0.005) {
+    float rAmt = uNaturalRadiance * 0.16;
+    // Soft S-curve contrast without color shift
+    vec3 sCurve = color * color * (3.0 - 2.0 * color);
+    color = mix(color, sCurve, rAmt * 0.55);
+    // Slight vibrant freshness on natural skin only (capped so skin never turns red/pink)
+    float l2 = getLuma(color);
+    color = mix(vec3(l2), color, 1.0 + uNaturalRadiance * 0.07 * skinMask);
+  }
+
+  // 6. Strictly Bounded Natural White-Balance Tone (-20..+20 -> subtle daylight warm/cool)
+  if (abs(uToneWarmth) > 0.005) {
+    float w = clamp(uToneWarmth, -1.0, 1.0) * 0.042;
+    color.r = clamp(color.r + w * 0.85, 0.0, 1.0);
+    color.g = clamp(color.g + w * 0.25, 0.0, 1.0);
+    color.b = clamp(color.b - w * 0.90, 0.0, 1.0);
+  }
+
+  gl_FragColor = vec4(clamp(color, 0.0, 1.0), 1.0);
+}
+`;
+var LiveBeautyPipeline = class {
+	constructor() {
+		this.sourceStream = null;
+		this.sourceVideo = null;
+		this.canvas = null;
+		this.gl = null;
+		this.program = null;
+		this.texture = null;
+		this.uniforms = {};
+		this.outputStream = null;
+		this.rafId = null;
+		this.lastFrameMs = 0;
+		this.targetFps = 25;
+		this.running = false;
+		this.config = { ...DEFAULT_LIVE_BEAUTY_CONFIG };
+		this.fallback2dCtx = null;
+		this.use2dFallback = false;
+	}
+	getConfig() {
+		return { ...this.config };
+	}
+	isRunning() {
+		return this.running;
+	}
+	getOutputStream() {
+		return this.outputStream;
+	}
+	getProcessedVideoTrack() {
+		return this.outputStream?.getVideoTracks()[0] || null;
+	}
+	updateConfig(next) {
+		this.config = clampBeautyConfig(next);
+	}
+	initWebGL(canvas) {
+		const gl = canvas.getContext("webgl", {
+			alpha: false,
+			antialias: false,
+			depth: false,
+			stencil: false,
+			preserveDrawingBuffer: false,
+			powerPreference: "high-performance"
+		}) || canvas.getContext("experimental-webgl");
+		if (!gl) return false;
+		const compileShader = (type, source) => {
+			const shader = gl.createShader(type);
+			if (!shader) return null;
+			gl.shaderSource(shader, source);
+			gl.compileShader(shader);
+			if (!gl.getShaderParameter(shader, gl.COMPILE_STATUS)) {
+				console.warn("[LiveBeautyEngine] Shader compile warning:", gl.getShaderInfoLog(shader));
+				gl.deleteShader(shader);
+				return null;
+			}
+			return shader;
+		};
+		const vs = compileShader(gl.VERTEX_SHADER, VERTEX_SHADER_SRC);
+		const fs = compileShader(gl.FRAGMENT_SHADER, FRAGMENT_SHADER_SRC);
+		if (!vs || !fs) return false;
+		const program = gl.createProgram();
+		if (!program) return false;
+		gl.attachShader(program, vs);
+		gl.attachShader(program, fs);
+		gl.linkProgram(program);
+		if (!gl.getProgramParameter(program, gl.LINK_STATUS)) {
+			console.warn("[LiveBeautyEngine] Program link warning:", gl.getProgramInfoLog(program));
+			gl.deleteProgram(program);
+			return false;
+		}
+		gl.useProgram(program);
+		const vertices = new Float32Array([
+			-1,
+			-1,
+			0,
+			1,
+			1,
+			-1,
+			1,
+			1,
+			-1,
+			1,
+			0,
+			0,
+			1,
+			1,
+			1,
+			0
+		]);
+		const buffer = gl.createBuffer();
+		gl.bindBuffer(gl.ARRAY_BUFFER, buffer);
+		gl.bufferData(gl.ARRAY_BUFFER, vertices, gl.STATIC_DRAW);
+		const aPos = gl.getAttribLocation(program, "aPosition");
+		const aUv = gl.getAttribLocation(program, "aTexCoord");
+		gl.enableVertexAttribArray(aPos);
+		gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 16, 0);
+		gl.enableVertexAttribArray(aUv);
+		gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 16, 8);
+		const texture = gl.createTexture();
+		gl.bindTexture(gl.TEXTURE_2D, texture);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+		gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+		this.gl = gl;
+		this.program = program;
+		this.texture = texture;
+		this.uniforms = {
+			uTexture: gl.getUniformLocation(program, "uTexture"),
+			uTexelSize: gl.getUniformLocation(program, "uTexelSize"),
+			uSkinSmooth: gl.getUniformLocation(program, "uSkinSmooth"),
+			uSkinBrighten: gl.getUniformLocation(program, "uSkinBrighten"),
+			uNaturalRadiance: gl.getUniformLocation(program, "uNaturalRadiance"),
+			uClarity: gl.getUniformLocation(program, "uClarity"),
+			uStudioLight: gl.getUniformLocation(program, "uStudioLight"),
+			uFaceContour: gl.getUniformLocation(program, "uFaceContour"),
+			uToneWarmth: gl.getUniformLocation(program, "uToneWarmth"),
+			uZoom: gl.getUniformLocation(program, "uZoom"),
+			uPan: gl.getUniformLocation(program, "uPan")
+		};
+		return true;
+	}
+	/**
+	* Starts real-time GPU processing on the provided raw camera MediaStream.
+	* Returns a MediaStream containing the beauty-processed video track + original audio tracks.
+	*/
+	async start(rawStream, initialConfig) {
+		this.config = clampBeautyConfig(initialConfig);
+		const rawVideoTrack = rawStream.getVideoTracks()[0];
+		if (!rawVideoTrack || rawVideoTrack.readyState !== "live") return null;
+		const existingTrack = this.sourceStream?.getVideoTracks()[0];
+		if (this.running && existingTrack && existingTrack.id === rawVideoTrack.id && this.outputStream) return this.outputStream;
+		this.stop();
+		this.sourceStream = rawStream;
+		const video = document.createElement("video");
+		video.muted = true;
+		video.playsInline = true;
+		video.autoplay = true;
+		video.srcObject = new MediaStream([rawVideoTrack]);
+		this.sourceVideo = video;
+		try {
+			await video.play();
+		} catch {}
+		const waitStart = Date.now();
+		while ((video.videoWidth === 0 || video.videoHeight === 0) && Date.now() - waitStart < 800) await new Promise((r) => setTimeout(r, 40));
+		const srcW = video.videoWidth || 720;
+		const srcH = video.videoHeight || 1280;
+		const scale = Math.min(1, 960 / Math.max(srcW, srcH));
+		const outW = Math.max(2, Math.round(srcW * scale / 2) * 2);
+		const outH = Math.max(2, Math.round(srcH * scale / 2) * 2);
+		const canvas = document.createElement("canvas");
+		canvas.width = outW;
+		canvas.height = outH;
+		this.canvas = canvas;
+		this.use2dFallback = !this.initWebGL(canvas);
+		if (this.use2dFallback) this.fallback2dCtx = canvas.getContext("2d");
+		this.renderSingleFrame();
+		if (typeof canvas.captureStream !== "function") {
+			this.stop();
+			return null;
+		}
+		const captured = canvas.captureStream(this.targetFps);
+		rawStream.getAudioTracks().forEach((aTrack) => {
+			if (aTrack.readyState === "live") captured.addTrack(aTrack);
+		});
+		this.outputStream = captured;
+		this.running = true;
+		this.lastFrameMs = 0;
+		const tick = (now) => {
+			if (!this.running) return;
+			const minInterval = 1e3 / this.targetFps;
+			if (now - this.lastFrameMs >= minInterval - 2) {
+				this.lastFrameMs = now;
+				this.renderSingleFrame();
+			}
+			this.rafId = window.requestAnimationFrame(tick);
+		};
+		this.rafId = window.requestAnimationFrame(tick);
+		return this.outputStream;
+	}
+	renderSingleFrame() {
+		const video = this.sourceVideo;
+		const canvas = this.canvas;
+		if (!video || !canvas || video.readyState < 2 || video.videoWidth === 0) return;
+		const srcW = video.videoWidth;
+		const srcH = video.videoHeight;
+		const scale = Math.min(1, 960 / Math.max(srcW, srcH));
+		const targetW = Math.max(2, Math.round(srcW * scale / 2) * 2);
+		const targetH = Math.max(2, Math.round(srcH * scale / 2) * 2);
+		if (Math.abs(canvas.width - targetW) > 4 || Math.abs(canvas.height - targetH) > 4) {
+			canvas.width = targetW;
+			canvas.height = targetH;
+		}
+		const cfg = this.config;
+		if (this.use2dFallback && this.fallback2dCtx) {
+			const ctx = this.fallback2dCtx;
+			const z = Math.max(1, cfg.zoom);
+			const sw = srcW / z;
+			const sh = srcH / z;
+			const maxDx = (srcW - sw) / 2;
+			const maxDy = (srcH - sh) / 2;
+			const sx = maxDx + cfg.panX * maxDx;
+			const sy = maxDy - cfg.panY * maxDy;
+			const bright = 1 + cfg.skinBrighten * .0014 + cfg.studioLight * .001;
+			const contrast = 1 + cfg.clarity * .001 - cfg.skinSmooth * 5e-4;
+			ctx.filter = `brightness(${bright.toFixed(3)}) contrast(${contrast.toFixed(3)})`;
+			ctx.drawImage(video, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+			return;
+		}
+		const gl = this.gl;
+		const program = this.program;
+		const texture = this.texture;
+		if (!gl || !program || !texture) return;
+		try {
+			gl.viewport(0, 0, canvas.width, canvas.height);
+			gl.useProgram(program);
+			gl.activeTexture(gl.TEXTURE0);
+			gl.bindTexture(gl.TEXTURE_2D, texture);
+			gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, video);
+			gl.uniform1i(this.uniforms.uTexture, 0);
+			gl.uniform2f(this.uniforms.uTexelSize, 1 / canvas.width, 1 / canvas.height);
+			gl.uniform1f(this.uniforms.uSkinSmooth, cfg.skinSmooth / 100);
+			gl.uniform1f(this.uniforms.uSkinBrighten, cfg.skinBrighten / 100);
+			gl.uniform1f(this.uniforms.uNaturalRadiance, cfg.naturalRadiance / 100);
+			gl.uniform1f(this.uniforms.uClarity, cfg.clarity / 100);
+			gl.uniform1f(this.uniforms.uStudioLight, cfg.studioLight / 100);
+			gl.uniform1f(this.uniforms.uFaceContour, cfg.faceContour / 100);
+			gl.uniform1f(this.uniforms.uToneWarmth, cfg.toneWarmth / 20);
+			gl.uniform1f(this.uniforms.uZoom, cfg.zoom);
+			gl.uniform2f(this.uniforms.uPan, cfg.panX, cfg.panY);
+			gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+		} catch {}
+	}
+	stop() {
+		this.running = false;
+		if (this.rafId !== null) {
+			window.cancelAnimationFrame(this.rafId);
+			this.rafId = null;
+		}
+		if (this.outputStream) {
+			this.outputStream.getVideoTracks().forEach((t) => {
+				try {
+					t.stop();
+				} catch {}
+			});
+			this.outputStream = null;
+		}
+		if (this.sourceVideo) {
+			try {
+				this.sourceVideo.pause();
+				this.sourceVideo.srcObject = null;
+			} catch {}
+			this.sourceVideo = null;
+		}
+		if (this.gl) {
+			try {
+				if (this.texture) this.gl.deleteTexture(this.texture);
+				if (this.program) this.gl.deleteProgram(this.program);
+			} catch {}
+			this.gl = null;
+		}
+		this.texture = null;
+		this.program = null;
+		this.fallback2dCtx = null;
+		this.canvas = null;
+		this.sourceStream = null;
+	}
+};
 // src/services/webrtcService.ts
 /**
 * Cloudflare Realtime SFU + Cloudflare TURN WebRTC Engine for Alpha Mate.
@@ -6135,12 +6784,12 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 			video: adaptiveGuestProfile ? isPortraitViewport ? {
 				facingMode: { ideal: facing },
 				width: {
-					ideal: 360,
-					max: 480
+					ideal: 480,
+					max: 640
 				},
 				height: {
 					ideal: 640,
-					max: 640
+					max: 800
 				},
 				frameRate: {
 					ideal: 20,
@@ -6164,11 +6813,11 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 				facingMode: { ideal: facing },
 				width: {
 					ideal: 720,
-					max: 1280
+					max: 1200
 				},
 				height: {
-					ideal: 1280,
-					max: 1920
+					ideal: 960,
+					max: 1600
 				},
 				frameRate: {
 					ideal: isAndroidNative ? 24 : 30,
@@ -6197,6 +6846,7 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 		};
 		try {
 			const stream = await this.requestMediaWithTimeout(constraints, 12e3, "Camera and microphone");
+			await resetCameraTrackToWidestFov(stream);
 			this.localStream = stream;
 			if (this.isVideoPaused) stream.getVideoTracks().forEach((t) => t.enabled = false);
 			if (this.isMuted) stream.getAudioTracks().forEach((t) => t.enabled = false);
@@ -6260,15 +6910,15 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 		const hostSession = activeStreamId ? this.hostSfuSessions.get(activeStreamId) : void 0;
 		const isAndroidNative = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 		if (hostSession && hostSession.pc.connectionState !== "closed") {
-			const videoConstraints = isAndroidNative ? {
+			const videoConstraints = isAndroidNative || typeof window !== "undefined" && window.innerHeight > window.innerWidth ? {
 				facingMode: { ideal: nextFacing },
 				width: {
 					ideal: 720,
-					max: 1280
+					max: 1200
 				},
 				height: {
-					ideal: 1280,
-					max: 1280
+					ideal: 960,
+					max: 1600
 				},
 				frameRate: {
 					ideal: 24,
@@ -6281,8 +6931,8 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 					max: 1920
 				},
 				height: {
-					ideal: 720,
-					max: 1080
+					ideal: 960,
+					max: 1440
 				},
 				frameRate: {
 					ideal: 30,
@@ -6309,13 +6959,15 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 					}, 1e4, "Rotated camera");
 				} catch (flipErr) {
 					try {
-						const restoredTrack = (await this.requestMediaWithTimeout({
+						const restored = await this.requestMediaWithTimeout({
 							video: {
 								...videoConstraints,
 								facingMode: { ideal: prevFacing }
 							},
 							audio: false
-						}, 8e3, "Previous camera")).getVideoTracks()[0];
+						}, 8e3, "Previous camera");
+						await resetCameraTrackToWidestFov(restored);
+						const restoredTrack = restored.getVideoTracks()[0];
 						if (restoredTrack) {
 							restoredTrack.enabled = hostSession.isVideoOn;
 							if (videoSender) await videoSender.replaceTrack(restoredTrack).catch(() => {});
@@ -6338,6 +6990,7 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 					audio: false
 				}, 1e4, "Rotated camera");
 			}
+			await resetCameraTrackToWidestFov(newCamStream);
 			const newVideoTrack = newCamStream.getVideoTracks()[0];
 			if (!newVideoTrack) throw new Error("Could not capture video track from rotated camera.");
 			this.facingMode = nextFacing;
@@ -10902,14 +11555,14 @@ var AgoraLiveEngine = class {
 			try {
 				const isPortraitViewport = Capacitor.isNativePlatform() || typeof window !== "undefined" && window.innerHeight > window.innerWidth;
 				const encoderConfig = isGuestPublisher ? isPortraitViewport ? {
-					width: 360,
+					width: 480,
 					height: 640,
 					frameRate: 24,
 					bitrateMin: 250,
 					bitrateMax: 750
 				} : "480p_4" : isPortraitViewport ? {
 					width: 720,
-					height: 1280,
+					height: 960,
 					frameRate: Capacitor.isNativePlatform() ? 24 : 30,
 					bitrateMin: 600,
 					bitrateMax: 1800
@@ -10918,6 +11571,7 @@ var AgoraLiveEngine = class {
 					facingMode: facing,
 					encoderConfig
 				});
+				await resetCameraTrackToWidestFov(localVideoTrack?.getMediaStreamTrack?.());
 			} catch (videoErr) {
 				console.warn("[AgoraLiveEngine] Camera capture warning:", videoErr);
 			}
@@ -11056,12 +11710,13 @@ var AgoraLiveEngine = class {
 			facingMode: nextFacing,
 			encoderConfig: isPortraitViewport ? {
 				width: 720,
-				height: 1280,
+				height: 960,
 				frameRate: Capacitor.isNativePlatform() ? 24 : 30,
 				bitrateMin: 600,
 				bitrateMax: 1800
 			} : "720p_2"
 		});
+		await resetCameraTrackToWidestFov(newVideoTrack?.getMediaStreamTrack?.());
 		if (session.closed) {
 			try {
 				newVideoTrack.stop();
@@ -20618,4 +21273,4 @@ var useApp = () => {
 	if (!context) throw new Error("useApp must be used within AppProvider");
 	return context;
 };
-export { VOICE_FILTER_PRESETS as $, uploadPartyRoomCover as A, saveFeatureFlags as At, isOfficialAdminNotificationType as B, virtualGiftDatabase as Bt, setChatPresence as C, formatBytesCompact as Ct, subscribeToMyGroupInvites as D, removeSuperAdminDoc as Dt, subscribeToMyChats as E, mergeAllManageableGifts as Et, getCachedUserProfileSnippet as F, subscribeToSuperAdminSingleton as Ft, rtcEngineManager as G, isValidAvatarUrl as Gt, liveRtcRouter as H, DEFAULT_AVATAR_URL as Ht, BADGE_BY_ID as I, toggleSuperAdminGiftActive as It, getPartyRoomAccessToken as J, agoraPartyEngine as K, safeImageSrc as Kt, subscribeToUserBadgeStats as L, uploadSuperAdminMedia as Lt, searchAllRealUsers as M, savePartyRoomSettings as Mt, cacheUserProfileSnippet as N, saveSuperAdminGift as Nt, subscribeToMySentChatRequests as O, replaceSuperAdminMedia as Ot, clearProfileSnippetCache as P, subscribeToSuperAdminCollection as Pt, p2pStreamingEngine as Q, NOTIFICATION_CATEGORY_META as R, upsertSuperAdminDoc as Rt, sendChatRequest as S, deleteSuperAdminMedia as St, subscribeToMyChatRequests as T, listSuperAdminMedia as Tt, partyRtcRouter as U, getHdImageUrl as Ut, pushService as V, audioManager as Vt, getRtcEngineDisplayName as W, getThumbnailImageUrl as Wt, uploadPartyBackgroundToBackend as X, resolvePartyMediaUrl as Y, verifyPartyRoomPassword as Z, removeConversationForMe as _, DEFAULT_GIFT_CATEGORIES as _t, buildDirectChatId as a, incrementReelShares as at, searchFirebaseUsers as b, cleanupUnusedSuperAdminMedia as bt, deleteChatMessage as c, publishReel as ct, getFriendlyChatErrorMessage as d, subscribeToReelComments as dt, audioFilter as et, getLocalChatClearedAt as f, buildWhatsAppUrl as ft, rejectOrBlockChatRequest as g, DEFAULT_FEATURE_FLAGS as gt, markChatMessageRead as h, DEFAULT_APP_CONFIG as ht, applyAutomatic24HourBan as i, extractVideoThumbnailBlob as it, fetchUserFollowCounts as j, saveLiveRoomSettings as jt, uploadChatMedia as k, saveAppConfig as kt, detectInappropriateVideoContent as l, publishTextPost as lt, markChatAsRead as m, VIRTUAL_GIFTS as mt, useApp as n, MAX_VIDEO_SIZE_BYTES as nt, clearChatForMe as o, incrementReelViews as ot, getMessagingBanRecord as p, openExternalWhatsApp as pt, configurePartyRoomPrivacy as q, acceptChatRequest as r, addReelComment as rt, createGroupChat as s, publishPhotoPost as st, AppProvider as t, realtimeSocket as tt, editChatMessage as u, subscribeToCreatorReels as ut, reportInappropriateChatVideo as v, DEFAULT_LIVE_ROOM_SETTINGS as vt, subscribeToChatMessages as w, isAuthorizedSuperAdminEmail as wt, sendChatMessage as x, deleteSuperAdminGift as xt, respondToGroupInvite as y, DEFAULT_PARTY_ROOM_SETTINGS as yt, getCategoryForNotificationType as z, verifySuperAdminAccess as zt };
+export { DEFAULT_LIVE_BEAUTY_CONFIG as $, uploadPartyRoomCover as A, mergeAllManageableGifts as At, isOfficialAdminNotificationType as B, toggleSuperAdminGiftActive as Bt, setChatPresence as C, DEFAULT_PARTY_ROOM_SETTINGS as Ct, subscribeToMyGroupInvites as D, formatBytesCompact as Dt, subscribeToMyChats as E, deleteSuperAdminMedia as Et, getCachedUserProfileSnippet as F, saveLiveRoomSettings as Ft, rtcEngineManager as G, audioManager as Gt, liveRtcRouter as H, upsertSuperAdminDoc as Ht, BADGE_BY_ID as I, savePartyRoomSettings as It, getPartyRoomAccessToken as J, getThumbnailImageUrl as Jt, agoraPartyEngine as K, DEFAULT_AVATAR_URL as Kt, subscribeToUserBadgeStats as L, saveSuperAdminGift as Lt, searchAllRealUsers as M, replaceSuperAdminMedia as Mt, cacheUserProfileSnippet as N, saveAppConfig as Nt, subscribeToMySentChatRequests as O, isAuthorizedSuperAdminEmail as Ot, clearProfileSnippetCache as P, saveFeatureFlags as Pt, p2pStreamingEngine as Q, NOTIFICATION_CATEGORY_META as R, subscribeToSuperAdminCollection as Rt, sendChatRequest as S, DEFAULT_LIVE_ROOM_SETTINGS as St, subscribeToMyChatRequests as T, deleteSuperAdminGift as Tt, partyRtcRouter as U, verifySuperAdminAccess as Ut, pushService as V, uploadSuperAdminMedia as Vt, getRtcEngineDisplayName as W, virtualGiftDatabase as Wt, uploadPartyBackgroundToBackend as X, safeImageSrc as Xt, resolvePartyMediaUrl as Y, isValidAvatarUrl as Yt, verifyPartyRoomPassword as Z, removeConversationForMe as _, openExternalWhatsApp as _t, buildDirectChatId as a, realtimeSocket as at, searchFirebaseUsers as b, DEFAULT_FEATURE_FLAGS as bt, deleteChatMessage as c, extractVideoThumbnailBlob as ct, getFriendlyChatErrorMessage as d, publishPhotoPost as dt, LIVE_BEAUTY_PRESETS as et, getLocalChatClearedAt as f, publishReel as ft, rejectOrBlockChatRequest as g, buildWhatsAppUrl as gt, markChatMessageRead as h, subscribeToReelComments as ht, applyAutomatic24HourBan as i, audioFilter as it, fetchUserFollowCounts as j, removeSuperAdminDoc as jt, uploadChatMedia as k, listSuperAdminMedia as kt, detectInappropriateVideoContent as l, incrementReelShares as lt, markChatAsRead as m, subscribeToCreatorReels as mt, useApp as n, isBeautyConfigActive as nt, clearChatForMe as o, MAX_VIDEO_SIZE_BYTES as ot, getMessagingBanRecord as p, publishTextPost as pt, configurePartyRoomPrivacy as q, getHdImageUrl as qt, acceptChatRequest as r, VOICE_FILTER_PRESETS as rt, createGroupChat as s, addReelComment as st, AppProvider as t, LiveBeautyPipeline as tt, editChatMessage as u, incrementReelViews as ut, reportInappropriateChatVideo as v, VIRTUAL_GIFTS as vt, subscribeToChatMessages as w, cleanupUnusedSuperAdminMedia as wt, sendChatMessage as x, DEFAULT_GIFT_CATEGORIES as xt, respondToGroupInvite as y, DEFAULT_APP_CONFIG as yt, getCategoryForNotificationType as z, subscribeToSuperAdminSingleton as zt };

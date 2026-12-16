@@ -1447,6 +1447,7 @@ export const LiveStreamScreen: React.FC = () => {
           zoom: beautyConfig.zoom,
           panX: beautyConfig.panX,
           panY: beautyConfig.panY,
+          fitMode: beautyConfig.fitMode,
         }
       : beautyConfig;
 
@@ -3950,14 +3951,16 @@ export const LiveStreamScreen: React.FC = () => {
           <>
             {/* Single stable <video> surface per role — prevents Android WebView GPU texture thrashing
                 and SurfaceTexture corruption when camera toggles off/on or during initial stream load */}
-            <div className="relative w-full h-full">
+            <div className="relative w-full h-full flex items-center justify-center bg-black">
               {activeRole === 'host' ? (
                 <video
                   ref={hostVideoRef}
                   autoPlay
                   playsInline
                   muted
-                  className={`w-full h-full object-cover transition-transform duration-200 ${
+                  className={`w-full h-full ${
+                    beautyConfig.fitMode === 'fill' ? 'object-cover' : 'object-contain'
+                  } transition-transform duration-200 ${
                     facingMode === 'user' ? 'scale-x-[-1]' : 'scale-x-100'
                   } ${isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
                 />
@@ -3967,7 +3970,7 @@ export const LiveStreamScreen: React.FC = () => {
                   autoPlay
                   playsInline
                   muted
-                  className={`w-full h-full object-cover ${
+                  className={`w-full h-full object-contain ${
                     isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
                   }`}
                 />
@@ -5324,17 +5327,55 @@ export const LiveStreamScreen: React.FC = () => {
 
               {/* Manual Camera Zoom & Framing Adjustment */}
               <div className="p-3 rounded-xl bg-[#110A22] space-y-2.5 border border-white/5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-white">Camera Framing</span>
+                  <div className="grid grid-cols-2 gap-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBeautyConfig((prev) => ({ ...prev, fitMode: 'wide' }))
+                      }
+                      className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${
+                        beautyConfig.fitMode !== 'fill'
+                          ? 'bg-cyan-500/25 border-cyan-400 text-white'
+                          : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Wide Normal
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBeautyConfig((prev) => ({ ...prev, fitMode: 'fill' }))
+                      }
+                      className={`px-2 py-1 rounded-md text-[10px] font-bold transition-all cursor-pointer border ${
+                        beautyConfig.fitMode === 'fill'
+                          ? 'bg-cyan-500/25 border-cyan-400 text-white'
+                          : 'bg-white/5 border-white/10 text-zinc-400 hover:text-white'
+                      }`}
+                    >
+                      Full Fill
+                    </button>
+                  </div>
+                </div>
+
                 <div className="flex items-center justify-between">
                   <span className="text-xs font-bold text-white">Camera Zoom (Straight = 1.0x)</span>
                   <div className="flex items-center gap-1.5">
                     <span className="px-2 py-0.5 rounded-md bg-cyan-500/20 text-cyan-200 text-[11px] font-mono font-bold border border-cyan-400/30">
                       {beautyConfig.zoom.toFixed(2)}x
                     </span>
-                    {beautyConfig.zoom > 1.01 && (
+                    {(beautyConfig.zoom > 1.01 || beautyConfig.fitMode === 'fill') && (
                       <button
                         type="button"
                         onClick={() =>
-                          setBeautyConfig((prev) => ({ ...prev, zoom: 1.0, panX: 0, panY: 0 }))
+                          setBeautyConfig((prev) => ({
+                            ...prev,
+                            zoom: 1.0,
+                            panX: 0,
+                            panY: 0,
+                            fitMode: 'wide',
+                          }))
                         }
                         className="px-2 py-0.5 rounded-md bg-white/10 hover:bg-white/20 text-[10px] font-bold text-zinc-200 cursor-pointer"
                       >
