@@ -304,6 +304,17 @@ export interface LiveStream {
   pkStatus?: 'idle' | 'waiting' | 'connected' | 'active' | 'ended';
   pkLeftScore?: number;
   pkRightScore?: number;
+  coHostStreamId?: string | null;
+  coHostSessionId?: string | null;
+  coHostRole?: 'hostA' | 'hostB' | null;
+  pkMatchId?: string | null;
+  pkStartedAtMs?: number | null;
+  pkEndsAtMs?: number | null;
+  pkHostAId?: string | null;
+  pkHostBId?: string | null;
+  pkHostAStreamId?: string | null;
+  pkHostBStreamId?: string | null;
+  liveGuest?: User | null;
   moderatorIds?: string[];
   kickedUserIds?: string[];
   blockedUserIds?: string[];

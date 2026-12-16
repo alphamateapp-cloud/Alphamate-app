@@ -299,6 +299,7 @@ class LiveRtcRouter {
       publishedTracks?: LiveRouterPublishedTrack[];
       isVideoOn?: boolean;
       isMicOn?: boolean;
+      preserveLocalHostStream?: boolean;
       onConnectionStateChange?: (state: ConnectionState) => void;
       onStreamReconnected?: (stream: MediaStream) => void;
       onTrackAdded?: (track: MediaStreamTrack, stream: MediaStream) => void;
@@ -338,6 +339,7 @@ class LiveRtcRouter {
         publishedTracks: options.publishedTracks || [],
         isVideoOn: options.isVideoOn,
         isMicOn: options.isMicOn,
+        preserveLocalHostStream: options.preserveLocalHostStream,
         onConnectionStateChange: (state) => {
           if (state === 'connected') {
             rtcEngineManager.reportTelemetry({

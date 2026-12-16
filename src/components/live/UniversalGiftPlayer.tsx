@@ -405,7 +405,14 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
 
       (async () => {
         try {
-          const blobUrl = await downloadMediaUrlToCache(remoteMediaUrl, targetGiftId);
+          let blobUrl = await downloadMediaUrlToCache(remoteMediaUrl, targetGiftId);
+          if (!blobUrl && !cancelled) {
+            // One clean automatic retry for large Firestore chunked gifts before ever falling back to sticker
+            await new Promise((r) => window.setTimeout(r, 450));
+            if (!cancelled) {
+              blobUrl = await downloadMediaUrlToCache(remoteMediaUrl, targetGiftId);
+            }
+          }
           if (cancelled) return;
           if (blobUrl) {
             mountedAtRef.current = Date.now();
@@ -434,6 +441,8 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
 
     (async () => {
       try {
+        // Do NOT fire a competing duplicate fetch while <video> buffers a large remote file;
+        // once playback begins in onPlaying, we cache it quietly to device storage.
         const idbRace = Promise.race([
           resolveCachedGiftMediaUrl(remoteMediaUrl, {
             giftId: targetGiftId,
@@ -861,9 +870,9 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       const now = Date.now();
       const vid = videoRef.current;
 
-      // Still pre-buffering local blob before <video> mounts
+      // Still pre-buffering local blob before <video> mounts (generous 22s window for large multi-MB gifts)
       if (!vid) {
-        if (now - mountedAtRef.current >= 12_000) {
+        if (now - mountedAtRef.current >= 22_000) {
           finishPlayback(eventId, false);
         }
         return;
@@ -889,8 +898,8 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
         return;
       }
 
-      // 3. Never started playing after 11s -> dismiss cleanly so queue never stalls
-      if (startedPlayingAtRef.current === 0 && now - mountedAtRef.current >= 11_000) {
+      // 3. Never started playing after 18s -> dismiss cleanly so queue never stalls
+      if (startedPlayingAtRef.current === 0 && now - mountedAtRef.current >= 18_000) {
         finishPlayback(eventId, false);
         return;
       }
@@ -1359,6 +1368,10 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
               const now = Date.now();
               if (startedPlayingAtRef.current === 0) {
                 startedPlayingAtRef.current = now;
+                // Once uncached remote video has begun playing smoothly, persist it to Device Cache Storage
+                if (remoteMediaUrl && !mediaUrl.startsWith('blob:') && !isLocalBundledAsset) {
+                  void downloadMediaUrlToCache(remoteMediaUrl, event.gift.id || config?.id || 'gift');
+                }
               }
               lastProgressAtRef.current = now;
               stallRecoveryAttemptsRef.current = 0;

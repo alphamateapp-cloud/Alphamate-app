@@ -77,7 +77,11 @@ import {
 } from '../services/audioFilter';
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
 import { FastGiftDrawer, FastGiftRecipient, FastGiftSendOptions } from '../components/live/FastGiftDrawer';
-import { downloadGiftToLocalCache, hydrateGiftMediaCacheIndex } from '../services/giftMediaCache';
+import {
+  downloadGiftToLocalCache,
+  hydrateGiftMediaCacheIndex,
+  syncAdminGiftsCache,
+} from '../services/giftMediaCache';
 import { resolveGiftWithOfficialCatalog } from '../services/giftAnimationEngine';
 import {
   GEMINI_ASSISTANT_AVATAR,
@@ -358,6 +362,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const isMicMutedRef = useRef<boolean>(isMicMuted);
   const userSeatIndexRef = useRef<number | null>(userSeatIndex);
   const wasHostMutedRef = useRef<boolean>(false);
+  const wasSeatedRef = useRef<boolean>(false);
   const voiceHasConnectedRef = useRef<boolean>(false);
   const voiceParticipantsLoadedRef = useRef<boolean>(false);
   const startupAutoRetryKeyRef = useRef<string>('');
@@ -1041,45 +1046,25 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     });
   }, []);
 
-  const enqueuePartyGiftAnimation = useCallback(
-    (incoming: ActiveGiftEvent, options?: { immediate?: boolean }) => {
-      // Proactively ensure media is in persistent Device Cache + RAM Blob URL for 0ms playback
-      void downloadGiftToLocalCache(incoming.gift);
+  const enqueuePartyGiftAnimation = useCallback((incoming: ActiveGiftEvent) => {
+    // Proactively pre-download into local Blob cache so queued gifts play with 0ms buffering on their turn
+    void downloadGiftToLocalCache(incoming.gift);
 
-      setActivePartyGiftAnimations((current) => {
-        if (current.some((item) => item.id === incoming.id)) return current;
-        const maxConcurrent = getMaxConcurrentPartyGifts();
+    setActivePartyGiftAnimations((current) => {
+      if (current.some((item) => item.id === incoming.id)) return current;
+      const maxConcurrent = getMaxConcurrentPartyGifts();
+      if (current.length < maxConcurrent) {
         const now = Date.now();
-        if (options?.immediate) {
-          // Local sender pressed Send/Combo — ALWAYS start immediately on frame 0 without waiting in queue!
-          partyGiftStartedAtRef.current.set(incoming.id, now);
-          partyGiftHeartbeatsRef.current.set(incoming.id, now);
-          const immediateCap = Math.max(maxConcurrent, 2);
-          if (current.length < immediateCap) {
-            return [...current, incoming];
-          }
-          // Preempt the oldest active slot so rapid combo/send taps always fire immediately
-          const evicted = current[0];
-          if (evicted) {
-            partyGiftStartedAtRef.current.delete(evicted.id);
-            partyGiftHeartbeatsRef.current.delete(evicted.id);
-            partyGiftDurationMapRef.current.delete(evicted.id);
-          }
-          return [...current.slice(1), incoming];
-        }
-        if (current.length < maxConcurrent) {
-          partyGiftStartedAtRef.current.set(incoming.id, now);
-          partyGiftHeartbeatsRef.current.set(incoming.id, now);
-          return [...current, incoming];
-        }
-        if (!partyGiftQueueRef.current.some((item) => item.id === incoming.id)) {
-          partyGiftQueueRef.current = [...partyGiftQueueRef.current, incoming].slice(0, 25);
-        }
-        return current;
-      });
-    },
-    [getMaxConcurrentPartyGifts]
-  );
+        partyGiftStartedAtRef.current.set(incoming.id, now);
+        partyGiftHeartbeatsRef.current.set(incoming.id, now);
+        return [...current, incoming];
+      }
+      if (!partyGiftQueueRef.current.some((item) => item.id === incoming.id)) {
+        partyGiftQueueRef.current = [...partyGiftQueueRef.current, incoming].slice(0, 25);
+      }
+      return current;
+    });
+  }, [getMaxConcurrentPartyGifts]);
 
   const handlePartyGiftOverlayComplete = useCallback((completedEventId?: string) => {
     setActivePartyGiftAnimations((current) => {
@@ -1125,11 +1110,21 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     []
   );
 
-  // Hydrate already-cached gift blobs from IndexedDB (0 network bytes — never competes with Party Voice)
+  // Automatically hydrate & download ALL gifts into device cache as soon as a Party Room opens
   useEffect(() => {
     if (!activePartyRoom?.id) return;
-    void hydrateGiftMediaCacheIndex();
-  }, [activePartyRoom?.id]);
+    let cancelled = false;
+    void hydrateGiftMediaCacheIndex().then(() => {
+      if (cancelled) return;
+      const list = publishedCatalogGiftsRef.current;
+      if (list && list.length > 0) {
+        void syncAdminGiftsCache(list);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activePartyRoom?.id, publishedCatalogGifts]);
 
   useEffect(() => {
     return audioFilter.subscribe(setActiveVoiceFilter);
@@ -3245,8 +3240,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         });
         showToast(
           invite.isVipSeat
-            ? 'Accepted! You are now seated on VIP 1 👑'
-            : `Accepted! You joined Seat #${invite.seatIndex + 1} 🎙️`
+            ? 'Accepted! Seated on VIP 1 (Mic Muted 🔇)'
+            : `Accepted! Joined Seat #${invite.seatIndex + 1} (Mic Muted 🔇)`
         );
       } else {
         showToast(
@@ -3647,6 +3642,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     if (!currentRoomId || !activePartyRoom?.seats) {
       setUserSeatIndex(null);
       wasHostMutedRef.current = false;
+      wasSeatedRef.current = false;
       prevSeatOccupantsRef.current = { roomId: null, occupants: new Map() };
       return;
     }
@@ -3678,18 +3674,37 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     prevSeatOccupantsRef.current = { roomId: currentRoomId, occupants: nextOccupants };
 
     const mySeat = activePartyRoom.seats.find((s: any) => s.user?.id === effectiveUserId);
+    const isNowSeated = Boolean(mySeat);
+    const justEnteredSeat = !wasSeatedRef.current && isNowSeated;
     setUserSeatIndex(mySeat ? Number(mySeat.seatIndex) : null);
 
+    const isRoomHost = activePartyRoom.host?.id === effectiveUserId;
     const nowHostMuted = Boolean(mySeat?.isHostMuted);
-    if (nowHostMuted && !isMicMuted) {
-      setIsMicMuted(true);
-      partyRtcRouter.toggleMicrophone(false);
-    } else if (wasHostMutedRef.current && !nowHostMuted && mySeat) {
-      const nextMuted = Boolean(mySeat.isMuted);
-      setIsMicMuted(nextMuted);
-      partyRtcRouter.toggleMicrophone(!nextMuted);
+    if (!isRoomHost) {
+      if (!mySeat) {
+        // Unseated viewers always stay primed muted so any seat tap/invite starts muted immediately
+        if (!isMicMutedRef.current) {
+          setIsMicMuted(true);
+        }
+        if (wasSeatedRef.current) {
+          partyRtcRouter.toggleMicrophone(false);
+        }
+      } else if (justEnteredSeat) {
+        // Newly seated user (tap or host invite) MUST start muted until they manually tap Unmute
+        const initialSeatMuted = Boolean(mySeat.isMuted || mySeat.isHostMuted);
+        setIsMicMuted(initialSeatMuted);
+        partyRtcRouter.toggleMicrophone(!initialSeatMuted);
+      } else if (nowHostMuted && !isMicMutedRef.current) {
+        setIsMicMuted(true);
+        partyRtcRouter.toggleMicrophone(false);
+      } else if (wasHostMutedRef.current && !nowHostMuted) {
+        const nextMuted = Boolean(mySeat.isMuted);
+        setIsMicMuted(nextMuted);
+        partyRtcRouter.toggleMicrophone(!nextMuted);
+      }
     }
     wasHostMutedRef.current = nowHostMuted;
+    wasSeatedRef.current = isNowSeated;
   }, [activePartyRoom?.id, activePartyRoom?.seats, effectiveUserId, triggerSeatPopInEffect]);
 
   // Guest seats occupancy and dynamic upgrade eligibility
@@ -3875,6 +3890,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       initialParticipantsSeededRef.current = false;
       lastSelfSpeakingSyncedRef.current = false;
       wasHostMutedRef.current = false;
+      wasSeatedRef.current = false;
       return;
     }
 
@@ -3894,7 +3910,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       ? (isNewRoom ? false : isHostMicMuted)
       : myInitialSeat
         ? Boolean(myInitialSeat.isMuted || myInitialSeat.isHostMuted)
-        : false;
+        : true;
 
     let cancelled = false;
     if (voiceReconnectTimerRef.current) {
@@ -5541,7 +5557,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       publishedCatalogGiftsRef.current
     );
 
-    // Broadcast gift animation signal ONLY to participants inside this Party Room and flush immediately
+    // Broadcast gift animation signal ONLY to participants inside this Party Room (batched & compacted)
     partyRoomDataService.enqueueGiftSignal(activePartyRoom.id, {
       eventId: giftEventId,
       gift: hydratedGiftToSend,
@@ -5553,24 +5569,20 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       quantity: succeededTargets.length,
       timestamp: now,
     });
-    partyRoomDataService.flushRoom(activePartyRoom.id);
 
-    // Trigger scoped banner / animation IMMEDIATELY (0ms queue wait) when sender presses Send
-    enqueuePartyGiftAnimation(
-      {
-        id: giftEventId,
-        gift: hydratedGiftToSend,
-        senderName: currentUser.displayName,
-        senderAvatar: currentUser.avatar,
-        senderVipTier: currentUser.vipTier ?? 0,
-        recipientName: recipientSummary,
-        comboCount: comboNum,
-        quantity: succeededTargets.length,
-        timestamp: now,
-        roomId: activePartyRoom.id,
-      },
-      { immediate: true }
-    );
+    // Trigger scoped banner / animation via priority queue immediately for sender
+    enqueuePartyGiftAnimation({
+      id: giftEventId,
+      gift: hydratedGiftToSend,
+      senderName: currentUser.displayName,
+      senderAvatar: currentUser.avatar,
+      senderVipTier: currentUser.vipTier ?? 0,
+      recipientName: recipientSummary,
+      comboCount: comboNum,
+      quantity: succeededTargets.length,
+      timestamp: now,
+      roomId: activePartyRoom.id,
+    });
 
     const giftMsgId = giftEventId;
     const comboSuffix = comboNum > 1 ? ` (Combo x${comboNum})` : '';
@@ -5742,7 +5754,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       const res = await toggleSeat(seat.seatIndex);
       if (res.success) {
         triggerSeatPopInEffect(seat.seatIndex, effectiveUserId, 0.78);
-        showToast(`Joined Seat ${seat.seatIndex + 1}! 🎙️`);
+        showToast(`Joined Seat ${seat.seatIndex + 1} (Mic Muted 🔇)`);
       } else if (res.reason === 'IN_PROGRESS') {
         return;
       } else if (res.reason === 'SEAT_LOCKED') {
@@ -7398,7 +7410,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                             const res = await toggleSeat(seatIdx);
                             if (res.success) {
                               triggerSeatPopInEffect(seatIdx, effectiveUserId, 0.78);
-                              showToast(`Joined Seat ${seatIdx + 1}! 🎙️`);
+                              showToast(`Joined Seat ${seatIdx + 1} (Mic Muted 🔇)`);
                             } else {
                               showToast('Seat is unavailable right now.');
                             }

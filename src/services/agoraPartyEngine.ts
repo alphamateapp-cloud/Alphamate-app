@@ -1458,11 +1458,15 @@ class AgoraPartyEngine {
         await agoraPartyNative.renewToken(payload.token).catch(() => {});
         if (this.roomId !== roomId || this.manualStop) return;
 
-        // STEP 3: Switch Agora role to Broadcaster and publish microphone track.
+        // STEP 3: Pre-apply mute BEFORE publishing so seated users starting muted never leak a frame of audio.
+        if (this.muted) {
+          await agoraPartyNative.setMuted(true).catch(() => {});
+        }
+        // Switch Agora role to Broadcaster and publish microphone track.
         await agoraPartyNative.setCanPublish(true);
         if (this.roomId !== roomId || this.manualStop) return;
 
-        // STEP 4: Apply user's desired mute state.
+        // STEP 4: Re-apply user's desired mute state.
         await agoraPartyNative.setMuted(this.muted);
       } else {
         // Stepping down from seat -> unpublish & switch to Audience FIRST, then renew subscriber token.

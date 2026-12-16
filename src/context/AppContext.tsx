@@ -821,12 +821,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return published.sort((a, b) => (a.priority || 50) - (b.priority || 50));
   }, [unifiedCatalogGifts, adminCatalogLoaded]);
 
-  // Automatically install & cache all published gift animations into persistent Device Cache Storage
+  // Automatically download, verify, and cache newly added or updated Admin gifts into IndexedDB
   useEffect(() => {
     if (!publishedCatalogGifts || publishedCatalogGifts.length === 0) return;
     const timer = window.setTimeout(() => {
       void syncAdminGiftsCache(publishedCatalogGifts);
-    }, 150);
+    }, 600);
     return () => window.clearTimeout(timer);
   }, [publishedCatalogGifts]);
 
@@ -2299,7 +2299,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [partyRooms, setPartyRooms] = useState<PartyRoom[]>([]);
   const [activePartyRoom, setActivePartyRoom] = useState<PartyRoom | null>(null);
   const [userSeatIndex, setUserSeatIndex] = useState<number | null>(null);
-  const [isMicMuted, setIsMicMuted] = useState<boolean>(false);
+  const [isMicMuted, setIsMicMuted] = useState<boolean>(true);
   const [isPartyMinimized, setIsPartyMinimized] = useState<boolean>(false);
   const [broadAdminConfig, setBroadAdminConfig] = useState<BroadAdminConfig>({
     enabled: true,
@@ -3696,7 +3696,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         partyRtcRouter.stopPartyVoice(activePartyRoomRef.current.id, true).catch(() => {});
         setActivePartyRoom(null);
         setUserSeatIndex(null);
-        setIsMicMuted(false);
+        setIsMicMuted(true);
       }
       setActiveConversation(null);
       return;
@@ -3727,7 +3727,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         partyRtcRouter.stopPartyVoice(r.id, true).catch(() => {});
         setActivePartyRoom(null);
         setUserSeatIndex(null);
-        setIsMicMuted(false);
+        setIsMicMuted(true);
         setCurrentScreenState('home');
         setActiveFeatureRestrictionModal({
           scope: 'party',
@@ -5745,7 +5745,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setActivePartyRoom(null);
     setUserSeatIndex(null);
-    setIsMicMuted(false);
+    setIsMicMuted(true);
     setActiveStream(null);
     setActiveConversation(null);
   };
@@ -6337,7 +6337,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       partyRtcRouter.stopPartyVoice(activePartyRoom.id, true).catch(() => {});
       setActivePartyRoom(null);
       setUserSeatIndex(null);
-      setIsMicMuted(false);
+      setIsMicMuted(true);
     }
     setActiveStream(stream);
     setCurrentScreen('live_stream');
@@ -7052,7 +7052,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     const mySeat = safeSeats.find((s: any) => s.user?.id === uid);
     setUserSeatIndex(mySeat ? Number(mySeat.seatIndex) : null);
-    setIsMicMuted(mySeat ? Boolean(mySeat.isMuted || mySeat.isHostMuted) : false);
+    setIsMicMuted(mySeat ? Boolean(mySeat.isMuted || mySeat.isHostMuted) : true);
     setIsPartyMinimized(false);
     setCurrentScreen('party_room');
   };
@@ -7253,7 +7253,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setActivePartyRoom(null);
     setIsPartyMinimized(false);
     setUserSeatIndex(null);
-    setIsMicMuted(false);
+    setIsMicMuted(true);
     navigateBack();
   };
 
@@ -7489,7 +7489,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     }
 
-    const nextSeatMuted = isLeaving ? false : Boolean(targetServerSeat?.isHostMuted);
+    // Anyone joining a party seat (tap or host invite) MUST start with mic muted until they manually unmute.
+    const nextSeatMuted = isLeaving ? false : true;
 
     // INSTANT OPTIMISTIC VISUAL SEATING (<16ms UI response) + IMMEDIATE WS BROADCAST
     // so Room Owner and all participants see seat switches in real time without waiting on Firestore RTT.
@@ -7569,6 +7570,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const optimisticSeatVersion = prevSeatVer + 1;
 
     seatMutationInFlightRef.current.add(room.id);
+    if (!isLeaving) {
+      // Lock local mic state to muted BEFORE seat state flips so RTC never publishes live audio on join
+      setIsMicMuted(true);
+    }
     setActivePartyRoom((prev) =>
       prev && prev.id === room.id
         ? ({ ...prev, seats: optimisticSeats, seatVersion: optimisticSeatVersion, lastSeenAtMs: optimisticTs } as PartyRoom)
@@ -7628,7 +7633,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         if (mySeat) {
           setIsMicMuted(Boolean(mySeat.isMuted || mySeat.isHostMuted));
         } else {
-          setIsMicMuted(false);
+          setIsMicMuted(true);
         }
         return { success: true };
       }

@@ -12,15 +12,13 @@ import {
   toFirestoreGiftAssetUrl,
 } from './firestoreGiftMedia';
 
-import { requestPersistentDeviceStorage } from './deviceResourceCache';
-
 /**
- * Persistent On-Device Gift Media Cache (Device Cache Storage API + IndexedDB + In-Memory Blob URL Registry).
+ * Persistent On-Device Gift Media Cache (IndexedDB + In-Memory Blob URL Registry).
  *
- * Automatically installs all gift animations (WebM, SVGA, MP4, MOV, GIF, SVG), thumbnails,
- * and SFX into persistent app device storage in the background (TikTok-style resource installation).
- * When a user taps Send, cached gifts resolve synchronously (<1ms) from memory/device storage
- * with zero network wait and zero manual download prompts.
+ * Ensures animated gift assets (WebM, SVGA, MP4, MOV, GIF, SVG) and PNG gift icons
+ * are downloaded once to local storage inside the app. Subsequent gift plays receive
+ * ONLY lightweight transaction metadata over WebSocket/Firestore and render instantly
+ * from the local Blob URL with zero buffering, zero stalling, and locked smooth playback.
  */
 
 const DB_NAME = 'alphamate_gift_media_cache_v1';
@@ -28,60 +26,44 @@ const STORE_NAME = 'media_blobs';
 const DB_VERSION = 1;
 const GIFT_CACHE_STORAGE_NAME = 'alphamate-gift-storage-v2';
 
-function toCacheStorageKey(rawUrl: string): string {
-  if (/^https?:\/\//i.test(rawUrl)) return rawUrl;
-  const origin =
-    typeof window !== 'undefined' && window.location?.origin
-      ? window.location.origin
-      : 'https://alphamate.local';
-  if (rawUrl.startsWith('/')) return `${origin}${rawUrl}`;
-  return `${origin}/__gift_cache__/${encodeURIComponent(rawUrl)}`;
+function toCacheStorageKey(url: string): string {
+  if (url.startsWith('http://') || url.startsWith('https://')) return url;
+  const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : 'https://alphamate.local';
+  return `${origin}/__gift_cache__/${encodeURIComponent(url)}`;
 }
 
-async function openGiftCacheStorage(): Promise<Cache | null> {
-  if (typeof caches === 'undefined') return null;
+async function writeBlobToCacheStorage(url: string, blob: Blob, mimeType: string): Promise<void> {
+  if (typeof caches === 'undefined') return;
   try {
-    return await caches.open(GIFT_CACHE_STORAGE_NAME);
+    const cache = await caches.open(GIFT_CACHE_STORAGE_NAME);
+    const headers = new Headers();
+    if (mimeType) headers.set('Content-Type', mimeType);
+    headers.set('X-Gift-Original-Url', url);
+    await cache.put(toCacheStorageKey(url), new Response(blob, { headers }));
   } catch {
-    return null;
+    // ignore storage quota errors
   }
 }
 
 async function readBlobFromCacheStorage(url: string): Promise<{ blob: Blob; mimeType: string } | null> {
-  const cache = await openGiftCacheStorage();
-  if (!cache) return null;
+  if (typeof caches === 'undefined') return null;
   try {
+    const cache = await caches.open(GIFT_CACHE_STORAGE_NAME);
     const match = await cache.match(toCacheStorageKey(url));
-    if (!match || !match.ok) return null;
-    const contentType = match.headers.get('content-type') || 'application/octet-stream';
-    if (isInvalidMediaMimeType(contentType)) return null;
+    if (!match) return null;
     const blob = await match.blob();
-    if (!blob || blob.size <= 0 || isInvalidMediaMimeType(blob.type)) return null;
-    return { blob, mimeType: blob.type || contentType };
+    const mimeType = match.headers.get('Content-Type') || blob.type || 'application/octet-stream';
+    if (!blob || blob.size <= 0 || isInvalidMediaMimeType(mimeType)) return null;
+    return { blob, mimeType };
   } catch {
     return null;
   }
 }
 
-async function writeBlobToCacheStorage(url: string, blob: Blob, mimeType: string): Promise<void> {
-  const cache = await openGiftCacheStorage();
-  if (!cache || !blob || blob.size <= 0) return;
+async function deleteBlobFromCacheStorage(url: string): Promise<void> {
+  if (typeof caches === 'undefined') return;
   try {
-    const headers = new Headers({
-      'Content-Type': mimeType || blob.type || 'application/octet-stream',
-      'X-Gift-Source-Url': encodeURIComponent(url),
-    });
-    const response = new Response(blob, { status: 200, headers });
-    await cache.put(toCacheStorageKey(url), response);
-  } catch {
-    // Non-fatal: IndexedDB still persists the blob
-  }
-}
-
-async function deleteFromCacheStorage(url: string): Promise<void> {
-  const cache = await openGiftCacheStorage();
-  if (!cache) return;
-  try {
+    const cache = await caches.open(GIFT_CACHE_STORAGE_NAME);
     await cache.delete(toCacheStorageKey(url));
   } catch {
     // ignore
@@ -271,7 +253,7 @@ async function deleteRecordFromDb(url: string): Promise<void> {
   cachedUrls.delete(url);
   sizeByUrl.delete(url);
   failedUrls.delete(url);
-  void deleteFromCacheStorage(url);
+  void deleteBlobFromCacheStorage(url);
   const db = await openCacheDb();
   if (!db) return;
   await new Promise<void>((resolve) => {
@@ -370,79 +352,81 @@ export async function hydrateGiftMediaCacheIndex(): Promise<void> {
   if (indexHydrated) return;
   if (indexHydratePromise) return indexHydratePromise;
 
-  void requestPersistentDeviceStorage();
-
   indexHydratePromise = (async () => {
-    const db = await openCacheDb();
-    if (db) {
-      await new Promise<void>((resolve) => {
-        try {
-          const tx = db.transaction(STORE_NAME, 'readonly');
-          const store = tx.objectStore(STORE_NAME);
-          const req = store.openCursor();
-          req.onsuccess = () => {
-            const cursor = req.result;
-            if (cursor) {
-              const rec = cursor.value as CachedMediaRecord;
-              const validBlob =
-                rec?.url &&
-                rec?.blob instanceof Blob &&
-                rec.blob.size > 0 &&
-                !isInvalidMediaMimeType(rec.mimeType) &&
-                !isInvalidMediaMimeType(rec.blob.type);
-              if (validBlob) {
-                cachedUrls.add(rec.url);
-                sizeByUrl.set(rec.url, rec.sizeBytes || rec.blob.size);
-                if (!memoryObjectUrls.has(rec.url)) {
-                  try {
-                    memoryObjectUrls.set(rec.url, URL.createObjectURL(rec.blob));
-                  } catch {
-                    // Fallback to on-demand read if ObjectURL creation fails
-                  }
-                }
-              }
-              cursor.continue();
-            } else {
-              resolve();
-            }
-          };
-          req.onerror = () => resolve();
-        } catch {
-          resolve();
-        }
-      });
-    }
-
-    // Also hydrate any gifts stored in Device Cache Storage API (e.g. if IndexedDB was cleared)
     try {
-      const cache = await openGiftCacheStorage();
-      if (cache) {
-        const keys = await cache.keys();
-        for (const req of keys) {
-          const res = await cache.match(req).catch(() => undefined);
-          if (!res || !res.ok) continue;
-          const rawHeaderUrl = res.headers.get('X-Gift-Source-Url');
-          const sourceUrl = rawHeaderUrl ? decodeURIComponent(rawHeaderUrl) : req.url;
-          if (!sourceUrl || memoryObjectUrls.has(sourceUrl)) {
-            if (sourceUrl) cachedUrls.add(sourceUrl);
-            continue;
-          }
-          const blob = await res.blob().catch(() => null);
-          if (blob && blob.size > 0 && !isInvalidMediaMimeType(blob.type)) {
-            cachedUrls.add(sourceUrl);
-            sizeByUrl.set(sourceUrl, blob.size);
-            try {
-              memoryObjectUrls.set(sourceUrl, URL.createObjectURL(blob));
-            } catch {
-              // ignore
-            }
-          }
-        }
+      if (typeof navigator !== 'undefined' && navigator.storage && typeof navigator.storage.persist === 'function') {
+        void navigator.storage.persist().catch(() => {});
       }
     } catch {
-      // Non-fatal Cache Storage hydration error
+      // ignore unsupported storage persistence API
     }
-
+    const db = await openCacheDb();
+    if (!db) {
+      indexHydrated = true;
+      notifyListeners();
+      return;
+    }
+    await new Promise<void>((resolve) => {
+      try {
+        const tx = db.transaction(STORE_NAME, 'readonly');
+        const store = tx.objectStore(STORE_NAME);
+        const req = store.openCursor();
+        req.onsuccess = () => {
+          const cursor = req.result;
+          if (cursor) {
+            const rec = cursor.value as CachedMediaRecord;
+            const validBlob =
+              rec?.url &&
+              rec?.blob instanceof Blob &&
+              rec.blob.size > 0 &&
+              !isInvalidMediaMimeType(rec.mimeType) &&
+              !isInvalidMediaMimeType(rec.blob.type);
+            if (validBlob) {
+              cachedUrls.add(rec.url);
+              sizeByUrl.set(rec.url, rec.sizeBytes || rec.blob.size);
+              if (!memoryObjectUrls.has(rec.url)) {
+                try {
+                  memoryObjectUrls.set(rec.url, URL.createObjectURL(rec.blob));
+                } catch {
+                  // Fallback to on-demand IndexedDB read if ObjectURL creation fails
+                }
+              }
+            }
+            cursor.continue();
+          } else {
+            resolve();
+          }
+        };
+        req.onerror = () => resolve();
+      } catch {
+        resolve();
+      }
+    });
+    // Also hydrate any gifts stored in Cache Storage API (dual-layer device persistence)
+    if (typeof caches !== 'undefined') {
+      try {
+        const cache = await caches.open(GIFT_CACHE_STORAGE_NAME);
+        const requests = await cache.keys();
+        for (const req of requests) {
+          try {
+            const res = await cache.match(req);
+            if (!res) continue;
+            const origUrl = res.headers.get('X-Gift-Original-Url') || req.url;
+            if (!origUrl || memoryObjectUrls.has(origUrl)) continue;
+            const blob = await res.blob();
+            if (blob && blob.size > 0 && !isInvalidMediaMimeType(blob.type)) {
+              cachedUrls.add(origUrl);
+              sizeByUrl.set(origUrl, blob.size);
+              memoryObjectUrls.set(origUrl, URL.createObjectURL(blob));
+            }
+          } catch {
+            // skip individual entry errors
+          }
+        }
+      } catch {
+        // ignore Cache API errors
+      }
+    }
     indexHydrated = true;
     notifyListeners();
   })();
@@ -531,16 +515,6 @@ export async function resolveCachedGiftMediaUrl(
     return { playableUrl: objectUrl, fromCache: true };
   }
 
-  const cacheHit = await readBlobFromCacheStorage(remoteUrl);
-  if (cacheHit?.blob) {
-    const objectUrl = URL.createObjectURL(cacheHit.blob);
-    memoryObjectUrls.set(remoteUrl, objectUrl);
-    cachedUrls.add(remoteUrl);
-    sizeByUrl.set(remoteUrl, cacheHit.blob.size);
-    notifyListeners();
-    return { playableUrl: objectUrl, fromCache: true };
-  }
-
   // Virtual Firestore `gift_media_assets` URIs cannot be passed directly to <video>/<img>;
   // materialize & cache them to a local Blob URL when requested.
   if (isFirestoreGiftAssetUrl(remoteUrl) && options?.awaitVirtualAsset !== false) {
@@ -562,11 +536,12 @@ export async function resolveCachedGiftMediaUrl(
 async function fetchRemoteMediaBlobWithFallbacks(
   remoteUrl: string
 ): Promise<{ blob: Blob; contentType: string } | null> {
-  const maxAttempts = 2;
+  const maxAttempts = 3;
 
   for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
     const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-    const timeoutHandle = controller ? setTimeout(() => controller.abort(), 28_000) : null;
+    // Allow up to 65s per attempt so large high-value animated gift videos finish cleanly on mobile networks
+    const timeoutHandle = controller ? setTimeout(() => controller.abort(), 65_000) : null;
     try {
       const response = await fetch(remoteUrl, {
         mode: 'cors',
@@ -684,18 +659,18 @@ export async function downloadMediaUrlToCache(
 
   const task = (async (): Promise<string | null> => {
     try {
-      // Check IndexedDB and Device Cache Storage first before hitting Firestore / network
+      // Check IndexedDB first before hitting Firestore / network
       const existingDb = await readRecordFromDb(remoteUrl);
       if (existingDb?.blob) {
         const objUrl = URL.createObjectURL(existingDb.blob);
         memoryObjectUrls.set(remoteUrl, objUrl);
         cachedUrls.add(remoteUrl);
         sizeByUrl.set(remoteUrl, existingDb.sizeBytes || existingDb.blob.size);
-        void writeBlobToCacheStorage(remoteUrl, existingDb.blob, existingDb.mimeType);
         notifyListeners();
         return objUrl;
       }
 
+      // Check Cache Storage backup layer before hitting network
       const existingCache = await readBlobFromCacheStorage(remoteUrl);
       if (existingCache?.blob) {
         const objUrl = URL.createObjectURL(existingCache.blob);
@@ -861,27 +836,6 @@ export async function downloadGiftToLocalCache(gift: Gift): Promise<boolean> {
 }
 
 /**
- * Immediately warms a selected gift's animation, thumbnail, and SFX into in-memory Blob URLs
- * the moment the user taps it in the Gift Box, so pressing Send launches frame 1 at 0ms.
- */
-export function warmGiftForInstantPlayback(gift: Gift | null | undefined): void {
-  if (!gift) return;
-  const animUrl = getGiftPrimaryAnimationUrl(gift);
-  const thumbUrl = getGiftThumbnailAssetUrl(gift);
-  const soundUrl = getGiftSoundAssetUrl(gift);
-
-  if (animUrl && isCacheableUrl(animUrl) && !memoryObjectUrls.has(animUrl)) {
-    void resolveCachedGiftMediaUrl(animUrl, { giftId: gift.id, autoCache: true });
-  }
-  if (thumbUrl && thumbUrl !== animUrl && isCacheableUrl(thumbUrl) && !memoryObjectUrls.has(thumbUrl)) {
-    void resolveCachedGiftMediaUrl(thumbUrl, { giftId: `${gift.id}_thumb`, autoCache: true });
-  }
-  if (soundUrl && soundUrl !== animUrl && isCacheableUrl(soundUrl) && !memoryObjectUrls.has(soundUrl)) {
-    void resolveCachedGiftMediaUrl(soundUrl, { giftId: `${gift.id}_sfx`, autoCache: true });
-  }
-}
-
-/**
  * Retries downloading a single gift immediately (clears prior failed state first).
  */
 export async function retryGiftDownload(gift: Gift): Promise<boolean> {
@@ -898,15 +852,47 @@ export async function retryGiftDownload(gift: Gift): Promise<boolean> {
   return downloadGiftToLocalCache(gift);
 }
 
+/**
+ * Eagerly warms a selected gift's animation, thumbnail, and SFX into RAM Blob URLs
+ * so pressing Send plays the animation immediately with zero delay.
+ */
+export function warmGiftForInstantPlayback(gift: Gift | null | undefined): void {
+  if (!gift?.id) return;
+  const animUrl = getGiftPrimaryAnimationUrl(gift);
+  const thumbUrl = getGiftThumbnailAssetUrl(gift);
+  const soundUrl = getGiftSoundAssetUrl(gift);
+  if (isCacheableUrl(animUrl) && !memoryObjectUrls.has(animUrl)) {
+    failedUrls.delete(animUrl);
+    void downloadMediaUrlToCache(animUrl, gift.id);
+  }
+  if (isCacheableUrl(thumbUrl) && thumbUrl !== animUrl && !memoryObjectUrls.has(thumbUrl)) {
+    failedUrls.delete(thumbUrl);
+    void downloadMediaUrlToCache(thumbUrl, `${gift.id}_thumb`);
+  }
+  if (isCacheableUrl(soundUrl) && soundUrl !== animUrl && !memoryObjectUrls.has(soundUrl)) {
+    failedUrls.delete(soundUrl);
+    void downloadMediaUrlToCache(soundUrl, `${gift.id}_sfx`);
+  }
+}
+
 function bindOnlineRetryListener(): void {
   if (onlineRetryListenerBound || typeof window === 'undefined') return;
   onlineRetryListenerBound = true;
-  window.addEventListener('online', () => {
+  const triggerPendingRetry = () => {
+    if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
     if (pendingRetryGifts.size === 0) return;
     const toRetry = Array.from(pendingRetryGifts.values());
     pendingRetryGifts.clear();
     void syncAdminGiftsCache(toRetry);
-  });
+  };
+  window.addEventListener('online', triggerPendingRetry);
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible') {
+        triggerPendingRetry();
+      }
+    });
+  }
 }
 
 /**
@@ -965,6 +951,11 @@ export async function syncAdminGiftsCache(gifts: Gift[]): Promise<void> {
         (u) => !cachedUrls.has(u) && !memoryObjectUrls.has(u) && !downloadingUrls.has(u)
       );
       if (needsDownload) {
+        // Clear any prior failed state & reset backoff counter so entering a party auto-retries seamlessly
+        activeUrls.forEach((u) => {
+          failedUrls.delete(u);
+          retryAttemptsByUrl.delete(u);
+        });
         candidatesToDownload.push(gift);
       }
     }
@@ -980,15 +971,23 @@ export async function syncAdminGiftsCache(gifts: Gift[]): Promise<void> {
       return;
     }
 
-    // Prioritize Admin-uploaded / Firestore / remote gifts first, then bundled gifts
+    // Prioritize Admin-uploaded / Firestore / remote HIGH-VALUE large animated gifts FIRST so big
+    // showcase animations finish downloading immediately on first install/party open instead of showing stickers.
     const ordered = [...candidatesToDownload].sort((a, b) => {
       const aAnim = getGiftPrimaryAnimationUrl(a);
       const bAnim = getGiftPrimaryAnimationUrl(b);
       const aRemote = isBundledLocalAssetUrl(aAnim) ? 1 : 0;
       const bRemote = isBundledLocalAssetUrl(bAnim) ? 1 : 0;
       if (aRemote !== bRemote) return aRemote - bRemote;
+      const aCost = Number(a.costInCoins ?? a.coins ?? 0);
+      const bCost = Number(b.costInCoins ?? b.coins ?? 0);
+      if (aCost !== bCost) return bCost - aCost;
       return (a.priority || 50) - (b.priority || 50);
     });
+
+    const tier = smartNetworkService.getTier();
+    const concurrency = tier === 'weak_4g' || tier === 'very_weak' ? 1 : 3;
+    const yieldMs = tier === 'weak_4g' || tier === 'very_weak' ? 220 : 50;
 
     const queue = [...ordered];
     const worker = async () => {
@@ -1005,13 +1004,15 @@ export async function syncAdminGiftsCache(gifts: Gift[]): Promise<void> {
           const attempt = (retryAttemptsByUrl.get(animUrl) || 0) + 1;
           retryAttemptsByUrl.set(animUrl, attempt);
           pendingRetryGifts.set(gift.id, gift);
-          if (attempt <= 3) {
-            const backoffMs = Math.min(12_000, 1500 * Math.pow(2, attempt - 1));
+          if (attempt <= 4) {
+            const backoffMs = Math.min(15_000, 1500 * Math.pow(2, attempt - 1));
             window.setTimeout(() => {
               if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+              failedUrls.delete(animUrl);
               void downloadGiftToLocalCache(gift).then((retryOk) => {
                 if (retryOk) {
                   pendingRetryGifts.delete(gift.id);
+                  retryAttemptsByUrl.delete(animUrl);
                 }
               });
             }, backoffMs);
@@ -1019,16 +1020,13 @@ export async function syncAdminGiftsCache(gifts: Gift[]): Promise<void> {
         } else {
           pendingRetryGifts.delete(gift.id);
         }
-        // Adaptive background yield so UI & live Agora voice stay completely smooth even on slow networks
-        const tier = smartNetworkService.getTier();
-        const yieldMs = tier === 'fast' ? 45 : tier === 'normal_4g' ? 120 : 420;
+        // Yield briefly between gifts so UI & live voice stay completely smooth
         await new Promise((r) => setTimeout(r, yieldMs));
       }
     };
 
-    const tier = smartNetworkService.getTier();
-    const concurrency = tier === 'fast' ? 3 : tier === 'normal_4g' ? 2 : 1;
-    await Promise.all(Array.from({ length: concurrency }, () => worker()));
+    const workers = Array.from({ length: concurrency }, () => worker());
+    await Promise.all(workers);
   } finally {
     adminSyncInFlight = false;
     if (queuedAdminSyncGifts) {
@@ -1304,14 +1302,6 @@ export async function clearGiftMediaCache(): Promise<void> {
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.removeItem(GIFT_VERSION_STORAGE_KEY);
-    } catch {
-      // ignore
-    }
-  }
-
-  if (typeof caches !== 'undefined') {
-    try {
-      await caches.delete(GIFT_CACHE_STORAGE_NAME);
     } catch {
       // ignore
     }

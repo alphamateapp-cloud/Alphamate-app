@@ -8,6 +8,7 @@ import {
   getGiftPrimaryAnimationUrl,
   isGiftAnimationCached,
   subscribeGiftMediaCache,
+  syncAdminGiftsCache,
   warmGiftForInstantPlayback,
 } from '../../services/giftMediaCache';
 
@@ -219,7 +220,6 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
       if (g.id !== comboGiftId) {
         resetComboSession();
       }
-      // Pre-warm animation/thumbnail/SFX into RAM blob URL so pressing Send plays at 0ms
       warmGiftForInstantPlayback(g);
       callbacksRef.current.onSelectGift(g);
     },
@@ -233,13 +233,14 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
     }
     setCacheSnapshot(getGiftMediaCacheSnapshot());
     warmGiftForInstantPlayback(selectedGift);
-    // Warm top visible gifts in drawer so tapping any of them plays instantaneously
-    const topVisible = sortedGifts.slice(0, 6);
-    topVisible.forEach((g) => warmGiftForInstantPlayback(g));
+    sortedGifts.slice(0, 6).forEach((g) => warmGiftForInstantPlayback(g));
+    if (gifts.length > 0) {
+      void syncAdminGiftsCache(gifts);
+    }
     return subscribeGiftMediaCache(() => {
       setCacheSnapshot(getGiftMediaCacheSnapshot());
     });
-  }, [isOpen, resetComboSession, selectedGift, sortedGifts]);
+  }, [isOpen, resetComboSession, selectedGift, sortedGifts, gifts]);
 
   useEffect(() => {
     return () => {

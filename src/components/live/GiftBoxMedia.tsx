@@ -103,9 +103,8 @@ interface GiftCacheBadgeProps {
 }
 
 /**
- * Gift animations are now installed automatically in the background into persistent
- * Device Cache Storage (Cache API + IndexedDB) on app launch — no manual per-gift
- * download buttons are needed.
+ * All gift animations auto-download and auto-retry silently in the background when
+ * the app launches or a party room opens — no manual download/retry button needed.
  */
 export const GiftCacheBadge: React.FC<GiftCacheBadgeProps> = React.memo(() => null);
 
@@ -114,7 +113,6 @@ interface GiftCacheBarProps {
 }
 
 /**
- * Manual "Download All" bar removed in favor of automatic TikTok-style background
- * Device Cache Storage installation right after app install/launch.
+ * Manual "Download All / Retry Failed" bar removed — all gifts auto-download silently.
  */
 export const GiftCacheBar: React.FC<GiftCacheBarProps> = React.memo(() => null);

@@ -62,10 +62,12 @@ import {
   Zap,
   Smile,
   Reply,
+  Swords,
+  UserPlus,
 } from 'lucide-react';
 import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
 import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
-import { User } from '../types';
+import { User, LiveStream } from '../types';
 import { UserActionSheetModal } from '../components/live/UserActionSheetModal';
 import { RoomViewersModal } from '../components/live/RoomViewersModal';
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
@@ -76,8 +78,29 @@ import { LuckyDrawModal } from '../components/live/LuckyDrawModal';
 import { sendLiveHeart, subscribeToLiveHeartCount, subscribeToLiveHeartEvents } from '../services/liveHeartService';
 import { DEFAULT_AVATAR_URL, getHdImageUrl, safeImageSrc } from '../utils/imageHd';
 import { audioManager } from '../services/audioManager';
-import { hydrateGiftMediaCacheIndex } from '../services/giftMediaCache';
+import { hydrateGiftMediaCacheIndex, syncAdminGiftsCache } from '../services/giftMediaCache';
 import { resolveGiftWithOfficialCatalog } from '../services/giftAnimationEngine';
+import {
+  LIVE_PK_DURATION_MS,
+  ActiveCoHostState,
+  ActiveLivePkState,
+  IncomingCoHostInvite,
+  IncomingPkRequest,
+  IncomingGuestInvite,
+  LiveCoHostSignalType,
+  getFreeSoloLiveHosts,
+  persistOwnLiveCoHostState,
+  persistOwnLivePkState,
+  sanitizeCompactUser,
+  sendLiveSignalToStream,
+} from '../services/liveCoHostPkService';
+import {
+  CoHostInviteModal,
+  GuestInviteModal,
+  IncomingCoHostInvitePopup,
+  IncomingPkRequestPopup,
+  IncomingGuestInvitePopup,
+} from '../components/live/LiveCoHostPkModals';
 import {
   GEMINI_ASSISTANT_AVATAR,
   GEMINI_ASSISTANT_NAME,
@@ -103,6 +126,7 @@ interface FloatingHeart {
 export const LiveStreamScreen: React.FC = () => {
   const {
     activeStream,
+    liveStreams,
     publishLiveStream,
     closeLiveStream,
     coins,
@@ -357,11 +381,22 @@ export const LiveStreamScreen: React.FC = () => {
     []
   );
 
-  // Hydrate already-cached gift blobs from IndexedDB (0 network bytes — protects live stream bandwidth)
+  // Hydrate persistent device gift cache & auto-download any uncached (especially large) gifts once on Live open
+  const syncedLiveGiftIdsRef = useRef<string>('');
   useEffect(() => {
     if (!activeStream?.id) return;
-    void hydrateGiftMediaCacheIndex();
-  }, [activeStream?.id]);
+    let cancelled = false;
+    void hydrateGiftMediaCacheIndex().then(() => {
+      if (cancelled || !publishedCatalogGifts.length) return;
+      const key = publishedCatalogGifts.map((g) => g.id).join('|');
+      if (syncedLiveGiftIdsRef.current === key) return;
+      syncedLiveGiftIdsRef.current = key;
+      void syncAdminGiftsCache(publishedCatalogGifts);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeStream?.id, publishedCatalogGifts]);
 
   // Top Givers Leaderboard State for Current Broadcast Session
   const [sessionGivers, setSessionGivers] = useState<SessionGiver[]>([]);
@@ -645,6 +680,7 @@ export const LiveStreamScreen: React.FC = () => {
   const [showLiveEmojiPicker, setShowLiveEmojiPicker] = useState(false);
   const [replyingToLiveComment, setReplyingToLiveComment] = useState<{ user: string; text: string } | null>(null);
   const hostVideoRef = useRef<HTMLVideoElement>(null);
+  const localHostStreamRef = useRef<MediaStream | null>(null);
   const remoteVideoRef = useRef<HTMLVideoElement>(null);
   const remoteAudioRef = useRef<HTMLAudioElement>(null);
   const remoteStreamRef = useRef<MediaStream | null>(null);
@@ -653,6 +689,59 @@ export const LiveStreamScreen: React.FC = () => {
   const lastHandledRefreshTickRef = useRef<number>(liveRefreshTick);
   const lastTapRef = useRef<number>(0);
   const lastHeartSentAtRef = useRef<number>(0);
+
+  // =========================================================================
+  // 1v1 CO-HOST, GUEST & 5-MINUTE PK BATTLE STATE & REFS
+  // =========================================================================
+  const [coHostState, setCoHostState] = useState<ActiveCoHostState | null>(null);
+  const [partnerMediaStream, setPartnerMediaStream] = useState<MediaStream | null>(null);
+  const [partnerTrackTick, setPartnerTrackTick] = useState(0);
+  const [partnerIsVideoOn, setPartnerIsVideoOn] = useState(true);
+  const [partnerIsMicOn, setPartnerIsMicOn] = useState(true);
+  const [pkState, setPkState] = useState<ActiveLivePkState | null>(null);
+  const [pkRemainingSec, setPkRemainingSec] = useState(0);
+  const [pkRequestPending, setPkRequestPending] = useState(false);
+  const [pkWinnerBanner, setPkWinnerBanner] = useState<{
+    winnerName: string;
+    isDraw: boolean;
+    leftScore: number;
+    rightScore: number;
+  } | null>(null);
+  const [activeLiveGuest, setActiveLiveGuest] = useState<User | null>(null);
+  const [showCoHostModal, setShowCoHostModal] = useState(false);
+  const [showGuestModal, setShowGuestModal] = useState(false);
+  const [incomingCoHostInvite, setIncomingCoHostInvite] = useState<IncomingCoHostInvite | null>(null);
+  const [incomingPkRequest, setIncomingPkRequest] = useState<IncomingPkRequest | null>(null);
+  const [incomingGuestInvite, setIncomingGuestInvite] = useState<IncomingGuestInvite | null>(null);
+  const [pendingCoHostInviteIds, setPendingCoHostInviteIds] = useState<Set<string>>(() => new Set());
+  const [pendingGuestInviteIds, setPendingGuestInviteIds] = useState<Set<string>>(() => new Set());
+
+  const partnerVideoRef = useRef<HTMLVideoElement>(null);
+  const partnerAudioRef = useRef<HTMLAudioElement>(null);
+  const partnerStreamRef = useRef<MediaStream | null>(null);
+  const subscribedPartnerSfuKeyRef = useRef<string | null>(null);
+  const seenLiveSignalIdsRef = useRef<Set<string>>(new Set());
+  const seenPkScoreEventIdsRef = useRef<Set<string>>(new Set());
+  const pkScorePersistTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const coHostStateRef = useRef<ActiveCoHostState | null>(null);
+  coHostStateRef.current = coHostState;
+  const pkStateRef = useRef<ActiveLivePkState | null>(null);
+  pkStateRef.current = pkState;
+  const isHostRef = useRef<boolean>(isHost);
+  isHostRef.current = isHost;
+
+  const isInCoHost1v1 = Boolean(coHostState?.partnerStreamId);
+  const isPkActive = Boolean(pkState?.status === 'active' && pkRemainingSec > 0);
+
+  const freeSoloHosts = useMemo(
+    () =>
+      getFreeSoloLiveHosts(
+        liveStreams,
+        activeStream?.id || '',
+        activeStream?.host?.id || currentUser.id
+      ),
+    [liveStreams, activeStream?.id, activeStream?.host?.id, currentUser.id]
+  );
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -706,12 +795,29 @@ export const LiveStreamScreen: React.FC = () => {
   const isCameraActive = activeRole === 'host' ? isHostVideoOn : isRemoteVideoOn;
   const isMicActive = activeRole === 'host' ? isHostMicOn : isRemoteMicOn;
 
-  // Keep remote video element synchronized if host toggles camera off and back on
+  // Keep remote, local host, and 1v1 partner video elements synchronized across Solo <-> 1v1 layout switches
   useEffect(() => {
-    if (activeRole === 'viewer' && isRemoteVideoOn && remoteVideoRef.current && remoteMediaStream) {
-      attachStreamToVideoSafely(remoteVideoRef.current, remoteMediaStream, true);
+    if (activeRole === 'viewer' && isRemoteVideoOn && remoteVideoRef.current && (remoteMediaStream || remoteStreamRef.current)) {
+      attachStreamToVideoSafely(remoteVideoRef.current, remoteMediaStream || remoteStreamRef.current, true);
     }
-  }, [activeRole, isRemoteVideoOn, remoteMediaStream, remoteTrackTick, attachStreamToVideoSafely]);
+    if (activeRole === 'host' && isHostVideoOn && hostVideoRef.current && localHostStreamRef.current) {
+      attachStreamToVideoSafely(hostVideoRef.current, localHostStreamRef.current, true);
+    }
+    if (isInCoHost1v1 && partnerIsVideoOn && partnerVideoRef.current && (partnerMediaStream || partnerStreamRef.current)) {
+      attachStreamToVideoSafely(partnerVideoRef.current, partnerMediaStream || partnerStreamRef.current, true);
+    }
+  }, [
+    activeRole,
+    isHostVideoOn,
+    isRemoteVideoOn,
+    isInCoHost1v1,
+    partnerIsVideoOn,
+    remoteMediaStream,
+    remoteTrackTick,
+    partnerMediaStream,
+    partnerTrackTick,
+    attachStreamToVideoSafely,
+  ]);
 
   // Listen for late-arriving WebRTC tracks (e.g., audio track arriving right after video track)
   useEffect(() => {
@@ -785,6 +891,806 @@ export const LiveStreamScreen: React.FC = () => {
       audioEl.srcObject = null;
     };
   }, [activeRole, activeStream?.id, isRemoteAudioMuted, remoteMediaStream, remoteTrackTick, streamStatus]);
+
+  // =========================================================================
+  // 1v1 CO-HOST & PK REAL-TIME ENGINE (DUAL VIDEO + DUAL AUDIO FOR HOSTS & VIEWERS)
+  // =========================================================================
+  const schedulePersistPkScores = useCallback(
+    (nextPk: ActiveLivePkState) => {
+      if (!isHostRef.current || !activeStream?.id) return;
+      if (pkScorePersistTimerRef.current) {
+        clearTimeout(pkScorePersistTimerRef.current);
+      }
+      pkScorePersistTimerRef.current = setTimeout(() => {
+        pkScorePersistTimerRef.current = null;
+        if (!activeStream?.id) return;
+        void updateLiveStreamFields(activeStream.id, {
+          pkLeftScore: Math.max(0, Math.floor(nextPk.hostAScore)),
+          pkRightScore: Math.max(0, Math.floor(nextPk.hostBScore)),
+        }).catch(() => {});
+      }, 300);
+    },
+    [activeStream?.id]
+  );
+
+  // Award PK match points (double-tap hearts + virtual gifts) & sync to both hosts + all viewers
+  const awardPkPoints = useCallback(
+    (delta: number, source: 'heart' | 'gift', customEventId?: string) => {
+      const currentPk = pkStateRef.current;
+      if (!currentPk || currentPk.status !== 'active' || Date.now() >= currentPk.endsAtMs) return;
+      if (!activeStream?.id || delta <= 0) return;
+
+      const safeDelta = Math.max(1, Math.floor(delta));
+      const targetSide: 'hostA' | 'hostB' =
+        activeStream.id === currentPk.hostAStreamId ? 'hostA' : 'hostB';
+      const eventId =
+        customEventId ||
+        `pk_pts_${source}_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+      if (seenPkScoreEventIdsRef.current.has(eventId)) return;
+      seenPkScoreEventIdsRef.current.add(eventId);
+
+      setPkState((prev) => {
+        if (!prev || prev.matchId !== currentPk.matchId || prev.status !== 'active') return prev;
+        const updated: ActiveLivePkState = {
+          ...prev,
+          hostAScore: prev.hostAScore + (targetSide === 'hostA' ? safeDelta : 0),
+          hostBScore: prev.hostBScore + (targetSide === 'hostB' ? safeDelta : 0),
+        };
+        pkStateRef.current = updated;
+        if (isHostRef.current) {
+          schedulePersistPkScores(updated);
+        }
+        return updated;
+      });
+
+      const payload = {
+        eventId,
+        matchId: currentPk.matchId,
+        side: targetSide,
+        delta: safeDelta,
+        source,
+        sentAtMs: Date.now(),
+      };
+      const targetStreams = Array.from(
+        new Set([currentPk.hostAStreamId, currentPk.hostBStreamId].filter(Boolean))
+      );
+      targetStreams.forEach((sid) => {
+        void sendLiveSignalToStream(sid, 'pk_score', payload);
+      });
+    },
+    [activeStream?.id, schedulePersistPkScores]
+  );
+
+  // Unified handler for Co-Host / PK / Guest signals arriving over WebSocket or Firestore
+  const handleIncomingLiveSignal = useCallback(
+    (signalType: LiveCoHostSignalType, payload: Record<string, any>, signalId?: string, sentAtMs?: number) => {
+      if (!activeStream?.id) return;
+      const dedupKey = signalId || `${signalType}_${payload?.inviteId || payload?.requestId || payload?.eventId || sentAtMs || ''}`;
+      if (dedupKey && seenLiveSignalIdsRef.current.has(dedupKey)) return;
+      if (dedupKey) seenLiveSignalIdsRef.current.add(dedupKey);
+
+      const myUid = auth.currentUser?.uid || currentUser.id;
+      const amHost = isHostRef.current;
+
+      if (signalType === 'cohost_invite') {
+        if (!amHost) return;
+        if (coHostStateRef.current || pkStateRef.current?.status === 'active') return;
+        const fromStreamId = String(payload.fromStreamId || '');
+        if (!fromStreamId || fromStreamId === activeStream.id) return;
+        setIncomingCoHostInvite({
+          inviteId: String(payload.inviteId || dedupKey),
+          fromStreamId,
+          fromHost: sanitizeCompactUser(payload.fromHost),
+          createdAtMs: Number(payload.createdAtMs || sentAtMs || Date.now()),
+        });
+        return;
+      }
+
+      if (signalType === 'cohost_accept') {
+        if (!amHost) return;
+        const partnerStreamId = String(payload.fromStreamId || '');
+        if (!partnerStreamId || partnerStreamId === activeStream.id) return;
+        const partnerHost = sanitizeCompactUser(payload.fromHost);
+        const nextCoHost: ActiveCoHostState = {
+          sessionId: String(payload.sessionId || `cohost_${Date.now()}`),
+          partnerStreamId,
+          partnerHost,
+          role: 'hostA',
+          startedAtMs: Number(payload.startedAtMs || Date.now()),
+        };
+        setCoHostState(nextCoHost);
+        setPendingCoHostInviteIds(new Set());
+        setShowCoHostModal(false);
+        void persistOwnLiveCoHostState(activeStream.id, nextCoHost);
+        showToast(`1v1 Co-Host connected with ${partnerHost.displayName}! 🤝`);
+        return;
+      }
+
+      if (signalType === 'cohost_reject') {
+        if (!amHost) return;
+        const fromHostId = String(payload.fromHostId || '');
+        if (fromHostId) {
+          setPendingCoHostInviteIds((prev) => {
+            const next = new Set(prev);
+            next.delete(fromHostId);
+            return next;
+          });
+        }
+        showToast(`${String(payload.fromHostName || 'Host')} declined your Co-Host invite.`);
+        return;
+      }
+
+      if (signalType === 'cohost_end') {
+        setCoHostState(null);
+        setPkState(null);
+        setPkRequestPending(false);
+        setIncomingPkRequest(null);
+        if (amHost) {
+          void persistOwnLiveCoHostState(activeStream.id, null);
+        }
+        showToast('1v1 Co-Host session ended.');
+        return;
+      }
+
+      if (signalType === 'pk_request') {
+        if (!amHost || !coHostStateRef.current) return;
+        if (pkStateRef.current?.status === 'active') return;
+        setIncomingPkRequest({
+          requestId: String(payload.requestId || dedupKey),
+          sessionId: String(payload.sessionId || coHostStateRef.current.sessionId),
+          fromStreamId: String(payload.fromStreamId || coHostStateRef.current.partnerStreamId),
+          fromHostId: String(payload.fromHostId || coHostStateRef.current.partnerHost.id),
+          fromHostName: String(payload.fromHostName || coHostStateRef.current.partnerHost.displayName),
+          fromHostAvatar: String(payload.fromHostAvatar || coHostStateRef.current.partnerHost.avatar),
+          durationMs: Number(payload.durationMs || LIVE_PK_DURATION_MS),
+          createdAtMs: Number(payload.createdAtMs || Date.now()),
+        });
+        return;
+      }
+
+      if (signalType === 'pk_accept') {
+        const startedAtMs = Number(payload.startedAtMs || Date.now());
+        const endsAtMs = Number(payload.endsAtMs || startedAtMs + LIVE_PK_DURATION_MS);
+        const nextPk: ActiveLivePkState = {
+          matchId: String(payload.matchId || `pk_${startedAtMs}`),
+          sessionId: String(payload.sessionId || coHostStateRef.current?.sessionId || ''),
+          status: 'active',
+          startedAtMs,
+          endsAtMs,
+          hostAId: String(payload.hostAId || ''),
+          hostBId: String(payload.hostBId || ''),
+          hostAStreamId: String(payload.hostAStreamId || ''),
+          hostBStreamId: String(payload.hostBStreamId || ''),
+          hostAScore: 0,
+          hostBScore: 0,
+        };
+        setPkState(nextPk);
+        setPkRemainingSec(Math.max(0, Math.ceil((endsAtMs - Date.now()) / 1000)));
+        setPkRequestPending(false);
+        setPkWinnerBanner(null);
+        if (amHost) {
+          void persistOwnLivePkState(activeStream.id, nextPk, true);
+        }
+        showToast('⚔️ 5-Minute PK Match Started! Double-tap screen or send gifts!');
+        return;
+      }
+
+      if (signalType === 'pk_reject') {
+        if (!amHost) return;
+        setPkRequestPending(false);
+        showToast(`${String(payload.fromHostName || 'Co-Host')} declined the PK request.`);
+        return;
+      }
+
+      if (signalType === 'pk_score') {
+        const eventId = String(payload.eventId || dedupKey);
+        if (!eventId || seenPkScoreEventIdsRef.current.has(eventId)) return;
+        seenPkScoreEventIdsRef.current.add(eventId);
+        const delta = Math.max(1, Math.floor(Number(payload.delta || 1)));
+        const side = payload.side === 'hostA' ? 'hostA' : 'hostB';
+        const matchId = String(payload.matchId || '');
+        setPkState((prev) => {
+          if (!prev || prev.status !== 'active') return prev;
+          if (matchId && prev.matchId !== matchId) return prev;
+          const updated: ActiveLivePkState = {
+            ...prev,
+            hostAScore: prev.hostAScore + (side === 'hostA' ? delta : 0),
+            hostBScore: prev.hostBScore + (side === 'hostB' ? delta : 0),
+          };
+          pkStateRef.current = updated;
+          if (amHost) {
+            schedulePersistPkScores(updated);
+          }
+          return updated;
+        });
+        return;
+      }
+
+      if (signalType === 'guest_invite') {
+        if (amHost) return;
+        if (String(payload.targetUserId || '') !== myUid) return;
+        setIncomingGuestInvite({
+          inviteId: String(payload.inviteId || dedupKey),
+          streamId: String(payload.streamId || activeStream.id),
+          hostId: String(payload.hostId || activeStream.host.id),
+          hostName: String(payload.hostName || activeStream.host.displayName),
+          hostAvatar: String(payload.hostAvatar || activeStream.host.avatar),
+          targetUserId: myUid,
+          createdAtMs: Number(payload.createdAtMs || Date.now()),
+        });
+        return;
+      }
+
+      if (signalType === 'guest_accept') {
+        const guest = sanitizeCompactUser(payload.guestUser);
+        if (!guest.id) return;
+        setActiveLiveGuest(guest);
+        setPendingGuestInviteIds((prev) => {
+          const next = new Set(prev);
+          next.delete(guest.id);
+          return next;
+        });
+        if (amHost) {
+          void updateLiveStreamFields(activeStream.id, { liveGuest: guest }).catch(() => {});
+          showToast(`${guest.displayName} joined as Live Guest! 🎉`);
+        }
+        return;
+      }
+
+      if (signalType === 'guest_reject') {
+        if (!amHost) return;
+        const uid = String(payload.userId || '');
+        if (uid) {
+          setPendingGuestInviteIds((prev) => {
+            const next = new Set(prev);
+            next.delete(uid);
+            return next;
+          });
+        }
+        showToast(`${String(payload.userName || 'Viewer')} declined your Guest invite.`);
+        return;
+      }
+
+      if (signalType === 'guest_end') {
+        setActiveLiveGuest(null);
+        if (amHost) {
+          void updateLiveStreamFields(activeStream.id, { liveGuest: null }).catch(() => {});
+        }
+      }
+    },
+    [activeStream?.id, activeStream?.host?.id, activeStream?.host?.displayName, activeStream?.host?.avatar, currentUser.id, schedulePersistPkScores]
+  );
+
+  // Co-Host, Guest & PK Action Handlers
+  const handleInviteCoHost = useCallback(
+    (targetStream: LiveStream) => {
+      if (!activeStream?.id || !isHost) return;
+      if (coHostState) {
+        showToast('You are already in a 1v1 Co-Host session!');
+        return;
+      }
+      const inviteId = `cohost_inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setPendingCoHostInviteIds((prev) => new Set(prev).add(targetStream.host.id));
+      void sendLiveSignalToStream(targetStream.id, 'cohost_invite', {
+        inviteId,
+        fromStreamId: activeStream.id,
+        fromHost: sanitizeCompactUser(activeStream.host),
+        createdAtMs: Date.now(),
+      });
+      showToast(`Co-Host invite sent to ${targetStream.host.displayName}! 🤝`);
+    },
+    [activeStream?.id, activeStream?.host, isHost, coHostState]
+  );
+
+  const handleAcceptCoHostInvite = useCallback(() => {
+    if (!incomingCoHostInvite || !activeStream?.id || !isHost) return;
+    const sessionId = `cohost_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    const startedAtMs = Date.now();
+    const nextCoHostB: ActiveCoHostState = {
+      sessionId,
+      partnerStreamId: incomingCoHostInvite.fromStreamId,
+      partnerHost: incomingCoHostInvite.fromHost,
+      role: 'hostB',
+      startedAtMs,
+    };
+    setCoHostState(nextCoHostB);
+    setIncomingCoHostInvite(null);
+    void persistOwnLiveCoHostState(activeStream.id, nextCoHostB);
+    void sendLiveSignalToStream(incomingCoHostInvite.fromStreamId, 'cohost_accept', {
+      inviteId: incomingCoHostInvite.inviteId,
+      sessionId,
+      fromStreamId: activeStream.id,
+      fromHost: sanitizeCompactUser(activeStream.host),
+      startedAtMs,
+    });
+    showToast(`1v1 Co-Host started with ${incomingCoHostInvite.fromHost.displayName}! 🎬`);
+  }, [incomingCoHostInvite, activeStream?.id, activeStream?.host, isHost]);
+
+  const handleRejectCoHostInvite = useCallback(() => {
+    if (!incomingCoHostInvite || !activeStream?.id) return;
+    void sendLiveSignalToStream(incomingCoHostInvite.fromStreamId, 'cohost_reject', {
+      inviteId: incomingCoHostInvite.inviteId,
+      fromHostId: activeStream.host.id,
+      fromHostName: activeStream.host.displayName,
+    });
+    setIncomingCoHostInvite(null);
+  }, [incomingCoHostInvite, activeStream?.id, activeStream?.host]);
+
+  const handleEndCoHostSession = useCallback(() => {
+    const active = coHostStateRef.current;
+    if (!activeStream?.id) return;
+    setCoHostState(null);
+    setPkState(null);
+    setPkRequestPending(false);
+    setPkWinnerBanner(null);
+    setShowCoHostModal(false);
+    if (isHost) {
+      void persistOwnLiveCoHostState(activeStream.id, null);
+      if (active?.partnerStreamId) {
+        void sendLiveSignalToStream(active.partnerStreamId, 'cohost_end', {
+          sessionId: active.sessionId,
+          fromStreamId: activeStream.id,
+        });
+      }
+    }
+    showToast('Ended 1v1 Co-Host session');
+  }, [activeStream?.id, isHost]);
+
+  const handleRequestPkMatch = useCallback(() => {
+    const active = coHostStateRef.current;
+    if (!active || !activeStream?.id || !isHost) return;
+    if (pkStateRef.current?.status === 'active' || pkRequestPending) return;
+    const requestId = `pk_req_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+    setPkRequestPending(true);
+    void sendLiveSignalToStream(active.partnerStreamId, 'pk_request', {
+      requestId,
+      sessionId: active.sessionId,
+      fromStreamId: activeStream.id,
+      fromHostId: activeStream.host.id,
+      fromHostName: activeStream.host.displayName,
+      fromHostAvatar: activeStream.host.avatar,
+      durationMs: LIVE_PK_DURATION_MS,
+      createdAtMs: Date.now(),
+    });
+    showToast(`PK Match request sent to ${active.partnerHost.displayName}! ⚔️`);
+  }, [activeStream?.id, activeStream?.host, isHost, pkRequestPending]);
+
+  const handleAcceptPkRequest = useCallback(() => {
+    const req = incomingPkRequest;
+    const active = coHostStateRef.current;
+    if (!req || !active || !activeStream?.id || !isHost) return;
+    const startedAtMs = Date.now();
+    const endsAtMs = startedAtMs + LIVE_PK_DURATION_MS;
+    const matchId = `pk_${startedAtMs}_${Math.random().toString(36).slice(2, 6)}`;
+    const hostAId = active.role === 'hostA' ? activeStream.host.id : active.partnerHost.id;
+    const hostBId = active.role === 'hostB' ? activeStream.host.id : active.partnerHost.id;
+    const hostAStreamId = active.role === 'hostA' ? activeStream.id : active.partnerStreamId;
+    const hostBStreamId = active.role === 'hostB' ? activeStream.id : active.partnerStreamId;
+    const nextPk: ActiveLivePkState = {
+      matchId,
+      sessionId: active.sessionId,
+      status: 'active',
+      startedAtMs,
+      endsAtMs,
+      hostAId,
+      hostBId,
+      hostAStreamId,
+      hostBStreamId,
+      hostAScore: 0,
+      hostBScore: 0,
+    };
+    setIncomingPkRequest(null);
+    setPkState(nextPk);
+    setPkRemainingSec(Math.ceil(LIVE_PK_DURATION_MS / 1000));
+    setPkWinnerBanner(null);
+    void persistOwnLivePkState(activeStream.id, nextPk, true);
+    void sendLiveSignalToStream(active.partnerStreamId, 'pk_accept', {
+      requestId: req.requestId,
+      matchId,
+      sessionId: active.sessionId,
+      startedAtMs,
+      endsAtMs,
+      hostAId,
+      hostBId,
+      hostAStreamId,
+      hostBStreamId,
+    });
+    showToast('⚔️ 5-Minute PK Match Started!');
+  }, [incomingPkRequest, activeStream?.id, activeStream?.host?.id, isHost]);
+
+  const handleRejectPkRequest = useCallback(() => {
+    const req = incomingPkRequest;
+    if (!req || !activeStream?.id) return;
+    void sendLiveSignalToStream(req.fromStreamId, 'pk_reject', {
+      requestId: req.requestId,
+      fromHostName: activeStream.host.displayName,
+    });
+    setIncomingPkRequest(null);
+  }, [incomingPkRequest, activeStream?.id, activeStream?.host?.displayName]);
+
+  const handleInviteLiveGuest = useCallback(
+    (viewer: User) => {
+      if (!activeStream?.id || !isHost || !viewer?.id) return;
+      const inviteId = `guest_inv_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      setPendingGuestInviteIds((prev) => new Set(prev).add(viewer.id));
+      void sendLiveSignalToStream(activeStream.id, 'guest_invite', {
+        inviteId,
+        streamId: activeStream.id,
+        hostId: activeStream.host.id,
+        hostName: activeStream.host.displayName,
+        hostAvatar: activeStream.host.avatar,
+        targetUserId: viewer.id,
+        createdAtMs: Date.now(),
+      });
+      showToast(`Guest invite sent to ${viewer.displayName}! 🎤`);
+    },
+    [activeStream?.id, activeStream?.host, isHost]
+  );
+
+  const handleAcceptGuestInvite = useCallback(() => {
+    if (!incomingGuestInvite || !activeStream?.id) return;
+    const guestUser = sanitizeCompactUser({
+      ...currentUser,
+      id: auth.currentUser?.uid || currentUser.id,
+    });
+    setIncomingGuestInvite(null);
+    setActiveLiveGuest(guestUser);
+    void sendLiveSignalToStream(activeStream.id, 'guest_accept', {
+      inviteId: incomingGuestInvite.inviteId,
+      guestUser,
+    });
+    showToast('You joined as a Live Guest! 🎉');
+  }, [incomingGuestInvite, activeStream?.id, currentUser]);
+
+  const handleRejectGuestInvite = useCallback(() => {
+    if (!incomingGuestInvite || !activeStream?.id) return;
+    void sendLiveSignalToStream(activeStream.id, 'guest_reject', {
+      inviteId: incomingGuestInvite.inviteId,
+      userId: auth.currentUser?.uid || currentUser.id,
+      userName: currentUser.displayName,
+    });
+    setIncomingGuestInvite(null);
+  }, [incomingGuestInvite, activeStream?.id, currentUser]);
+
+  const handleRemoveLiveGuest = useCallback(() => {
+    if (!activeStream?.id || !isHost) return;
+    setActiveLiveGuest(null);
+    void updateLiveStreamFields(activeStream.id, { liveGuest: null }).catch(() => {});
+    void sendLiveSignalToStream(activeStream.id, 'guest_end', {
+      streamId: activeStream.id,
+    });
+    showToast('Guest removed from stage.');
+  }, [activeStream?.id, isHost]);
+
+  // Reset Co-Host / PK / Guest state when switching or closing stream
+  useEffect(() => {
+    seenLiveSignalIdsRef.current.clear();
+    seenPkScoreEventIdsRef.current.clear();
+    setCoHostState(null);
+    setPartnerMediaStream(null);
+    setPkState(null);
+    setPkRemainingSec(0);
+    setPkRequestPending(false);
+    setPkWinnerBanner(null);
+    setActiveLiveGuest(null);
+    setIncomingCoHostInvite(null);
+    setIncomingPkRequest(null);
+    setIncomingGuestInvite(null);
+    setPendingCoHostInviteIds(new Set());
+    setPendingGuestInviteIds(new Set());
+  }, [activeStream?.id]);
+
+  // Sync own stream doc Co-Host / PK / Guest metadata so VIEWERS (including late joiners) immediately see 1v1 & PK!
+  useEffect(() => {
+    if (!activeStream?.id) return;
+    const unsub = onSnapshot(
+      doc(db, 'liveStreams', activeStream.id),
+      (snap) => {
+        if (!snap.exists()) return;
+        const data = snap.data() as any;
+
+        if (data?.liveGuest?.id) {
+          setActiveLiveGuest(sanitizeCompactUser(data.liveGuest));
+        } else if (data?.liveGuest === null) {
+          setActiveLiveGuest(null);
+        }
+
+        // Viewers mirror Host's 1v1 Co-Host state directly from Firestore
+        if (!isHostRef.current) {
+          if (data?.isCoHostConnected && data?.coHostStreamId && data?.coHost?.id) {
+            setCoHostState((prev) => {
+              if (
+                prev &&
+                prev.partnerStreamId === data.coHostStreamId &&
+                prev.sessionId === (data.coHostSessionId || prev.sessionId)
+              ) {
+                return prev;
+              }
+              return {
+                sessionId: String(data.coHostSessionId || `cohost_${data.coHostStreamId}`),
+                partnerStreamId: String(data.coHostStreamId),
+                partnerHost: sanitizeCompactUser(data.coHost),
+                role: data.coHostRole === 'hostB' ? 'hostB' : 'hostA',
+                startedAtMs: Number(data.pkStartedAtMs || Date.now()),
+              };
+            });
+          } else if (data?.isCoHostConnected === false) {
+            setCoHostState(null);
+          }
+
+          if (data?.isPkMatchActive && data?.pkMatchId && typeof data?.pkEndsAtMs === 'number' && data.pkEndsAtMs > Date.now()) {
+            setPkState((prev) => {
+              const incomingLeft = Math.max(0, Number(data.pkLeftScore || 0));
+              const incomingRight = Math.max(0, Number(data.pkRightScore || 0));
+              if (prev && prev.matchId === data.pkMatchId) {
+                return {
+                  ...prev,
+                  hostAScore: Math.max(prev.hostAScore, incomingLeft),
+                  hostBScore: Math.max(prev.hostBScore, incomingRight),
+                };
+              }
+              return {
+                matchId: String(data.pkMatchId),
+                sessionId: String(data.coHostSessionId || ''),
+                status: 'active',
+                startedAtMs: Number(data.pkStartedAtMs || Date.now()),
+                endsAtMs: Number(data.pkEndsAtMs),
+                hostAId: String(data.pkHostAId || ''),
+                hostBId: String(data.pkHostBId || ''),
+                hostAStreamId: String(data.pkHostAStreamId || ''),
+                hostBStreamId: String(data.pkHostBStreamId || ''),
+                hostAScore: incomingLeft,
+                hostBScore: incomingRight,
+              };
+            });
+          } else if (data?.isPkMatchActive === false && pkStateRef.current?.status === 'active') {
+            setPkState(null);
+          }
+        }
+      },
+      () => {}
+    );
+    return () => unsub();
+  }, [activeStream?.id]);
+
+  // Subscribe to Partner Host's live video & audio stream while in 1v1 mode (works for BOTH Hosts & BOTH Viewers!)
+  useEffect(() => {
+    const partnerStreamId = coHostState?.partnerStreamId;
+    const partnerHost = coHostState?.partnerHost;
+    if (!partnerStreamId || !partnerHost) {
+      subscribedPartnerSfuKeyRef.current = null;
+      partnerStreamRef.current = null;
+      setPartnerMediaStream(null);
+      return;
+    }
+
+    let cancelled = false;
+    subscribedPartnerSfuKeyRef.current = null;
+
+    const subscribePartnerRtc = async (sfuSessionId: string, publishedTracks: any[], meta: any) => {
+      const inferredEngine =
+        meta?.rtcEngine === 'agora' || meta?.rtcEngine === 'cloudflare_sfu'
+          ? meta.rtcEngine
+          : sfuSessionId.startsWith('agora:') || Boolean(meta?.agoraChannelName)
+          ? 'agora'
+          : 'cloudflare_sfu';
+      const effectiveSessionKey =
+        sfuSessionId || (meta?.agoraChannelName ? `agora:${meta.agoraChannelName}` : '');
+      const key = `${inferredEngine}:${effectiveSessionKey}:${(publishedTracks || [])
+        .map((t: any) => t.trackName)
+        .join(',')}`;
+      if (!effectiveSessionKey && inferredEngine !== 'agora') return;
+      if (subscribedPartnerSfuKeyRef.current === key) return;
+      subscribedPartnerSfuKeyRef.current = key;
+
+      try {
+        const { stream, isVideoOn, isMicOn } = await liveRtcRouter.subscribeToRemoteBroadcast(
+          partnerStreamId,
+          partnerHost,
+          {
+            rtcEngine: inferredEngine,
+            sfuSessionId: effectiveSessionKey,
+            publishedTracks,
+            isVideoOn: meta?.isVideoOn,
+            isMicOn: meta?.isMicOn,
+            preserveLocalHostStream: true,
+            onStreamReconnected: (reconnected) => {
+              if (cancelled) return;
+              partnerStreamRef.current = reconnected;
+              setPartnerMediaStream(reconnected);
+              setPartnerTrackTick((t) => t + 1);
+              attachStreamToVideoSafely(partnerVideoRef.current, reconnected, true);
+            },
+            onTrackAdded: (_track, updatedStream) => {
+              if (cancelled) return;
+              partnerStreamRef.current = updatedStream;
+              setPartnerMediaStream(updatedStream);
+              setPartnerTrackTick((t) => t + 1);
+            },
+          },
+          (st) => {
+            if (!cancelled) {
+              setPartnerIsVideoOn(st.isVideoOn);
+              setPartnerIsMicOn(st.isMicOn);
+            }
+          }
+        );
+        if (cancelled) return;
+        partnerStreamRef.current = stream;
+        setPartnerMediaStream(stream);
+        setPartnerTrackTick((t) => t + 1);
+        setPartnerIsVideoOn(isVideoOn);
+        setPartnerIsMicOn(isMicOn);
+        attachStreamToVideoSafely(partnerVideoRef.current, stream, true);
+      } catch {
+        subscribedPartnerSfuKeyRef.current = null;
+      }
+    };
+
+    const handlePartnerTrackEvent = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (!detail || detail.streamId !== partnerStreamId || !detail.stream) return;
+      partnerStreamRef.current = detail.stream;
+      setPartnerMediaStream(detail.stream);
+      setPartnerTrackTick((t) => t + 1);
+    };
+    window.addEventListener('alphamate-live-remote-track', handlePartnerTrackEvent);
+
+    let partnerDocSeen = false;
+    const unsubPartnerDoc = onSnapshot(
+      doc(db, 'liveStreams', partnerStreamId),
+      (snap) => {
+        if (cancelled) return;
+        if (!snap.exists()) {
+          if (partnerDocSeen && isHostRef.current && activeStream?.id) {
+            setCoHostState(null);
+            setPkState(null);
+            void persistOwnLiveCoHostState(activeStream.id, null);
+            showToast(`${partnerHost.displayName} ended their live stream.`);
+          }
+          return;
+        }
+        partnerDocSeen = true;
+        const data = snap.data() as any;
+        if (data?.isActive === false && isHostRef.current && activeStream?.id) {
+          setCoHostState(null);
+          setPkState(null);
+          void persistOwnLiveCoHostState(activeStream.id, null);
+          showToast(`${partnerHost.displayName} ended their live stream.`);
+          return;
+        }
+        setPartnerIsVideoOn(data.isVideoOn !== false);
+        setPartnerIsMicOn(data.isMicOn !== false);
+
+        // Belt-and-suspenders PK score sync from partner host doc
+        if (data?.pkMatchId && pkStateRef.current?.matchId === data.pkMatchId) {
+          const pLeft = Math.max(0, Number(data.pkLeftScore || 0));
+          const pRight = Math.max(0, Number(data.pkRightScore || 0));
+          setPkState((prev) => {
+            if (!prev || prev.matchId !== data.pkMatchId) return prev;
+            if (pLeft <= prev.hostAScore && pRight <= prev.hostBScore) return prev;
+            return {
+              ...prev,
+              hostAScore: Math.max(prev.hostAScore, pLeft),
+              hostBScore: Math.max(prev.hostBScore, pRight),
+            };
+          });
+        }
+
+        const hasAgora =
+          data.rtcEngine === 'agora' ||
+          Boolean(data.agoraChannelName) ||
+          String(data.sfuSessionId || '').startsWith('agora:');
+        if (
+          (data.sfuSessionId && Array.isArray(data.publishedTracks) && data.publishedTracks.length > 0) ||
+          hasAgora
+        ) {
+          void subscribePartnerRtc(
+            data.sfuSessionId || (data.agoraChannelName ? `agora:${data.agoraChannelName}` : ''),
+            Array.isArray(data.publishedTracks) ? data.publishedTracks : [],
+            data
+          );
+        }
+      },
+      () => {}
+    );
+
+    return () => {
+      cancelled = true;
+      window.removeEventListener('alphamate-live-remote-track', handlePartnerTrackEvent);
+      unsubPartnerDoc();
+      subscribedPartnerSfuKeyRef.current = null;
+      partnerStreamRef.current = null;
+      setPartnerMediaStream(null);
+      detachVideoElementSafely(partnerVideoRef.current);
+      void liveRtcRouter.unsubscribeFromRemoteBroadcast(partnerStreamId).catch(() => {});
+    };
+  }, [coHostState?.partnerStreamId, coHostState?.partnerHost?.id, activeStream?.id, attachStreamToVideoSafely, detachVideoElementSafely]);
+
+  // Dedicated audio playback for 1v1 Partner Host (so Host A <-> Host B AND both sets of viewers hear BOTH voices!)
+  useEffect(() => {
+    if (!isInCoHost1v1) return;
+    const audioEl = partnerAudioRef.current;
+    const source = partnerMediaStream || partnerStreamRef.current;
+    if (!audioEl || !source) return;
+
+    const shouldMute = activeRole === 'viewer' && isRemoteAudioMuted;
+    const syncPartnerAudio = () => {
+      const tracks = source.getAudioTracks();
+      audioEl.srcObject = new MediaStream(tracks);
+      audioEl.autoplay = true;
+      audioEl.muted = shouldMute;
+      audioEl.volume = 1;
+      tracks.forEach((t) => {
+        t.enabled = true;
+      });
+    };
+    const attemptPlay = () => {
+      if (shouldMute || source.getAudioTracks().length === 0) return;
+      audioEl.muted = false;
+      audioEl.volume = 1;
+      audioEl.play().catch(() => {});
+    };
+    const onAddTrack = () => {
+      syncPartnerAudio();
+      attemptPlay();
+    };
+    syncPartnerAudio();
+    source.addEventListener('addtrack', onAddTrack);
+    audioEl.addEventListener('canplay', attemptPlay);
+    attemptPlay();
+    return () => {
+      source.removeEventListener('addtrack', onAddTrack);
+      audioEl.removeEventListener('canplay', attemptPlay);
+      audioEl.pause();
+      audioEl.srcObject = null;
+    };
+  }, [isInCoHost1v1, activeRole, isRemoteAudioMuted, partnerMediaStream, partnerTrackTick]);
+
+  // Exact 5-Minute PK Match Countdown Timer & Winner Announcement
+  useEffect(() => {
+    if (!pkState || pkState.status !== 'active') {
+      setPkRemainingSec(0);
+      return;
+    }
+
+    const updateCountdown = () => {
+      const remaining = Math.max(0, Math.ceil((pkState.endsAtMs - Date.now()) / 1000));
+      setPkRemainingSec(remaining);
+      if (remaining <= 0) {
+        const latest = pkStateRef.current;
+        const leftScore = latest?.hostAScore ?? pkState.hostAScore;
+        const rightScore = latest?.hostBScore ?? pkState.hostBScore;
+        const hostAName =
+          coHostStateRef.current?.role === 'hostA'
+            ? activeStream?.host?.displayName || 'Host A'
+            : coHostStateRef.current?.partnerHost?.displayName || 'Host A';
+        const hostBName =
+          coHostStateRef.current?.role === 'hostB'
+            ? activeStream?.host?.displayName || 'Host B'
+            : coHostStateRef.current?.partnerHost?.displayName || 'Host B';
+        const isDraw = leftScore === rightScore;
+        const winnerName = leftScore > rightScore ? hostAName : hostBName;
+
+        setPkWinnerBanner({ winnerName, isDraw, leftScore, rightScore });
+        setPkState(null);
+        if (isHostRef.current && activeStream?.id) {
+          void persistOwnLivePkState(activeStream.id, null, Boolean(coHostStateRef.current));
+        }
+        setTimeout(() => setPkWinnerBanner(null), 6500);
+        return false;
+      }
+      return true;
+    };
+
+    if (!updateCountdown()) return;
+    const interval = setInterval(() => {
+      if (!updateCountdown()) {
+        clearInterval(interval);
+      }
+    }, 1000);
+    return () => clearInterval(interval);
+  }, [pkState?.matchId, pkState?.endsAtMs, pkState?.status, activeStream?.id, activeStream?.host?.displayName]);
 
   // Real-time viewer presence & accurate viewer list (WebSocket + Firestore liveStreams/{id}/viewers)
   useEffect(() => {
@@ -873,6 +1779,21 @@ export const LiveStreamScreen: React.FC = () => {
           for (const v of incomingViewers) {
             if (!v?.id || v.id === uid || seenLiveViewerIdsRef.current.has(v.id)) continue;
             seenLiveViewerIdsRef.current.add(v.id);
+            const nowMs = Date.now();
+            setComments((prev) => [
+              ...prev.slice(-149),
+              {
+                id: `join_${streamId}_${v.id}_${nowMs}`,
+                senderId: v.id,
+                user: v.displayName || 'Viewer',
+                avatar: v.avatar,
+                text: 'joined the live stream ✨',
+                vipLevel: Number(v.vipTier || 0),
+                level: Number(v.level || 0),
+                isEntryNotice: true,
+                createdAtMs: nowMs,
+              },
+            ]);
             postLiveAiWelcome(v.displayName || 'Viewer', v.id, false, Number(v.vipTier || 0));
             break;
           }
@@ -914,6 +1835,31 @@ export const LiveStreamScreen: React.FC = () => {
             streamId,
           });
         }
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
+        ev.signal?.type &&
+        [
+          'cohost_invite',
+          'cohost_accept',
+          'cohost_reject',
+          'cohost_end',
+          'pk_request',
+          'pk_accept',
+          'pk_reject',
+          'pk_score',
+          'guest_invite',
+          'guest_accept',
+          'guest_reject',
+          'guest_end',
+        ].includes(String(ev.signal.type))
+      ) {
+        handleIncomingLiveSignal(
+          ev.signal.type as LiveCoHostSignalType,
+          ev.signal,
+          ev.signal.signalId ? String(ev.signal.signalId) : undefined,
+          Date.now()
+        );
       }
     });
 
@@ -1214,6 +2160,7 @@ export const LiveStreamScreen: React.FC = () => {
         const key = `${rtcEngine}:${sfuSessionId}:${publishedTracks.map((t) => t.trackName).join(',')}`;
         if (earlyPublishedKey === key || !isMounted) return;
         earlyPublishedKey = key;
+        localHostStreamRef.current = stream;
         attachStreamToVideoSafely(hostVideoRef.current, stream, true);
         const streamPayload = {
           ...activeStream,
@@ -1279,6 +2226,7 @@ export const LiveStreamScreen: React.FC = () => {
             },
             onReconnected: ({ stream }) => {
               if (!isMounted) return;
+              localHostStreamRef.current = stream;
               attachStreamToVideoSafely(hostVideoRef.current, stream, true);
               setStreamStatus('live');
               setStreamError(null);
@@ -1353,6 +2301,7 @@ export const LiveStreamScreen: React.FC = () => {
       const newStream = await liveRtcRouter.flipCamera(activeStream.id);
       setFacingMode(nextFacing);
       if (newStream) {
+        localHostStreamRef.current = newStream;
         attachStreamToVideoSafely(hostVideoRef.current, newStream, true);
       }
       showToast(nextFacing === 'user' ? 'Front Camera 🤳' : 'Rear Camera 📷');
@@ -1402,6 +2351,7 @@ export const LiveStreamScreen: React.FC = () => {
       remoteVideoRef.current.play().catch(() => {});
     }
     if (remoteAudioRef.current) { remoteAudioRef.current.muted = false; remoteAudioRef.current.play().catch(() => setAutoplayBlocked(true)); }
+    if (partnerAudioRef.current) { partnerAudioRef.current.muted = false; partnerAudioRef.current.play().catch(() => {}); }
     showToast('Host Audio Playing 🔊');
   };
 
@@ -1478,7 +2428,10 @@ export const LiveStreamScreen: React.FC = () => {
       spawnHeart(clientX, clientY);
       spawnHeart(clientX ? clientX + 15 : undefined, clientY ? clientY - 15 : undefined);
       lastHeartSentAtRef.current = Date.now();
-      if (activeStream?.id) sendLiveHeart('live', activeStream.id).catch((err) => console.warn('[Live heart send]', err));
+      if (activeStream?.id) {
+        sendLiveHeart('live', activeStream.id).catch((err) => console.warn('[Live heart send]', err));
+        awardPkPoints(1, 'heart');
+      }
       lastTapRef.current = 0;
     } else {
       lastTapRef.current = now;
@@ -1492,7 +2445,30 @@ export const LiveStreamScreen: React.FC = () => {
     liveMessagesHydratedRef.current = false;
     const unsubscribe = subscribeToLiveStreamMessages(currentStreamId, (remoteComments) => {
       if (remoteComments && remoteComments.length > 0) {
-        const mappedRemote = remoteComments.map((rc: any, idx: number) => ({
+        // Process durable Co-Host / PK / Guest system signals (never rendered as chat bubbles)
+        remoteComments.forEach((rc: any) => {
+          if (!rc?.isSystemSignal || !rc?.signalType) return;
+          const sigKey = String(rc.signalId || rc.id || '').trim();
+          const sentMs = Number(
+            rc.sentAtMs || (rc.createdAt?.toMillis ? rc.createdAt.toMillis() : Date.now())
+          );
+          if (!liveMessagesHydratedRef.current) {
+            // Ignore stale historical signals on initial room load; allow brand-new ones within 6s
+            if (sentMs < streamJoinedAtRef.current - 6000) {
+              if (sigKey) seenLiveSignalIdsRef.current.add(sigKey);
+              return;
+            }
+          }
+          handleIncomingLiveSignal(
+            rc.signalType as LiveCoHostSignalType,
+            rc.signalPayload || {},
+            sigKey,
+            sentMs
+          );
+        });
+
+        const visibleRemoteComments = remoteComments.filter((rc: any) => !rc?.isSystemSignal);
+        const mappedRemote = visibleRemoteComments.map((rc: any, idx: number) => ({
           id: rc.id,
           senderId: rc.senderId,
           user: rc.user || 'Viewer',
@@ -1507,9 +2483,9 @@ export const LiveStreamScreen: React.FC = () => {
           ),
         }));
         setComments((prev) => {
-          const localAi = prev.filter((c) => c.isAiBot);
-          if (localAi.length === 0) return mappedRemote;
-          return [...mappedRemote, ...localAi]
+          const localOnly = prev.filter((c) => c.isAiBot || (c.isEntryNotice && String(c.id).startsWith('join_')));
+          if (localOnly.length === 0) return mappedRemote;
+          return [...mappedRemote, ...localOnly]
             .sort((a, b) => (a.createdAtMs ?? 0) - (b.createdAtMs ?? 0))
             .slice(-150);
         });
@@ -1518,14 +2494,14 @@ export const LiveStreamScreen: React.FC = () => {
         // (deduplicated against WebSocket & local sender; initial snapshot never replays old history)
         if (!liveMessagesHydratedRef.current) {
           liveMessagesHydratedRef.current = true;
-          remoteComments.forEach((rc: any) => {
+          visibleRemoteComments.forEach((rc: any) => {
             if (rc.isGiftHighlight) {
               const key = String(rc.giftEventId || rc.id || '').trim();
               if (key) seenLiveGiftEventIdsRef.current.add(key);
             }
           });
         } else {
-          remoteComments.forEach((rc: any) => {
+          visibleRemoteComments.forEach((rc: any) => {
             if (!rc.isGiftHighlight || (!rc.giftId && !rc.giftName)) return;
             const eventKey = String(rc.giftEventId || rc.id || '').trim();
             if (!eventKey || seenLiveGiftEventIdsRef.current.has(eventKey)) return;
@@ -1567,7 +2543,7 @@ export const LiveStreamScreen: React.FC = () => {
     return () => {
       unsubscribe();
     };
-  }, [activeStream?.id, liveRefreshTick, enqueueLiveGiftAnimation]);
+  }, [activeStream?.id, liveRefreshTick, enqueueLiveGiftAnimation, handleIncomingLiveSignal]);
 
   const handleSendComment = (e: React.FormEvent) => {
     e.preventDefault();
@@ -1940,9 +2916,10 @@ export const LiveStreamScreen: React.FC = () => {
       sentAtMs: now,
     }).catch(() => {});
 
-    // Spawn floating celebration hearts
+    // Spawn floating celebration hearts & count gift coins toward active 5-min PK Battle!
     spawnHeart();
     spawnHeart();
+    awardPkPoints(requiredCoins, 'gift', `pk_gift_${giftEventId}`);
 
     // Dynamically update Session Top Givers Leaderboard
     setSessionGivers((prev) => {
@@ -1992,11 +2969,61 @@ export const LiveStreamScreen: React.FC = () => {
     setShowShareModal(true);
   };
 
+  // Clean close handler that notifies 1v1 partner before exiting broadcast
+  const handleExitLiveStream = () => {
+    const active = coHostStateRef.current;
+    if (isHost && activeStream?.id && active?.partnerStreamId) {
+      void persistOwnLiveCoHostState(activeStream.id, null);
+      void sendLiveSignalToStream(active.partnerStreamId, 'cohost_end', {
+        sessionId: active.sessionId,
+        fromStreamId: activeStream.id,
+      });
+    }
+    closeLiveStream();
+  };
+
   if (!activeStream) return null;
 
   // Host metadata
   const hostVipTier = activeStream.host.vipTier ?? 0;
   const hostLevel = activeStream.host.level ?? 0;
+
+  // Compute Left (Host A) & Right (Host B) display metadata for 1v1 split-screen
+  const leftCoHostMeta =
+    coHostState && coHostState.role === 'hostB'
+      ? {
+          user: coHostState.partnerHost,
+          isPrimary: false,
+          isVideoOn: partnerIsVideoOn,
+          isMicOn: partnerIsMicOn,
+        }
+      : {
+          user: activeStream.host,
+          isPrimary: true,
+          isVideoOn: isCameraActive,
+          isMicOn: isMicActive,
+        };
+  const rightCoHostMeta =
+    coHostState && coHostState.role === 'hostB'
+      ? {
+          user: activeStream.host,
+          isPrimary: true,
+          isVideoOn: isCameraActive,
+          isMicOn: isMicActive,
+        }
+      : {
+          user: coHostState?.partnerHost || activeStream.host,
+          isPrimary: false,
+          isVideoOn: partnerIsVideoOn,
+          isMicOn: partnerIsMicOn,
+        };
+  const pkLeftScoreVal = pkState?.hostAScore ?? 0;
+  const pkRightScoreVal = pkState?.hostBScore ?? 0;
+  const pkTotalPoints = pkLeftScoreVal + pkRightScoreVal;
+  const pkLeftPct =
+    pkTotalPoints > 0
+      ? Math.max(12, Math.min(88, Math.round((pkLeftScoreVal / pkTotalPoints) * 100)))
+      : 50;
 
   return (
     <div
@@ -2010,7 +3037,10 @@ export const LiveStreamScreen: React.FC = () => {
         spawnHeart(e.clientX + 10, e.clientY - 20);
         if (Date.now() - lastHeartSentAtRef.current > 180) {
           lastHeartSentAtRef.current = Date.now();
-          if (activeStream?.id) sendLiveHeart('live', activeStream.id).catch((err) => console.warn('[Live heart send]', err));
+          if (activeStream?.id) {
+            sendLiveHeart('live', activeStream.id).catch((err) => console.warn('[Live heart send]', err));
+            awardPkPoints(1, 'heart');
+          }
         }
       }}
       onTouchStart={handleScreenTouchOrClick}
@@ -2034,6 +3064,17 @@ export const LiveStreamScreen: React.FC = () => {
           aria-hidden="true"
         />
       )}
+      {/* Dedicated partner audio output for 1v1 Co-Host (audible to Host A, Host B, and all viewers) */}
+      {isInCoHost1v1 && (
+        <audio
+          ref={partnerAudioRef}
+          autoPlay
+          playsInline
+          preload="auto"
+          className="fixed w-px h-px opacity-0 pointer-events-none"
+          aria-hidden="true"
+        />
+      )}
 
 
       {/* Toast Alert Feedback */}
@@ -2046,77 +3087,89 @@ export const LiveStreamScreen: React.FC = () => {
 
       {/* =========================================================================
           BROADCAST BACKGROUND LAYER:
-          - CAMERA ON: Real-time Camera Video (Host local preview OR Viewer remote stream)
-          - CAMERA OFF: Host Profile Picture (DP) as FULLSCREEN Background (Cover/Center Crop)
+          - SOLO MODE: Fullscreen real-time video (or Host DP when Camera Off)
+          - 1v1 CO-HOST MODE: Deep ambient dark studio backdrop (videos live in upper 50% split box)
          ========================================================================= */}
       <div className="absolute inset-0 z-0 bg-[#0A0614] overflow-hidden">
-        {/* Single stable <video> surface per role — prevents Android WebView GPU texture thrashing
-            and SurfaceTexture corruption when camera toggles off/on or during initial stream load */}
-        <div className="relative w-full h-full">
-          {activeRole === 'host' ? (
-            <video
-              ref={hostVideoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`w-full h-full object-cover transition-transform duration-200 ${
-                facingMode === 'user' ? 'scale-x-[-1]' : 'scale-x-100'
-              } ${isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
-              style={
-                currentPreset.id !== 'normal' && filterIntensity > 0
-                  ? { filter: currentPreset.cssFilter(filterIntensity) }
-                  : undefined
-              }
-            />
-          ) : (
-            <video
-              ref={remoteVideoRef}
-              autoPlay
-              playsInline
-              muted
-              className={`w-full h-full object-cover ${
-                isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
-              }`}
-            />
-          )}
+        {!isInCoHost1v1 ? (
+          <>
+            {/* Single stable <video> surface per role — prevents Android WebView GPU texture thrashing
+                and SurfaceTexture corruption when camera toggles off/on or during initial stream load */}
+            <div className="relative w-full h-full">
+              {activeRole === 'host' ? (
+                <video
+                  ref={hostVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={`w-full h-full object-cover transition-transform duration-200 ${
+                    facingMode === 'user' ? 'scale-x-[-1]' : 'scale-x-100'
+                  } ${isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
+                  style={
+                    currentPreset.id !== 'normal' && filterIntensity > 0
+                      ? { filter: currentPreset.cssFilter(filterIntensity) }
+                      : undefined
+                  }
+                />
+              ) : (
+                <video
+                  ref={remoteVideoRef}
+                  autoPlay
+                  playsInline
+                  muted
+                  className={`w-full h-full object-cover ${
+                    isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'
+                  }`}
+                />
+              )}
 
-          {isCameraActive && (
-            <>
-              {/* Ambient gradient vignette & lightweight radial glow (zero Gaussian FBO blur) */}
-              <div className="absolute inset-0 bg-gradient-to-t from-black via-black/25 to-black/60 pointer-events-none" />
-              <div
-                className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 rounded-full pointer-events-none"
-                style={{
-                  background:
-                    'radial-gradient(circle, rgba(121, 40, 202, 0.24) 0%, rgba(121, 40, 202, 0) 70%)',
-                }}
-              />
-            </>
-          )}
-        </div>
-
-        {/* =====================================================================
-            HOST CAMERA OFF – FULLSCREEN PROFILE BACKGROUND
-            - Rendered cleanly above the stable video surface without unmounting it
-           ===================================================================== */}
-        {!isCameraActive && (
-          <div className="absolute inset-0 z-[1] overflow-hidden bg-[#0A0614]">
-            {/* Fullscreen Host Profile Picture (DP) */}
-            <img
-              src={getHdImageUrl(activeStream.host.avatar, DEFAULT_AVATAR_URL)}
-              alt={activeStream.host.displayName}
-              className="w-full h-full object-cover object-center select-none"
-            />
-
-            {/* Subtle dark gradient overlay to ensure comments and controls remain crisp & readable */}
-            <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/25 to-black/80 pointer-events-none" />
-
-            {/* Subtle Off-Camera Indicator Badge */}
-            <div className="absolute top-20 left-4 z-10 px-3 py-1.5 rounded-full bg-black/65 backdrop-blur-md border border-white/10 text-white text-[11px] font-semibold flex items-center gap-1.5 pointer-events-none shadow-lg">
-              <VideoOff className="w-3.5 h-3.5 text-rose-400" />
-              <span>Host Camera is Off</span>
+              {isCameraActive && (
+                <>
+                  {/* Ambient gradient vignette & lightweight radial glow (zero Gaussian FBO blur) */}
+                  <div className="absolute inset-0 bg-gradient-to-t from-black via-black/25 to-black/60 pointer-events-none" />
+                  <div
+                    className="absolute top-1/3 left-1/2 -translate-x-1/2 -translate-y-1/2 w-96 h-96 rounded-full pointer-events-none"
+                    style={{
+                      background:
+                        'radial-gradient(circle, rgba(121, 40, 202, 0.24) 0%, rgba(121, 40, 202, 0) 70%)',
+                    }}
+                  />
+                </>
+              )}
             </div>
-          </div>
+
+            {/* =====================================================================
+                HOST CAMERA OFF – FULLSCREEN PROFILE BACKGROUND
+                - Rendered cleanly above the stable video surface without unmounting it
+               ===================================================================== */}
+            {!isCameraActive && (
+              <div className="absolute inset-0 z-[1] overflow-hidden bg-[#0A0614]">
+                {/* Fullscreen Host Profile Picture (DP) */}
+                <img
+                  src={getHdImageUrl(activeStream.host.avatar, DEFAULT_AVATAR_URL)}
+                  alt={activeStream.host.displayName}
+                  className="w-full h-full object-cover object-center select-none"
+                />
+
+                {/* Subtle dark gradient overlay to ensure comments and controls remain crisp & readable */}
+                <div className="absolute inset-0 bg-gradient-to-b from-black/60 via-black/25 to-black/80 pointer-events-none" />
+
+                {/* Subtle Off-Camera Indicator Badge */}
+                <div className="absolute top-20 left-4 z-10 px-3 py-1.5 rounded-full bg-black/65 backdrop-blur-md border border-white/10 text-white text-[11px] font-semibold flex items-center gap-1.5 pointer-events-none shadow-lg">
+                  <VideoOff className="w-3.5 h-3.5 text-rose-400" />
+                  <span>Host Camera is Off</span>
+                </div>
+              </div>
+            )}
+          </>
+        ) : (
+          <div
+            className="w-full h-full"
+            style={{
+              background:
+                'radial-gradient(circle at 50% 25%, rgba(121, 40, 202, 0.35), rgba(10, 6, 20, 0.98) 70%)',
+            }}
+          />
         )}
       </div>
 
@@ -2358,7 +3411,10 @@ export const LiveStreamScreen: React.FC = () => {
             onClick={(e) => {
               e.stopPropagation();
               spawnHeart();
-              if (activeStream?.id) sendLiveHeart('live', activeStream.id).catch((err) => console.warn('[Live heart send]', err));
+              if (activeStream?.id) {
+                sendLiveHeart('live', activeStream.id).catch((err) => console.warn('[Live heart send]', err));
+                awardPkPoints(1, 'heart');
+              }
             }}
             className="inline-flex items-center gap-1 px-2 py-1 rounded-full bg-pink-500/15 border border-pink-400/40 text-pink-200 hover:bg-pink-500/25 active:scale-95 transition-all cursor-pointer shrink-0"
             title="Send a heart"
@@ -2367,6 +3423,29 @@ export const LiveStreamScreen: React.FC = () => {
             <Heart className="w-3.5 h-3.5 fill-pink-500 text-pink-300" />
             <span className="text-[10px] font-black tabular-nums">{totalHeartCount.toLocaleString()}</span>
           </button>
+
+          {/* 1v1 Top Navigation Bar PK Button (Visible to Host A & Host B when in 1v1 Co-Host mode) */}
+          {isInCoHost1v1 && activeRole === 'host' && (
+            <button
+              type="button"
+              disabled={isPkActive || pkRequestPending}
+              onClick={(e) => {
+                e.stopPropagation();
+                handleRequestPkMatch();
+              }}
+              className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-full text-[10px] font-black shadow-lg transition-all shrink-0 ${
+                isPkActive
+                  ? 'bg-gradient-to-r from-amber-500 to-rose-600 text-white border border-amber-300/60'
+                  : pkRequestPending
+                  ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40 cursor-wait'
+                  : 'bg-gradient-to-r from-rose-500 via-pink-500 to-amber-500 text-white border border-white/30 active:scale-95 cursor-pointer'
+              }`}
+              title="Request 5-Minute PK Match"
+            >
+              <Swords className="w-3 h-3" />
+              <span>{isPkActive ? formatTime(pkRemainingSec) : pkRequestPending ? 'PK...' : 'PK'}</span>
+            </button>
+          )}
 
           {/* Perspective Tester Toggle (Host Only) */}
           {isHostByUser && (
@@ -2399,7 +3478,7 @@ export const LiveStreamScreen: React.FC = () => {
 
           {/* Close Live Button */}
           <button
-            onClick={closeLiveStream}
+            onClick={handleExitLiveStream}
             className="w-7 h-7 rounded-full bg-black/65 backdrop-blur-md border border-white/10 flex items-center justify-center text-zinc-300 hover:text-white cursor-pointer"
             title="Leave Stream"
           >
@@ -2408,32 +3487,210 @@ export const LiveStreamScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* LAYERS 6 & 7 (z-40 / z-50): Comments Feed & Bottom Controls HUD — Keyboard-aware, NEVER shifts host video/header */}
+      {/* =========================================================================
+          1v1 CO-HOST UPPER 50% SPLIT-SCREEN (DIRECTLY BELOW UPPER NAVIGATION BAR)
+          Left 50% = Host A | Right 50% = Host B | Video + Audio for Both Hosts & Viewers
+         ========================================================================= */}
+      {isInCoHost1v1 && coHostState && (
+        <div className="relative z-20 w-full h-[50vh] shrink-0 mt-1 bg-[#140926] border-y border-purple-500/40 overflow-hidden shadow-2xl">
+          {/* Active 5-Minute PK Top Progress Bar & Countdown Overlay */}
+          {isPkActive && (
+            <div className="absolute top-0 inset-x-0 z-30 pointer-events-none">
+              <div className="relative h-5 w-full flex overflow-hidden bg-black/60 border-b border-white/15">
+                <div
+                  className="h-full bg-gradient-to-r from-[#7928CA] via-[#EC4899] to-pink-400 transition-all duration-300 flex items-center pl-2"
+                  style={{ width: `${pkLeftPct}%` }}
+                >
+                  <span className="text-[10px] font-black text-white drop-shadow tabular-nums">
+                    {pkLeftScoreVal.toLocaleString()}
+                  </span>
+                </div>
+                <div
+                  className="h-full bg-gradient-to-l from-amber-500 via-orange-500 to-rose-500 transition-all duration-300 flex items-center justify-end pr-2"
+                  style={{ width: `${100 - pkLeftPct}%` }}
+                >
+                  <span className="text-[10px] font-black text-white drop-shadow tabular-nums">
+                    {pkRightScoreVal.toLocaleString()}
+                  </span>
+                </div>
+                <div className="absolute left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 px-2.5 py-0.5 rounded-full bg-[#120722]/95 border border-amber-400/70 text-[10px] font-black text-amber-300 flex items-center gap-1 shadow-lg">
+                  <Swords className="w-3 h-3 text-pink-400" />
+                  <span className="tabular-nums">{formatTime(pkRemainingSec)}</span>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* PK Match Winner Announcement Banner */}
+          {pkWinnerBanner && (
+            <div className="absolute inset-0 z-40 bg-black/65 backdrop-blur-sm flex flex-col items-center justify-center p-4 text-center pointer-events-none">
+              <div className="px-4 py-3 rounded-2xl bg-gradient-to-br from-[#231042] to-[#120824] border border-amber-400/60 shadow-2xl">
+                <Crown className="w-7 h-7 text-amber-400 mx-auto mb-1" />
+                <p className="text-sm font-black text-white">
+                  {pkWinnerBanner.isDraw ? 'PK Match Draw! 🤝' : `${pkWinnerBanner.winnerName} Wins! 🏆`}
+                </p>
+                <p className="text-[11px] font-bold text-amber-300 mt-0.5 tabular-nums">
+                  {pkWinnerBanner.leftScore.toLocaleString()} vs {pkWinnerBanner.rightScore.toLocaleString()}
+                </p>
+              </div>
+            </div>
+          )}
+
+          {/* 50/50 Dual Host Split Grid */}
+          <div className="w-full h-full grid grid-cols-2 gap-[2px] bg-purple-500/30">
+            {[
+              { side: 'left' as const, meta: leftCoHostMeta, score: pkLeftScoreVal },
+              { side: 'right' as const, meta: rightCoHostMeta, score: pkRightScoreVal },
+            ].map(({ side, meta, score }) => (
+              <div key={side} className="relative w-full h-full bg-[#0C0618] overflow-hidden">
+                {meta.isPrimary ? (
+                  activeRole === 'host' ? (
+                    <video
+                      ref={hostVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className={`w-full h-full object-cover ${
+                        facingMode === 'user' ? 'scale-x-[-1]' : 'scale-x-100'
+                      } ${meta.isVideoOn ? 'opacity-100' : 'opacity-0'}`}
+                      style={
+                        currentPreset.id !== 'normal' && filterIntensity > 0
+                          ? { filter: currentPreset.cssFilter(filterIntensity) }
+                          : undefined
+                      }
+                    />
+                  ) : (
+                    <video
+                      ref={remoteVideoRef}
+                      autoPlay
+                      playsInline
+                      muted
+                      className={`w-full h-full object-cover ${
+                        meta.isVideoOn ? 'opacity-100' : 'opacity-0'
+                      }`}
+                    />
+                  )
+                ) : (
+                  <video
+                    ref={partnerVideoRef}
+                    autoPlay
+                    playsInline
+                    muted
+                    className={`w-full h-full object-cover ${
+                      meta.isVideoOn ? 'opacity-100' : 'opacity-0'
+                    }`}
+                  />
+                )}
+
+                {!meta.isVideoOn && (
+                  <div className="absolute inset-0 bg-[#0D071B]">
+                    <img
+                      src={getHdImageUrl(meta.user.avatar, DEFAULT_AVATAR_URL)}
+                      alt={meta.user.displayName}
+                      className="w-full h-full object-cover object-center"
+                    />
+                    <div className="absolute inset-0 bg-black/35" />
+                  </div>
+                )}
+
+                {/* Subtle bottom gradient + Host A / Host B Badge */}
+                <div className="absolute inset-x-0 bottom-0 p-1.5 bg-gradient-to-t from-black/85 via-black/40 to-transparent flex items-center justify-between gap-1 pointer-events-none">
+                  <div className="flex items-center gap-1 min-w-0">
+                    <img
+                      src={safeImageSrc(meta.user.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL}
+                      alt={meta.user.displayName}
+                      className="w-5 h-5 rounded-full object-cover border border-white/40 shrink-0"
+                    />
+                    <span className="text-[10px] font-black text-white truncate">
+                      {meta.user.displayName}
+                    </span>
+                    <LevelBadgeIcon level={meta.user.level ?? 0} size="xs" className="shrink-0" />
+                  </div>
+                  <div className="flex items-center gap-1 shrink-0">
+                    {!meta.isMicOn && <MicOff className="w-3 h-3 text-rose-400" />}
+                    {isPkActive && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-black/70 border border-pink-400/50 text-[9px] font-black text-pink-200 tabular-nums">
+                        🔥 {score.toLocaleString()}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+
+          {/* Host End-1v1 Quick Pill */}
+          {activeRole === 'host' && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                handleEndCoHostSession();
+              }}
+              className="absolute bottom-2 left-1/2 -translate-x-1/2 z-30 px-2.5 py-0.5 rounded-full bg-black/75 hover:bg-rose-600/90 border border-white/20 text-[9px] font-black text-white cursor-pointer transition-colors"
+            >
+              End 1v1
+            </button>
+          )}
+        </div>
+      )}
+
+      {/* Active Guest Floating Pill (when a viewer joined as Live Guest) */}
+      {activeLiveGuest && (
+        <div className="relative z-30 px-3 pt-1 flex items-center justify-end pointer-events-none">
+          <div className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-950/85 border border-cyan-400/45 text-[10px] font-bold text-cyan-100 shadow-lg">
+            <img
+              src={safeImageSrc(activeLiveGuest.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL}
+              alt={activeLiveGuest.displayName}
+              className="w-4 h-4 rounded-full object-cover border border-cyan-300"
+            />
+            <span>Guest: {activeLiveGuest.displayName}</span>
+            {isHost && (
+              <button
+                type="button"
+                onClick={handleRemoveLiveGuest}
+                className="ml-1 text-rose-300 hover:text-white cursor-pointer"
+                title="Remove Guest"
+              >
+                <X className="w-3 h-3" />
+              </button>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* LAYERS 6 & 7 (z-40 / z-50): Lower 35% Comments Feed & Bottom Controls HUD — Keyboard-aware */}
       <div
         className="relative z-40 px-2.5 shrink-0 flex flex-col justify-end pointer-events-auto"
         style={{ paddingBottom: 'calc(var(--app-keyboard-inset, 0px) + max(0.625rem, var(--app-safe-bottom, 0px)))' }}
       >
-        {/* Live Chat Comments Header with Clear Chat for everyone */}
-        <div className="flex items-center justify-between mb-1 px-1">
-          <span className="text-[9.5px] text-purple-200 font-bold flex items-center gap-1">
-            💬 Live Chat Feed
-          </span>
-          <button
-            type="button"
-            onClick={handleClearChat}
-            className="flex items-center gap-1 text-[8.5px] font-bold text-rose-200 hover:text-white px-2 py-0.5 rounded-full bg-rose-950/75 border border-rose-500/35 cursor-pointer transition-colors"
-            title="Clear Chat"
-          >
-            <Trash2 className="w-2.5 h-2.5 text-rose-400" />
-            <span>Clear Chat</span>
-          </button>
-        </div>
-
-        {/* Live Chat Comments Stream — Compact height strictly preventing viewport spill */}
-        <div className="max-h-24 sm:max-h-28 overflow-y-auto space-y-1 pr-1.5 mb-1.5 scrollbar-none pointer-events-auto">
-          <div className="inline-block px-2.5 py-0.5 rounded-xl bg-purple-900/60 backdrop-blur-md border border-[#A855F7]/30 text-[10px] text-purple-200 font-medium">
-            👋 Welcome to Alpha Mate Live! Tap any comment to view profile & actions! 💜
+        {/* Dedicated Lower 35% Area Above Comment Bar:
+            - Welcome Message starts right at the top of the 35% zone
+            - All Comments & Joinings stream underneath with Latest Comment always anchored at the bottom */}
+        <div
+          className={`${
+            isInCoHost1v1 ? 'h-[24vh]' : 'h-[35vh]'
+          } flex flex-col mb-1.5 pointer-events-auto`}
+        >
+          {/* Welcome Banner pinned right at the start of the 35% area + Clear Chat control */}
+          <div className="shrink-0 flex items-start justify-between gap-2 mb-1.5">
+            <div className="inline-block px-2.5 py-1 rounded-xl bg-purple-900/75 backdrop-blur-md border border-[#A855F7]/40 text-[10.5px] text-purple-100 font-semibold leading-snug shadow-md">
+              👋 Welcome to Alpha Mate Live! Tap any comment to view profile & actions! 💜
+            </div>
+            <button
+              type="button"
+              onClick={handleClearChat}
+              className="shrink-0 flex items-center gap-1 text-[8.5px] font-bold text-rose-200 hover:text-white px-2 py-1 rounded-full bg-rose-950/75 border border-rose-500/35 cursor-pointer transition-colors"
+              title="Clear Chat"
+            >
+              <Trash2 className="w-2.5 h-2.5 text-rose-400" />
+              <span>Clear</span>
+            </button>
           </div>
+
+          {/* Scrollable Comments & Joinings Stream underneath Welcome — Latest always at the bottom */}
+          <div className="flex-1 min-h-0 overflow-y-auto pr-1.5 scrollbar-none flex flex-col pointer-events-auto">
+            <div className="mt-auto space-y-1 flex flex-col items-start">
 
           {comments.map((msg) => (
             <div
@@ -2526,7 +3783,9 @@ export const LiveStreamScreen: React.FC = () => {
               )}
             </div>
           ))}
-          <div ref={commentsEndRef} />
+            <div ref={commentsEndRef} />
+            </div>
+          </div>
         </div>
 
         {replyingToLiveComment && (
@@ -2660,56 +3919,93 @@ export const LiveStreamScreen: React.FC = () => {
             </button>
           </div>
         ) : (
-          /* HOST BOTTOM BAR: Comment input + 6 Direct Compact Action Buttons */
+          /* HOST BOTTOM BAR: Shortened Comment input + Co-Host & Guest Invite Buttons + 6 Direct Action Buttons */
           <div className="flex flex-col gap-1.5">
-            {/* Top row: Comment input */}
-            <form onSubmit={handleSendComment} className="w-full flex items-center relative">
-              {GEMINI_CHATBOT_ENABLED && (
+            {/* Top row: Shortened Comment Input + Co-Host Invite + Guest Invite */}
+            <div className="flex items-center gap-1.5 w-full">
+              <form onSubmit={handleSendComment} className="flex-1 min-w-0 flex items-center relative">
+                {GEMINI_CHATBOT_ENABLED && (
+                  <button
+                    type="button"
+                    onClick={() => setAskAiMode((v) => !v)}
+                    className={`absolute left-1 h-6 px-2 rounded-full text-[10px] font-bold transition-colors cursor-pointer ${
+                      askAiMode
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+                    }`}
+                    title="Toggle Ask Alpha AI mode (or type @ai)"
+                  >
+                    AI
+                  </button>
+                )}
+                <input
+                  ref={liveCommentInputRef}
+                  type="text"
+                  autoCorrect="on"
+                  spellCheck={true}
+                  autoCapitalize="sentences"
+                  placeholder={
+                    GEMINI_CHATBOT_ENABLED
+                      ? askAiMode
+                        ? 'Ask Alpha AI...'
+                        : 'Chat as Host...'
+                      : 'Chat as Host...'
+                  }
+                  value={inputComment}
+                  onChange={(e) => setInputComment(e.target.value)}
+                  className={`w-full h-8.5 ${GEMINI_CHATBOT_ENABLED ? 'pl-10' : 'pl-3'} pr-14 rounded-full bg-[#190F2E]/95 backdrop-blur-md border border-purple-400/40 text-white placeholder-zinc-300 text-[12.5px] font-medium caret-pink-400 focus:outline-none focus:border-[#EC4899]`}
+                />
                 <button
                   type="button"
-                  onClick={() => setAskAiMode((v) => !v)}
-                  className={`absolute left-1 h-6 px-2 rounded-full text-[10px] font-bold transition-colors cursor-pointer ${
-                    askAiMode
-                      ? 'bg-indigo-600 text-white'
-                      : 'bg-white/10 text-zinc-300 hover:bg-white/20'
-                  }`}
-                  title="Toggle Ask Alpha AI mode (or type @ai)"
+                  onClick={() => setShowLiveEmojiPicker((prev) => !prev)}
+                  className="absolute right-7.5 w-6 h-6 rounded-full flex items-center justify-center text-amber-300 hover:bg-white/10 transition-colors cursor-pointer"
+                  title="Emoji"
                 >
-                  AI
+                  <Smile className="w-3.5 h-3.5" />
                 </button>
-              )}
-              <input
-                ref={liveCommentInputRef}
-                type="text"
-                autoCorrect="on"
-                spellCheck={true}
-                autoCapitalize="sentences"
-                placeholder={
-                  GEMINI_CHATBOT_ENABLED
-                    ? askAiMode
-                      ? 'Ask Alpha AI in live chat...'
-                      : 'Chat with audience (or @mention)...'
-                    : 'Chat with your audience as Host...'
-                }
-                value={inputComment}
-                onChange={(e) => setInputComment(e.target.value)}
-                className={`w-full h-8.5 ${GEMINI_CHATBOT_ENABLED ? 'pl-10' : 'pl-3'} pr-15 rounded-full bg-[#190F2E]/95 backdrop-blur-md border border-purple-400/40 text-white placeholder-zinc-300 text-[13px] font-medium caret-pink-400 focus:outline-none focus:border-[#EC4899]`}
-              />
+                <button
+                  type="submit"
+                  className="absolute right-1 w-6.5 h-6.5 rounded-full bg-[#7928CA] flex items-center justify-center text-white hover:bg-[#A855F7] transition-colors cursor-pointer"
+                >
+                  <Send className="w-2.5 h-2.5" />
+                </button>
+              </form>
+
+              {/* 1. Co-Host Invite Button (right beside comment bar) */}
               <button
                 type="button"
-                onClick={() => setShowLiveEmojiPicker((prev) => !prev)}
-                className="absolute right-8 w-6 h-6 rounded-full flex items-center justify-center text-amber-300 hover:bg-white/10 transition-colors cursor-pointer"
-                title="Emoji"
+                onClick={() => setShowCoHostModal(true)}
+                className={`relative h-8.5 px-2.5 rounded-full border flex items-center gap-1 text-[10px] font-black shrink-0 active:scale-95 transition-all cursor-pointer ${
+                  isInCoHost1v1
+                    ? 'bg-gradient-to-r from-emerald-600 to-teal-500 border-emerald-300/60 text-white shadow-md'
+                    : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] border-pink-400/50 text-white shadow-md'
+                }`}
+                title="Invite Co-Host (1v1 Live)"
               >
-                <Smile className="w-3.5 h-3.5" />
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span>{isInCoHost1v1 ? '1v1' : 'Co-Host'}</span>
+                {!isInCoHost1v1 && freeSoloHosts.length > 0 && (
+                  <span className="ml-0.5 px-1 rounded-full bg-black/40 text-[8.5px] font-black text-emerald-300">
+                    {freeSoloHosts.length}
+                  </span>
+                )}
               </button>
+
+              {/* 2. Guest Invite Button (right beside Co-Host) */}
               <button
-                type="submit"
-                className="absolute right-1 w-6.5 h-6.5 rounded-full bg-[#7928CA] flex items-center justify-center text-white hover:bg-[#A855F7] transition-colors cursor-pointer"
+                type="button"
+                onClick={() => setShowGuestModal(true)}
+                className={`h-8.5 px-2.5 rounded-full border flex items-center gap-1 text-[10px] font-black shrink-0 active:scale-95 transition-all cursor-pointer ${
+                  activeLiveGuest
+                    ? 'bg-cyan-600 border-cyan-300/60 text-white shadow-md'
+                    : 'bg-[#1A1030]/95 border-cyan-400/45 text-cyan-200 hover:text-white'
+                }`}
+                title="Invite Viewer as Guest"
               >
-                <Send className="w-2.5 h-2.5" />
+                <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                <span>Guest</span>
               </button>
-            </form>
+            </div>
 
             {/* Bottom Row: 6 Direct Host Action Buttons — Compact & Mobile-fitting */}
             <div className="grid grid-cols-6 gap-1 w-full">
@@ -3057,6 +4353,47 @@ export const LiveStreamScreen: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Co-Host 1v1, Guest Invite & PK Request Modals */}
+      <CoHostInviteModal
+        isOpen={showCoHostModal}
+        freeSoloHosts={freeSoloHosts}
+        pendingInviteHostIds={pendingCoHostInviteIds}
+        isInCoHost={isInCoHost1v1}
+        partnerHostName={coHostState?.partnerHost?.displayName}
+        onInviteHost={handleInviteCoHost}
+        onEndCoHost={handleEndCoHostSession}
+        onClose={() => setShowCoHostModal(false)}
+      />
+
+      <GuestInviteModal
+        isOpen={showGuestModal}
+        viewers={realViewersList}
+        hostId={activeStream.host.id}
+        activeGuest={activeLiveGuest}
+        pendingGuestIds={pendingGuestInviteIds}
+        onInviteGuest={handleInviteLiveGuest}
+        onRemoveGuest={handleRemoveLiveGuest}
+        onClose={() => setShowGuestModal(false)}
+      />
+
+      <IncomingCoHostInvitePopup
+        invite={incomingCoHostInvite}
+        onAccept={handleAcceptCoHostInvite}
+        onReject={handleRejectCoHostInvite}
+      />
+
+      <IncomingPkRequestPopup
+        request={incomingPkRequest}
+        onAccept={handleAcceptPkRequest}
+        onReject={handleRejectPkRequest}
+      />
+
+      <IncomingGuestInvitePopup
+        invite={incomingGuestInvite}
+        onAccept={handleAcceptGuestInvite}
+        onReject={handleRejectGuestInvite}
+      />
     </div>
   );
 };

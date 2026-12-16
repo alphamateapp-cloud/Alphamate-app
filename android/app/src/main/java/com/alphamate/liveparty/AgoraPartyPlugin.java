@@ -1211,6 +1211,7 @@ public class AgoraPartyPlugin extends Plugin {
                 userMuted = true;
                 currentEngine.muteLocalAudioStream(true);
             } else {
+                currentEngine.muteLocalAudioStream(userMuted || mutedForAudioFocus);
                 applyOptimalAudioRoute(currentEngine);
             }
             if (currentChannel != null) {

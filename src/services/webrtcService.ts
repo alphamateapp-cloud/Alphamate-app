@@ -2719,6 +2719,7 @@ class RealtimeSfuStreamingEngine {
       publishedTracks: SfuPublishedTrack[];
       isVideoOn?: boolean;
       isMicOn?: boolean;
+      preserveLocalHostStream?: boolean;
       onConnectionStateChange?: (state: ConnectionState) => void;
       onStreamReconnected?: (stream: MediaStream) => void;
       onTrackAdded?: (track: MediaStreamTrack, stream: MediaStream) => void;
@@ -2726,7 +2727,9 @@ class RealtimeSfuStreamingEngine {
     onStateUpdate?: (state: BroadcastState) => void
   ): Promise<{ stream: MediaStream; isVideoOn: boolean; isMicOn: boolean; viewerSessionId: string }> {
     return this.enqueueSessionOp(`viewer-lifecycle:${streamId}`, async () => {
-    this.stopLocalMediaStream();
+    if (!options?.preserveLocalHostStream) {
+      this.stopLocalMediaStream();
+    }
     await this.unsubscribeFromRemoteBroadcast(streamId);
 
     if (onStateUpdate) {
