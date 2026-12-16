@@ -259,13 +259,18 @@ function readTrackDimensions(track: MediaStreamTrack): {
 }
 
 /**
- * Ensures portrait mobile cameras capture true full-sensor vertical portrait (`3:4`, 720x960)
- * instead of 16:9 EIS-cropped video or 4:3 landscape, AND locks hardware optical zoom
- * to its widest possible lens (`capabilities.zoom.min`).
+ * Locks hardware optical zoom to its widest possible lens (`capabilities.zoom.min`)
+ * WITHOUT overwriting portrait constraints with landscape dimensions.
+ *
+ * NOTE: On Android Chrome, `videoTrack.getSettings()` immediately after `getUserMedia`
+ * often reports the unrotated hardware sensor dimensions (`w > h`) before the first frame
+ * decodes. Never call `applyConstraints` with landscape dimensions (`960x720`) here, or
+ * Chromium's `VideoTrackAdapter` will crop the vertical 3:4 sensor into a 4:3 landscape
+ * box and `object-cover` will magnify it ~2.9x on tall portrait phones.
  */
 export async function resetCameraTrackToWidestFov(
   streamOrTrack: MediaStream | MediaStreamTrack | null | undefined,
-  options?: { isPortraitViewport?: boolean; isGuest?: boolean }
+  _options?: { isPortraitViewport?: boolean; isGuest?: boolean }
 ): Promise<{ width: number; height: number; isPortrait: boolean; resizeMode: string }> {
   if (!streamOrTrack) return { width: 0, height: 0, isPortrait: false, resizeMode: '' };
   const videoTrack =
@@ -274,53 +279,6 @@ export async function resetCameraTrackToWidestFov(
       : streamOrTrack;
   if (!videoTrack || videoTrack.readyState !== 'live') {
     return { width: 0, height: 0, isPortrait: false, resizeMode: '' };
-  }
-
-  const isPortraitViewport =
-    options?.isPortraitViewport ??
-    (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
-  const isGuest = Boolean(options?.isGuest);
-
-  let dims = readTrackDimensions(videoTrack);
-
-  // If the phone is vertical (portrait) yet the camera track arrived as landscape (w >= h),
-  // negotiate a true vertical portrait mode using the track's real hardware capabilities.
-  if (
-    isPortraitViewport &&
-    typeof videoTrack.applyConstraints === 'function' &&
-    (dims.w === 0 || dims.h === 0 || dims.w >= dims.h)
-  ) {
-    const attempts: MediaTrackConstraints[] = [
-      // 1. Native full-sensor 3:4 portrait (widest FOV without Android 16:9 Video EIS zoom)
-      {
-        aspectRatio: { ideal: 3 / 4 },
-        width: { ideal: isGuest ? 480 : 720 },
-        height: { ideal: isGuest ? 640 : 960 },
-      },
-      // 2. Standard 9:16 vertical portrait
-      {
-        aspectRatio: { ideal: 9 / 16 },
-        width: { ideal: isGuest ? 480 : 720 },
-        height: { ideal: isGuest ? 854 : 1280 },
-      },
-      // 3. Sensor-rotated 4:3 dims for older Android Camera2 HALs that rotate 960x720 -> 720x960
-      {
-        width: { ideal: isGuest ? 640 : 960 },
-        height: { ideal: isGuest ? 480 : 720 },
-      },
-    ];
-
-    for (const attempt of attempts) {
-      try {
-        await videoTrack.applyConstraints(attempt);
-        dims = readTrackDimensions(videoTrack);
-        if (dims.h > dims.w && dims.w > 0) {
-          break;
-        }
-      } catch {
-        // Try next candidate
-      }
-    }
   }
 
   // Always lock hardware optical lens to its widest FOV (minimum zoom) when exposed by Camera2
@@ -337,7 +295,7 @@ export async function resetCameraTrackToWidestFov(
     }
   }
 
-  dims = readTrackDimensions(videoTrack);
+  const dims = readTrackDimensions(videoTrack);
   return {
     width: dims.w,
     height: dims.h,
@@ -347,8 +305,56 @@ export async function resetCameraTrackToWidestFov(
 }
 
 /**
- * Captures a clean, wide vertical portrait camera track (3:4 native sensor ratio 720x960 first
- * to avoid Android 16:9 EIS crop-zoom, falling back to 9:16 portrait) with widest optical lens.
+ * Called ONLY after `<video onLoadedMetadata>` confirms that a portrait mobile browser
+ * actually decoded a landscape frame (`videoWidth > videoHeight`).
+ * Strictly applies portrait-only constraints (`aspectRatio.max <= 0.85`) and NEVER landscape.
+ */
+export async function ensurePortraitCameraTrack(
+  streamOrTrack: MediaStream | MediaStreamTrack | null | undefined,
+  options?: { isGuest?: boolean }
+): Promise<boolean> {
+  if (!streamOrTrack) return false;
+  const videoTrack =
+    'getVideoTracks' in streamOrTrack
+      ? streamOrTrack.getVideoTracks()[0]
+      : streamOrTrack;
+  if (!videoTrack || videoTrack.readyState !== 'live' || typeof videoTrack.applyConstraints !== 'function') {
+    return false;
+  }
+
+  const isGuest = Boolean(options?.isGuest);
+  const portraitAttempts: MediaTrackConstraints[] = [
+    {
+      aspectRatio: { ideal: 3 / 4, max: 0.85 },
+      width: { ideal: isGuest ? 480 : 720 },
+      height: { ideal: isGuest ? 640 : 960 },
+    },
+    {
+      aspectRatio: { exact: 3 / 4 },
+    },
+    {
+      aspectRatio: { ideal: 9 / 16, max: 0.85 },
+      width: { ideal: isGuest ? 480 : 720 },
+      height: { ideal: isGuest ? 854 : 1280 },
+    },
+  ];
+
+  for (const attempt of portraitAttempts) {
+    try {
+      await videoTrack.applyConstraints(attempt);
+      await resetCameraTrackToWidestFov(videoTrack);
+      return true;
+    } catch {
+      // Try next strictly-portrait constraint
+    }
+  }
+  return false;
+}
+
+/**
+ * Captures a true full-sensor vertical portrait camera track (`3:4`, 720x960) with
+ * `aspectRatio.max: 0.85` enforced first so Chrome Android cannot silently fall back
+ * to a landscape `4:3` (`1.333`) frame that causes ~2.9x zoom under `object-cover`.
  */
 export async function captureTruePortraitCameraTrack(
   facing: 'user' | 'environment',
@@ -360,6 +366,15 @@ export async function captureTruePortraitCameraTrack(
   const isGuest = Boolean(options?.isGuest);
 
   const candidates: MediaTrackConstraints[] = [
+    // 1. Strict portrait bound (`max: 0.85`) rejects landscape 4:3 (1.33) & 16:9 (1.78)
+    {
+      facingMode: { ideal: facing },
+      aspectRatio: { ideal: 3 / 4, max: 0.85 },
+      width: { ideal: isGuest ? 480 : 720 },
+      height: { ideal: isGuest ? 640 : 960 },
+      frameRate: { ideal: isGuest ? 24 : 30, max: 30 },
+    },
+    // 2. Soft 3:4 portrait fallback if HAL rejects `aspectRatio.max`
     {
       facingMode: { ideal: facing },
       aspectRatio: { ideal: 3 / 4 },
@@ -367,8 +382,10 @@ export async function captureTruePortraitCameraTrack(
       height: { ideal: isGuest ? 640 : 960 },
       frameRate: { ideal: isGuest ? 24 : 30, max: 30 },
     },
+    // 3. 9:16 portrait fallback
     {
       facingMode: { ideal: facing },
+      aspectRatio: { ideal: 9 / 16 },
       width: { ideal: isGuest ? 480 : 720 },
       height: { ideal: isGuest ? 854 : 1280 },
       frameRate: { ideal: isGuest ? 24 : 30, max: 30 },

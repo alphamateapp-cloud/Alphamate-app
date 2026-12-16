@@ -1280,9 +1280,9 @@ class RealtimeSfuStreamingEngine {
       video: adaptiveGuestProfile
         ? isPortraitViewport
           ? {
-              // Full-sensor 3:4 vertical portrait (avoids 16:9 EIS zoom & landscape bars)
+              // Full-sensor 3:4 vertical portrait with max: 0.85 so Chrome Android cannot silently return 4:3 landscape
               facingMode: { ideal: facing },
-              aspectRatio: { ideal: 3 / 4 },
+              aspectRatio: { ideal: 3 / 4, max: 0.85 },
               width: { ideal: 480 },
               height: { ideal: 640 },
               frameRate: { ideal: 20, max: 24 },
@@ -1295,9 +1295,9 @@ class RealtimeSfuStreamingEngine {
             }
         : isPortraitViewport
         ? {
-            // Full-sensor 3:4 vertical portrait (720x960) — widest vertical mobile view with zero EIS crop-zoom
+            // Full-sensor 3:4 vertical portrait (720x960) with max: 0.85 so Chrome Android rejects landscape 4:3/16:9
             facingMode: { ideal: facing },
-            aspectRatio: { ideal: 3 / 4 },
+            aspectRatio: { ideal: 3 / 4, max: 0.85 },
             width: { ideal: 720 },
             height: { ideal: 960 },
             frameRate: { ideal: isAndroidNative ? 24 : 30, max: 30 },
@@ -1331,15 +1331,50 @@ class RealtimeSfuStreamingEngine {
     } catch (err) {
       const primaryWasPermissionDenied = this.isMediaPermissionError(err);
 
+      // If strict portrait max-aspectRatio failed on a specific device HAL (e.g. OverconstrainedError),
+      // try soft 3:4 portrait constraints before dropping to generic device-default video.
+      if (!primaryWasPermissionDenied && isPortraitViewport) {
+        try {
+          const softPortraitStream = await this.requestMediaWithTimeout(
+            {
+              video: {
+                facingMode: { ideal: facing },
+                aspectRatio: { ideal: 3 / 4 },
+                width: { ideal: adaptiveGuestProfile ? 480 : 720 },
+                height: { ideal: adaptiveGuestProfile ? 640 : 960 },
+              },
+              audio: constraints.audio,
+            },
+            10000,
+            'Camera and microphone'
+          );
+          await resetCameraTrackToWidestFov(softPortraitStream, {
+            isPortraitViewport,
+            isGuest: adaptiveGuestProfile,
+          });
+          this.localStream = softPortraitStream;
+          if (this.isVideoPaused) softPortraitStream.getVideoTracks().forEach((t) => (t.enabled = false));
+          if (this.isMuted) softPortraitStream.getAudioTracks().forEach((t) => (t.enabled = false));
+          if (withAudio) this.initAudioAnalyser(softPortraitStream);
+          return softPortraitStream;
+        } catch {
+          // Continue to basic device-default fallback below
+        }
+      }
+
       // If preferred HD constraints failed for a non-permission reason (e.g. OverconstrainedError),
       // try basic device-default video + audio before dropping camera.
       if (!primaryWasPermissionDenied) {
         try {
           const basicStream = await this.requestMediaWithTimeout(
-            { video: true, audio: withAudio },
+            { video: { facingMode: { ideal: facing } }, audio: withAudio },
             8000,
             'Camera and microphone'
           );
+          await resetCameraTrackToWidestFov(basicStream, {
+            isPortraitViewport,
+            isGuest: adaptiveGuestProfile,
+          });
           this.localStream = basicStream;
           if (this.isVideoPaused) basicStream.getVideoTracks().forEach((t) => (t.enabled = false));
           if (this.isMuted) basicStream.getAudioTracks().forEach((t) => (t.enabled = false));
@@ -1421,9 +1456,9 @@ class RealtimeSfuStreamingEngine {
         (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
       const videoConstraints: MediaTrackConstraints = isPortraitViewport
         ? {
-            // Full-sensor 3:4 vertical portrait (720x960) — widest vertical view with zero EIS crop-zoom
+            // Full-sensor 3:4 vertical portrait with max: 0.85 so Chrome Android cannot silently return 4:3 landscape
             facingMode: { ideal: nextFacing },
-            aspectRatio: { ideal: 3 / 4 },
+            aspectRatio: { ideal: 3 / 4, max: 0.85 },
             width: { ideal: 720 },
             height: { ideal: 960 },
             frameRate: { ideal: isAndroidNative ? 24 : 30, max: 30 },
@@ -1434,6 +1469,14 @@ class RealtimeSfuStreamingEngine {
             height: { ideal: 720, max: 1080 },
             frameRate: { ideal: 30, max: 60 },
           };
+      const softFallbackConstraints: MediaTrackConstraints = isPortraitViewport
+        ? {
+            facingMode: { ideal: nextFacing },
+            aspectRatio: { ideal: 3 / 4 },
+            width: { ideal: 720 },
+            height: { ideal: 960 },
+          }
+        : videoConstraints;
 
       const videoSender = hostSession.pc.getSenders().find((s) => s.track?.kind === 'video');
       const stopOldVideoTracks = () => {
@@ -1448,6 +1491,22 @@ class RealtimeSfuStreamingEngine {
         });
       };
 
+      const requestFlipStream = async (targetFacing: 'user' | 'environment'): Promise<MediaStream> => {
+        try {
+          return await this.requestMediaWithTimeout(
+            { video: { ...videoConstraints, facingMode: { ideal: targetFacing } }, audio: false },
+            10000,
+            'Rotated camera'
+          );
+        } catch {
+          return await this.requestMediaWithTimeout(
+            { video: { ...softFallbackConstraints, facingMode: { ideal: targetFacing } }, audio: false },
+            10000,
+            'Rotated camera'
+          );
+        }
+      };
+
       let newCamStream: MediaStream;
       if (isAndroidNative) {
         // Many Android Camera2 HALs (including MediaTek/Infinix devices) cannot keep front and
@@ -1457,19 +1516,11 @@ class RealtimeSfuStreamingEngine {
         }
         stopOldVideoTracks();
         try {
-          newCamStream = await this.requestMediaWithTimeout(
-            { video: videoConstraints, audio: false },
-            10000,
-            'Rotated camera'
-          );
+          newCamStream = await requestFlipStream(nextFacing);
         } catch (flipErr) {
           // Restore previous camera cleanly if the target camera could not be opened
           try {
-            const restored = await this.requestMediaWithTimeout(
-              { video: { ...videoConstraints, facingMode: { ideal: prevFacing } }, audio: false },
-              8000,
-              'Previous camera'
-            );
+            const restored = await requestFlipStream(prevFacing);
             await resetCameraTrackToWidestFov(restored, { isPortraitViewport });
             const restoredTrack = restored.getVideoTracks()[0];
             if (restoredTrack) {
@@ -1485,22 +1536,14 @@ class RealtimeSfuStreamingEngine {
         }
       } else {
         try {
-          newCamStream = await this.requestMediaWithTimeout(
-            { video: videoConstraints, audio: false },
-            10000,
-            'Rotated camera'
-          );
+          newCamStream = await requestFlipStream(nextFacing);
         } catch {
           // Fallback: release old track first if browser/device blocks concurrent dual-camera capture
           if (videoSender) {
             await videoSender.replaceTrack(null).catch(() => {});
           }
           stopOldVideoTracks();
-          newCamStream = await this.requestMediaWithTimeout(
-            { video: videoConstraints, audio: false },
-            10000,
-            'Rotated camera'
-          );
+          newCamStream = await requestFlipStream(nextFacing);
         }
       }
 

@@ -3,7 +3,7 @@ import { P as Sparkles, l as VolumeX, u as Volume2, xr as require_react } from "
 import { o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 import { t as require_svga_min } from "./vendor-svga-BQr-DHsV.js";
 import { F as toFirestoreGiftAssetUrl, O as resolvePlayableGiftUrl, P as isFirestoreGiftAssetUrl, d as resolveCachedGiftMediaUrl, i as getCachedGiftMediaUrlSync, r as downloadMediaUrlToCache, t as cacheMediaUrlAfterPlayback } from "./giftMediaCache-D22dT7EQ.js";
-import { Gt as audioManager, Xt as safeImageSrc } from "./AppContext-Dnnp8KcG.js";
+import { Kt as audioManager, Zt as safeImageSrc } from "./AppContext-CYqITORy.js";
 import { r as require_jsx_runtime } from "./vendor-motion-7MnpM6yq.js";
 // src/components/live/ChromaKeyVideoCanvas.tsx
 var import_svga_min = /* @__PURE__ */ __toESM(require_svga_min(), 1);

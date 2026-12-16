@@ -2,14 +2,14 @@ const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/giftMediaCache-
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $ as Send, A as Sun, Bt as LockOpen, C as TrendingUp, Ct as Move, Dt as Mic, F as Smile, In as Clock, Kn as ChevronRight, Kt as LayoutGrid, L as SlidersHorizontal, Lt as LogOut, Ot as MicOff, P as Sparkles, R as SlidersVertical, X as Share2, Yn as Check, Z as Settings, _ as UserPlus, a as WifiOff, an as Gift, at as Reply, ct as Radio, d as Video, dt as Plus, en as Heart, f as VideoOff, fn as Flame, gt as Pencil, h as UserX, it as RotateCcw, k as Swords, kn as Crown, l as VolumeX, n as Zap, p as Users, r as X, s as WandSparkles, t as ZoomIn, tt as ScanFace, u as Volume2, un as FlipHorizontal, w as Trash2, x as Trophy, xn as ExternalLink, xr as require_react, yn as Eye, yr as Aperture, zt as Lock } from "./vendor-icons-BTdpsz-M.js";
 import { a as __vitePreload, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
-import { $ as DEFAULT_LIVE_BEAUTY_CONFIG, Gt as audioManager, H as liveRtcRouter, Kt as DEFAULT_AVATAR_URL, Q as p2pStreamingEngine, U as partyRtcRouter, Xt as safeImageSrc, at as realtimeSocket, et as LIVE_BEAUTY_PRESETS, n as useApp, nt as isBeautyConfigActive, qt as getHdImageUrl, tt as LiveBeautyPipeline, vt as VIRTUAL_GIFTS } from "./AppContext-Dnnp8KcG.js";
-import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-CMVZzcDG.js";
+import { $ as DEFAULT_LIVE_BEAUTY_CONFIG, H as liveRtcRouter, Jt as getHdImageUrl, Kt as audioManager, Q as p2pStreamingEngine, U as partyRtcRouter, Zt as safeImageSrc, et as LIVE_BEAUTY_PRESETS, n as useApp, nt as ensurePortraitCameraTrack, ot as realtimeSocket, qt as DEFAULT_AVATAR_URL, rt as isBeautyConfigActive, tt as LiveBeautyPipeline, yt as VIRTUAL_GIFTS } from "./AppContext-CYqITORy.js";
+import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-eo-dzGDO.js";
 import { r as require_jsx_runtime } from "./vendor-motion-7MnpM6yq.js";
 import { At as subscribeToLiveStreamMessages, H as joinLiveStreamViewer, Jt as updateLiveStreamMessageText, U as leaveLiveStreamViewer, _ as deleteLiveStreamMessage, ct as sendLiveStreamMessage, g as deleteLiveStreamFromFirestore, h as db, jt as subscribeToLiveStreamViewers, l as auth, p as clearLiveStreamMessages, qt as updateLiveStreamFields } from "./firebase-C7XFEa4G.js";
 import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, N as getDoc, Q as collection, Y as writeBatch, q as updateDoc, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-Ck3S7qY7.js";
-import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-Cnax02Vm.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-AVfufPhS.js";
+import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-CtzCl4qU.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-C-I0JEKU.js";
 import { D as resolveGiftWithOfficialCatalog, c as hydrateGiftMediaCacheIndex, p as syncAdminGiftsCache } from "./giftMediaCache-D22dT7EQ.js";
 import { i as GEMINI_ASSISTANT_NAME, t as GEMINI_ASSISTANT_AVATAR } from "./geminiChatService-7okxSZpW.js";
 // src/components/common/NetworkLatencyMonitor.tsx
@@ -4692,13 +4692,24 @@ var LiveStreamScreen = () => {
 	}, []);
 	const isCameraActive = activeRole === "host" ? isHostVideoOn : isRemoteVideoOn;
 	const isMicActive = activeRole === "host" ? isHostMicOn : isRemoteMicOn;
+	const portraitCheckedTrackIdRef = (0, import_react.useRef)(null);
 	(0, import_react.useEffect)(() => {
 		setBeautyConfig({ ...DEFAULT_LIVE_BEAUTY_CONFIG });
 		setIsComparingOriginal(false);
 		setBeautyMediaStream(null);
 		beautyPublishedTrackIdRef.current = null;
+		portraitCheckedTrackIdRef.current = null;
 		if (beautyPipelineRef.current) beautyPipelineRef.current.stop();
 	}, [activeStream?.id]);
+	const handleHostVideoMetadata = (0, import_react.useCallback)((el) => {
+		if (!el || !el.videoWidth || !el.videoHeight) return;
+		if (!(Capacitor.isNativePlatform() || typeof window !== "undefined" && window.innerHeight > window.innerWidth) || el.videoWidth <= el.videoHeight) return;
+		const rawTrack = localHostStreamRef.current?.getVideoTracks()?.[0];
+		if (!rawTrack || rawTrack.readyState !== "live") return;
+		if (portraitCheckedTrackIdRef.current === rawTrack.id) return;
+		portraitCheckedTrackIdRef.current = rawTrack.id;
+		ensurePortraitCameraTrack(rawTrack).catch(() => {});
+	}, []);
 	(0, import_react.useEffect)(() => {
 		const streamId = activeStream?.id;
 		const rawStream = localHostStreamRef.current;
@@ -6636,6 +6647,8 @@ var LiveStreamScreen = () => {
 						autoPlay: true,
 						playsInline: true,
 						muted: true,
+						onLoadedMetadata: (e) => handleHostVideoMetadata(e.currentTarget),
+						onResize: (e) => handleHostVideoMetadata(e.currentTarget),
 						className: `w-full h-full ${beautyConfig.fitMode === "wide" ? "object-contain" : "object-cover"} transition-transform duration-200 ${facingMode === "user" ? "scale-x-[-1]" : "scale-x-100"} ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
 					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 						ref: remoteVideoRef,

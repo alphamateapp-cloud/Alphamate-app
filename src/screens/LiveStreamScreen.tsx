@@ -9,6 +9,7 @@ import { CameraFilterOverlay } from '../components/stream/CameraFilterOverlay';
 import {
   DEFAULT_LIVE_BEAUTY_CONFIG,
   LiveBeautyPipeline,
+  ensurePortraitCameraTrack,
   isBeautyConfigActive,
   type LiveBeautyConfig,
 } from '../services/liveBeautyEngine';
@@ -1426,16 +1427,35 @@ export const LiveStreamScreen: React.FC = () => {
   const isCameraActive = activeRole === 'host' ? isHostVideoOn : isRemoteVideoOn;
   const isMicActive = activeRole === 'host' ? isHostMicOn : isRemoteMicOn;
 
+  const portraitCheckedTrackIdRef = useRef<string | null>(null);
+
   // Reset beauty & zoom whenever a new Solo Live session opens so camera always starts in straight Normal full-screen mode
   useEffect(() => {
     setBeautyConfig({ ...DEFAULT_LIVE_BEAUTY_CONFIG });
     setIsComparingOriginal(false);
     setBeautyMediaStream(null);
     beautyPublishedTrackIdRef.current = null;
+    portraitCheckedTrackIdRef.current = null;
     if (beautyPipelineRef.current) {
       beautyPipelineRef.current.stop();
     }
   }, [activeStream?.id]);
+
+  // Post-decode portrait check: if a portrait phone actually decoded a landscape camera frame
+  // (e.g. 960x720 instead of 720x960), enforce strictly-portrait constraints once per track.
+  const handleHostVideoMetadata = useCallback((el: HTMLVideoElement | null) => {
+    if (!el || !el.videoWidth || !el.videoHeight) return;
+    const isPortraitViewport =
+      Capacitor.isNativePlatform() ||
+      (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
+    if (!isPortraitViewport || el.videoWidth <= el.videoHeight) return;
+    const rawStream = localHostStreamRef.current;
+    const rawTrack = rawStream?.getVideoTracks()?.[0];
+    if (!rawTrack || rawTrack.readyState !== 'live') return;
+    if (portraitCheckedTrackIdRef.current === rawTrack.id) return;
+    portraitCheckedTrackIdRef.current = rawTrack.id;
+    void ensurePortraitCameraTrack(rawTrack).catch(() => {});
+  }, []);
 
   // Real-time GPU Beauty & Camera Zoom Pipeline (zero overhead when Normal + 1.0x; publishes live to viewers when active)
   useEffect(() => {
@@ -3960,6 +3980,8 @@ export const LiveStreamScreen: React.FC = () => {
                   autoPlay
                   playsInline
                   muted
+                  onLoadedMetadata={(e) => handleHostVideoMetadata(e.currentTarget)}
+                  onResize={(e) => handleHostVideoMetadata(e.currentTarget)}
                   className={`w-full h-full ${
                     beautyConfig.fitMode === 'wide' ? 'object-contain' : 'object-cover'
                   } transition-transform duration-200 ${

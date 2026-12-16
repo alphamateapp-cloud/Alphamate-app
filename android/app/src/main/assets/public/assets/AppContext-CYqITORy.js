@@ -5599,11 +5599,16 @@ function readTrackDimensions(track) {
 	}
 }
 /**
-* Ensures portrait mobile cameras capture true full-sensor vertical portrait (`3:4`, 720x960)
-* instead of 16:9 EIS-cropped video or 4:3 landscape, AND locks hardware optical zoom
-* to its widest possible lens (`capabilities.zoom.min`).
+* Locks hardware optical zoom to its widest possible lens (`capabilities.zoom.min`)
+* WITHOUT overwriting portrait constraints with landscape dimensions.
+*
+* NOTE: On Android Chrome, `videoTrack.getSettings()` immediately after `getUserMedia`
+* often reports the unrotated hardware sensor dimensions (`w > h`) before the first frame
+* decodes. Never call `applyConstraints` with landscape dimensions (`960x720`) here, or
+* Chromium's `VideoTrackAdapter` will crop the vertical 3:4 sensor into a 4:3 landscape
+* box and `object-cover` will magnify it ~2.9x on tall portrait phones.
 */
-async function resetCameraTrackToWidestFov(streamOrTrack, options) {
+async function resetCameraTrackToWidestFov(streamOrTrack, _options) {
 	if (!streamOrTrack) return {
 		width: 0,
 		height: 0,
@@ -5617,37 +5622,11 @@ async function resetCameraTrackToWidestFov(streamOrTrack, options) {
 		isPortrait: false,
 		resizeMode: ""
 	};
-	const isPortraitViewport = options?.isPortraitViewport ?? (typeof window !== "undefined" && window.innerHeight > window.innerWidth);
-	const isGuest = Boolean(options?.isGuest);
-	let dims = readTrackDimensions(videoTrack);
-	if (isPortraitViewport && typeof videoTrack.applyConstraints === "function" && (dims.w === 0 || dims.h === 0 || dims.w >= dims.h)) {
-		const attempts = [
-			{
-				aspectRatio: { ideal: 3 / 4 },
-				width: { ideal: isGuest ? 480 : 720 },
-				height: { ideal: isGuest ? 640 : 960 }
-			},
-			{
-				aspectRatio: { ideal: 9 / 16 },
-				width: { ideal: isGuest ? 480 : 720 },
-				height: { ideal: isGuest ? 854 : 1280 }
-			},
-			{
-				width: { ideal: isGuest ? 640 : 960 },
-				height: { ideal: isGuest ? 480 : 720 }
-			}
-		];
-		for (const attempt of attempts) try {
-			await videoTrack.applyConstraints(attempt);
-			dims = readTrackDimensions(videoTrack);
-			if (dims.h > dims.w && dims.w > 0) break;
-		} catch {}
-	}
 	if (typeof videoTrack.getCapabilities === "function") try {
 		const caps = videoTrack.getCapabilities();
 		if (caps?.zoom && typeof caps.zoom.min === "number" && Number.isFinite(caps.zoom.min)) await videoTrack.applyConstraints({ advanced: [{ zoom: caps.zoom.min }] });
 	} catch {}
-	dims = readTrackDimensions(videoTrack);
+	const dims = readTrackDimensions(videoTrack);
 	return {
 		width: dims.w,
 		height: dims.h,
@@ -5656,30 +5635,84 @@ async function resetCameraTrackToWidestFov(streamOrTrack, options) {
 	};
 }
 /**
-* Captures a clean, wide vertical portrait camera track (3:4 native sensor ratio 720x960 first
-* to avoid Android 16:9 EIS crop-zoom, falling back to 9:16 portrait) with widest optical lens.
+* Called ONLY after `<video onLoadedMetadata>` confirms that a portrait mobile browser
+* actually decoded a landscape frame (`videoWidth > videoHeight`).
+* Strictly applies portrait-only constraints (`aspectRatio.max <= 0.85`) and NEVER landscape.
+*/
+async function ensurePortraitCameraTrack(streamOrTrack, options) {
+	if (!streamOrTrack) return false;
+	const videoTrack = "getVideoTracks" in streamOrTrack ? streamOrTrack.getVideoTracks()[0] : streamOrTrack;
+	if (!videoTrack || videoTrack.readyState !== "live" || typeof videoTrack.applyConstraints !== "function") return false;
+	const isGuest = Boolean(options?.isGuest);
+	const portraitAttempts = [
+		{
+			aspectRatio: {
+				ideal: 3 / 4,
+				max: .85
+			},
+			width: { ideal: isGuest ? 480 : 720 },
+			height: { ideal: isGuest ? 640 : 960 }
+		},
+		{ aspectRatio: { exact: 3 / 4 } },
+		{
+			aspectRatio: {
+				ideal: 9 / 16,
+				max: .85
+			},
+			width: { ideal: isGuest ? 480 : 720 },
+			height: { ideal: isGuest ? 854 : 1280 }
+		}
+	];
+	for (const attempt of portraitAttempts) try {
+		await videoTrack.applyConstraints(attempt);
+		await resetCameraTrackToWidestFov(videoTrack);
+		return true;
+	} catch {}
+	return false;
+}
+/**
+* Captures a true full-sensor vertical portrait camera track (`3:4`, 720x960) with
+* `aspectRatio.max: 0.85` enforced first so Chrome Android cannot silently fall back
+* to a landscape `4:3` (`1.333`) frame that causes ~2.9x zoom under `object-cover`.
 */
 async function captureTruePortraitCameraTrack(facing, options) {
 	if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) return null;
 	const isGuest = Boolean(options?.isGuest);
-	const candidates = [{
-		facingMode: { ideal: facing },
-		aspectRatio: { ideal: 3 / 4 },
-		width: { ideal: isGuest ? 480 : 720 },
-		height: { ideal: isGuest ? 640 : 960 },
-		frameRate: {
-			ideal: isGuest ? 24 : 30,
-			max: 30
+	const candidates = [
+		{
+			facingMode: { ideal: facing },
+			aspectRatio: {
+				ideal: 3 / 4,
+				max: .85
+			},
+			width: { ideal: isGuest ? 480 : 720 },
+			height: { ideal: isGuest ? 640 : 960 },
+			frameRate: {
+				ideal: isGuest ? 24 : 30,
+				max: 30
+			}
+		},
+		{
+			facingMode: { ideal: facing },
+			aspectRatio: { ideal: 3 / 4 },
+			width: { ideal: isGuest ? 480 : 720 },
+			height: { ideal: isGuest ? 640 : 960 },
+			frameRate: {
+				ideal: isGuest ? 24 : 30,
+				max: 30
+			}
+		},
+		{
+			facingMode: { ideal: facing },
+			aspectRatio: { ideal: 9 / 16 },
+			width: { ideal: isGuest ? 480 : 720 },
+			height: { ideal: isGuest ? 854 : 1280 },
+			frameRate: {
+				ideal: isGuest ? 24 : 30,
+				max: 30
+			}
 		}
-	}, {
-		facingMode: { ideal: facing },
-		width: { ideal: isGuest ? 480 : 720 },
-		height: { ideal: isGuest ? 854 : 1280 },
-		frameRate: {
-			ideal: isGuest ? 24 : 30,
-			max: 30
-		}
-	}];
+	];
 	for (const video of candidates) try {
 		const track = (await navigator.mediaDevices.getUserMedia({
 			video,
@@ -6881,7 +6914,10 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 		const constraints = {
 			video: adaptiveGuestProfile ? isPortraitViewport ? {
 				facingMode: { ideal: facing },
-				aspectRatio: { ideal: 3 / 4 },
+				aspectRatio: {
+					ideal: 3 / 4,
+					max: .85
+				},
 				width: { ideal: 480 },
 				height: { ideal: 640 },
 				frameRate: {
@@ -6904,7 +6940,10 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 				}
 			} : isPortraitViewport ? {
 				facingMode: { ideal: facing },
-				aspectRatio: { ideal: 3 / 4 },
+				aspectRatio: {
+					ideal: 3 / 4,
+					max: .85
+				},
 				width: { ideal: 720 },
 				height: { ideal: 960 },
 				frameRate: {
@@ -6945,11 +6984,35 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 			return stream;
 		} catch (err) {
 			const primaryWasPermissionDenied = this.isMediaPermissionError(err);
+			if (!primaryWasPermissionDenied && isPortraitViewport) try {
+				const softPortraitStream = await this.requestMediaWithTimeout({
+					video: {
+						facingMode: { ideal: facing },
+						aspectRatio: { ideal: 3 / 4 },
+						width: { ideal: adaptiveGuestProfile ? 480 : 720 },
+						height: { ideal: adaptiveGuestProfile ? 640 : 960 }
+					},
+					audio: constraints.audio
+				}, 1e4, "Camera and microphone");
+				await resetCameraTrackToWidestFov(softPortraitStream, {
+					isPortraitViewport,
+					isGuest: adaptiveGuestProfile
+				});
+				this.localStream = softPortraitStream;
+				if (this.isVideoPaused) softPortraitStream.getVideoTracks().forEach((t) => t.enabled = false);
+				if (this.isMuted) softPortraitStream.getAudioTracks().forEach((t) => t.enabled = false);
+				if (withAudio) this.initAudioAnalyser(softPortraitStream);
+				return softPortraitStream;
+			} catch {}
 			if (!primaryWasPermissionDenied) try {
 				const basicStream = await this.requestMediaWithTimeout({
-					video: true,
+					video: { facingMode: { ideal: facing } },
 					audio: withAudio
 				}, 8e3, "Camera and microphone");
+				await resetCameraTrackToWidestFov(basicStream, {
+					isPortraitViewport,
+					isGuest: adaptiveGuestProfile
+				});
 				this.localStream = basicStream;
 				if (this.isVideoPaused) basicStream.getVideoTracks().forEach((t) => t.enabled = false);
 				if (this.isMuted) basicStream.getAudioTracks().forEach((t) => t.enabled = false);
@@ -7004,7 +7067,10 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 			const isPortraitViewport = isAndroidNative || typeof window !== "undefined" && window.innerHeight > window.innerWidth;
 			const videoConstraints = isPortraitViewport ? {
 				facingMode: { ideal: nextFacing },
-				aspectRatio: { ideal: 3 / 4 },
+				aspectRatio: {
+					ideal: 3 / 4,
+					max: .85
+				},
 				width: { ideal: 720 },
 				height: { ideal: 960 },
 				frameRate: {
@@ -7026,6 +7092,12 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 					max: 60
 				}
 			};
+			const softFallbackConstraints = isPortraitViewport ? {
+				facingMode: { ideal: nextFacing },
+				aspectRatio: { ideal: 3 / 4 },
+				width: { ideal: 720 },
+				height: { ideal: 960 }
+			} : videoConstraints;
 			const videoSender = hostSession.pc.getSenders().find((s) => s.track?.kind === "video");
 			const stopOldVideoTracks = () => {
 				hostSession.stream.getVideoTracks().forEach((oldTrack) => {
@@ -7035,24 +7107,34 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 					} catch {}
 				});
 			};
+			const requestFlipStream = async (targetFacing) => {
+				try {
+					return await this.requestMediaWithTimeout({
+						video: {
+							...videoConstraints,
+							facingMode: { ideal: targetFacing }
+						},
+						audio: false
+					}, 1e4, "Rotated camera");
+				} catch {
+					return await this.requestMediaWithTimeout({
+						video: {
+							...softFallbackConstraints,
+							facingMode: { ideal: targetFacing }
+						},
+						audio: false
+					}, 1e4, "Rotated camera");
+				}
+			};
 			let newCamStream;
 			if (isAndroidNative) {
 				if (videoSender) await videoSender.replaceTrack(null).catch(() => {});
 				stopOldVideoTracks();
 				try {
-					newCamStream = await this.requestMediaWithTimeout({
-						video: videoConstraints,
-						audio: false
-					}, 1e4, "Rotated camera");
+					newCamStream = await requestFlipStream(nextFacing);
 				} catch (flipErr) {
 					try {
-						const restored = await this.requestMediaWithTimeout({
-							video: {
-								...videoConstraints,
-								facingMode: { ideal: prevFacing }
-							},
-							audio: false
-						}, 8e3, "Previous camera");
+						const restored = await requestFlipStream(prevFacing);
 						await resetCameraTrackToWidestFov(restored, { isPortraitViewport });
 						const restoredTrack = restored.getVideoTracks()[0];
 						if (restoredTrack) {
@@ -7065,17 +7147,11 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 					throw flipErr;
 				}
 			} else try {
-				newCamStream = await this.requestMediaWithTimeout({
-					video: videoConstraints,
-					audio: false
-				}, 1e4, "Rotated camera");
+				newCamStream = await requestFlipStream(nextFacing);
 			} catch {
 				if (videoSender) await videoSender.replaceTrack(null).catch(() => {});
 				stopOldVideoTracks();
-				newCamStream = await this.requestMediaWithTimeout({
-					video: videoConstraints,
-					audio: false
-				}, 1e4, "Rotated camera");
+				newCamStream = await requestFlipStream(nextFacing);
 			}
 			await resetCameraTrackToWidestFov(newCamStream, { isPortraitViewport });
 			const newVideoTrack = newCamStream.getVideoTracks()[0];
@@ -21399,4 +21475,4 @@ var useApp = () => {
 	if (!context) throw new Error("useApp must be used within AppProvider");
 	return context;
 };
-export { DEFAULT_LIVE_BEAUTY_CONFIG as $, uploadPartyRoomCover as A, mergeAllManageableGifts as At, isOfficialAdminNotificationType as B, toggleSuperAdminGiftActive as Bt, setChatPresence as C, DEFAULT_PARTY_ROOM_SETTINGS as Ct, subscribeToMyGroupInvites as D, formatBytesCompact as Dt, subscribeToMyChats as E, deleteSuperAdminMedia as Et, getCachedUserProfileSnippet as F, saveLiveRoomSettings as Ft, rtcEngineManager as G, audioManager as Gt, liveRtcRouter as H, upsertSuperAdminDoc as Ht, BADGE_BY_ID as I, savePartyRoomSettings as It, getPartyRoomAccessToken as J, getThumbnailImageUrl as Jt, agoraPartyEngine as K, DEFAULT_AVATAR_URL as Kt, subscribeToUserBadgeStats as L, saveSuperAdminGift as Lt, searchAllRealUsers as M, replaceSuperAdminMedia as Mt, cacheUserProfileSnippet as N, saveAppConfig as Nt, subscribeToMySentChatRequests as O, isAuthorizedSuperAdminEmail as Ot, clearProfileSnippetCache as P, saveFeatureFlags as Pt, p2pStreamingEngine as Q, NOTIFICATION_CATEGORY_META as R, subscribeToSuperAdminCollection as Rt, sendChatRequest as S, DEFAULT_LIVE_ROOM_SETTINGS as St, subscribeToMyChatRequests as T, deleteSuperAdminGift as Tt, partyRtcRouter as U, verifySuperAdminAccess as Ut, pushService as V, uploadSuperAdminMedia as Vt, getRtcEngineDisplayName as W, virtualGiftDatabase as Wt, uploadPartyBackgroundToBackend as X, safeImageSrc as Xt, resolvePartyMediaUrl as Y, isValidAvatarUrl as Yt, verifyPartyRoomPassword as Z, removeConversationForMe as _, openExternalWhatsApp as _t, buildDirectChatId as a, realtimeSocket as at, searchFirebaseUsers as b, DEFAULT_FEATURE_FLAGS as bt, deleteChatMessage as c, extractVideoThumbnailBlob as ct, getFriendlyChatErrorMessage as d, publishPhotoPost as dt, LIVE_BEAUTY_PRESETS as et, getLocalChatClearedAt as f, publishReel as ft, rejectOrBlockChatRequest as g, buildWhatsAppUrl as gt, markChatMessageRead as h, subscribeToReelComments as ht, applyAutomatic24HourBan as i, audioFilter as it, fetchUserFollowCounts as j, removeSuperAdminDoc as jt, uploadChatMedia as k, listSuperAdminMedia as kt, detectInappropriateVideoContent as l, incrementReelShares as lt, markChatAsRead as m, subscribeToCreatorReels as mt, useApp as n, isBeautyConfigActive as nt, clearChatForMe as o, MAX_VIDEO_SIZE_BYTES as ot, getMessagingBanRecord as p, publishTextPost as pt, configurePartyRoomPrivacy as q, getHdImageUrl as qt, acceptChatRequest as r, VOICE_FILTER_PRESETS as rt, createGroupChat as s, addReelComment as st, AppProvider as t, LiveBeautyPipeline as tt, editChatMessage as u, incrementReelViews as ut, reportInappropriateChatVideo as v, VIRTUAL_GIFTS as vt, subscribeToChatMessages as w, cleanupUnusedSuperAdminMedia as wt, sendChatMessage as x, DEFAULT_GIFT_CATEGORIES as xt, respondToGroupInvite as y, DEFAULT_APP_CONFIG as yt, getCategoryForNotificationType as z, subscribeToSuperAdminSingleton as zt };
+export { DEFAULT_LIVE_BEAUTY_CONFIG as $, uploadPartyRoomCover as A, listSuperAdminMedia as At, isOfficialAdminNotificationType as B, subscribeToSuperAdminSingleton as Bt, setChatPresence as C, DEFAULT_LIVE_ROOM_SETTINGS as Ct, subscribeToMyGroupInvites as D, deleteSuperAdminMedia as Dt, subscribeToMyChats as E, deleteSuperAdminGift as Et, getCachedUserProfileSnippet as F, saveFeatureFlags as Ft, rtcEngineManager as G, virtualGiftDatabase as Gt, liveRtcRouter as H, uploadSuperAdminMedia as Ht, BADGE_BY_ID as I, saveLiveRoomSettings as It, getPartyRoomAccessToken as J, getHdImageUrl as Jt, agoraPartyEngine as K, audioManager as Kt, subscribeToUserBadgeStats as L, savePartyRoomSettings as Lt, searchAllRealUsers as M, removeSuperAdminDoc as Mt, cacheUserProfileSnippet as N, replaceSuperAdminMedia as Nt, subscribeToMySentChatRequests as O, formatBytesCompact as Ot, clearProfileSnippetCache as P, saveAppConfig as Pt, p2pStreamingEngine as Q, NOTIFICATION_CATEGORY_META as R, saveSuperAdminGift as Rt, sendChatRequest as S, DEFAULT_GIFT_CATEGORIES as St, subscribeToMyChatRequests as T, cleanupUnusedSuperAdminMedia as Tt, partyRtcRouter as U, upsertSuperAdminDoc as Ut, pushService as V, toggleSuperAdminGiftActive as Vt, getRtcEngineDisplayName as W, verifySuperAdminAccess as Wt, uploadPartyBackgroundToBackend as X, isValidAvatarUrl as Xt, resolvePartyMediaUrl as Y, getThumbnailImageUrl as Yt, verifyPartyRoomPassword as Z, safeImageSrc as Zt, removeConversationForMe as _, buildWhatsAppUrl as _t, buildDirectChatId as a, audioFilter as at, searchFirebaseUsers as b, DEFAULT_APP_CONFIG as bt, deleteChatMessage as c, addReelComment as ct, getFriendlyChatErrorMessage as d, incrementReelViews as dt, LIVE_BEAUTY_PRESETS as et, getLocalChatClearedAt as f, publishPhotoPost as ft, rejectOrBlockChatRequest as g, subscribeToReelComments as gt, markChatMessageRead as h, subscribeToCreatorReels as ht, applyAutomatic24HourBan as i, VOICE_FILTER_PRESETS as it, fetchUserFollowCounts as j, mergeAllManageableGifts as jt, uploadChatMedia as k, isAuthorizedSuperAdminEmail as kt, detectInappropriateVideoContent as l, extractVideoThumbnailBlob as lt, markChatAsRead as m, publishTextPost as mt, useApp as n, ensurePortraitCameraTrack as nt, clearChatForMe as o, realtimeSocket as ot, getMessagingBanRecord as p, publishReel as pt, configurePartyRoomPrivacy as q, DEFAULT_AVATAR_URL as qt, acceptChatRequest as r, isBeautyConfigActive as rt, createGroupChat as s, MAX_VIDEO_SIZE_BYTES as st, AppProvider as t, LiveBeautyPipeline as tt, editChatMessage as u, incrementReelShares as ut, reportInappropriateChatVideo as v, openExternalWhatsApp as vt, subscribeToChatMessages as w, DEFAULT_PARTY_ROOM_SETTINGS as wt, sendChatMessage as x, DEFAULT_FEATURE_FLAGS as xt, respondToGroupInvite as y, VIRTUAL_GIFTS as yt, getCategoryForNotificationType as z, subscribeToSuperAdminCollection as zt };
