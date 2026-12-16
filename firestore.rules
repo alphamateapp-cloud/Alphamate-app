@@ -1872,7 +1872,7 @@ service cloud.firestore {
               request.resource.data.userId == request.auth.uid
               && exists(/databases/$(database)/documents/liveStreams/$(streamId)/guestInvites/$(request.auth.uid))
               && get(/databases/$(database)/documents/liveStreams/$(streamId)/guestInvites/$(request.auth.uid)).data.status in ['pending', 'accepted']
-              && request.resource.data.hostId == get(/databases/$(database)/documents/liveStreams/$(streamId)).data.host.id
+              && request.resource.data.hostId == get(/databases/$(database)/documents/liveStreams/$(streamId)/guestInvites/$(request.auth.uid)).data.hostId
             )
           );
         allow update: if isSignedIn()

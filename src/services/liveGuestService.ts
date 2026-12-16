@@ -6,7 +6,6 @@ import {
   getDocs,
   increment,
   onSnapshot,
-  runTransaction,
   setDoc,
   updateDoc,
   writeBatch,
@@ -433,11 +432,12 @@ export async function declineOrExpireGuestInvite(
 }
 
 /**
- * Viewer accepts a Guest Invitation using an atomic Firestore transaction across `slot_0`..`slot_7`.
+ * Viewer accepts a Guest Invitation cleanly without multi-doc Enterprise transaction contention.
  * Guarantees:
- * - Invite is valid and not expired.
+ * - Always uses authenticated Firebase Auth UID.
+ * - Invite is valid and not expired (with cross-device clock-skew tolerance).
  * - Viewer cannot occupy duplicate slots.
- * - Maximum 8 Guests strictly enforced even under simultaneous accepts.
+ * - Maximum 8 Guests strictly enforced; automatic slot retry if two viewers race on the same slot.
  */
 export async function acceptSoloLiveGuestInvite(params: {
   streamId: string;
@@ -447,93 +447,123 @@ export async function acceptSoloLiveGuestInvite(params: {
   initialRtcEngine?: RtcEngineId;
 }): Promise<{ ok: boolean; reason?: string; seat?: LiveGuestSeat }> {
   const { streamId, hostId, inviteeUser, preferredSlotIndex, initialRtcEngine } = params;
-  const uid = String(inviteeUser.id || '').trim();
-  if (!streamId || !uid || !hostId) {
-    return { ok: false, reason: 'Invalid invitation parameters.' };
+  const uid = String(auth.currentUser?.uid || inviteeUser.id || '').trim();
+  const cleanStreamId = String(streamId || '').trim();
+  if (!cleanStreamId || !uid) {
+    return { ok: false, reason: 'Please sign in again to join as Guest.' };
   }
 
-  const inviteRef = doc(db, 'liveStreams', streamId, 'guestInvites', uid);
-  const slotRefs = Array.from({ length: MAX_LIVE_GUEST_SLOTS }, (_, idx) =>
-    doc(db, 'liveStreams', streamId, 'guests', getGuestSlotDocId(idx))
-  );
+  const inviteRef = doc(db, 'liveStreams', cleanStreamId, 'guestInvites', uid);
+  const guestsColRef = collection(db, 'liveStreams', cleanStreamId, 'guests');
 
   try {
-    const claimedSeat = await runTransaction(db, async (tx) => {
-      const inviteSnap = await tx.get(inviteRef);
-      if (!inviteSnap.exists()) {
-        throw new Error('INVITE_NOT_FOUND');
-      }
-      const inviteData = inviteSnap.data() as Partial<LiveGuestInvite>;
-      const nowMs = Date.now();
-      if (inviteData.status !== 'pending') {
-        throw new Error('INVITE_NO_LONGER_PENDING');
-      }
-      // Allow 2-minute clock-skew tolerance so a viewer whose phone clock is slightly fast can always accept
-      if (Number(inviteData.expiresAtMs || 0) + 120_000 <= nowMs) {
-        tx.update(inviteRef, { status: 'expired', updatedAtMs: nowMs });
-        throw new Error('INVITE_EXPIRED');
-      }
+    const [inviteSnap, guestsSnap] = await Promise.all([
+      getDoc(inviteRef),
+      getDocs(guestsColRef),
+    ]);
 
-      // Read all 8 slot docs inside the transaction so slot claiming is strictly atomic
-      const slotSnaps = await Promise.all(slotRefs.map((ref) => tx.get(ref)));
+    const nowMs = Date.now();
+    const occupiedSlots = new Set<number>();
+    let existingMySeat: LiveGuestSeat | null = null;
 
-      // Check if user is already seated
-      for (let i = 0; i < slotSnaps.length; i += 1) {
-        if (slotSnaps[i].exists()) {
-          const existing = slotSnaps[i].data() as Partial<LiveGuestSeat>;
-          if (existing.userId === uid) {
-            tx.update(inviteRef, { status: 'accepted', updatedAtMs: nowMs });
-            return existing as LiveGuestSeat;
-          }
-        }
+    guestsSnap.forEach((docSnap) => {
+      const data = docSnap.data() as Partial<LiveGuestSeat>;
+      if (typeof data.slotIndex === 'number') {
+        occupiedSlots.add(Math.floor(data.slotIndex));
       }
-
-      // Pick preferred slot if free, otherwise lowest free slot 0..7
-      let chosenSlotIndex = -1;
-      const requestedSlot =
-        typeof preferredSlotIndex === 'number' &&
-        preferredSlotIndex >= 0 &&
-        preferredSlotIndex < MAX_LIVE_GUEST_SLOTS
-          ? Math.floor(preferredSlotIndex)
-          : typeof inviteData.slotIndex === 'number' &&
-            inviteData.slotIndex >= 0 &&
-            inviteData.slotIndex < MAX_LIVE_GUEST_SLOTS
-          ? Math.floor(inviteData.slotIndex)
-          : -1;
-
-      if (requestedSlot >= 0 && !slotSnaps[requestedSlot].exists()) {
-        chosenSlotIndex = requestedSlot;
-      } else {
-        for (let i = 0; i < MAX_LIVE_GUEST_SLOTS; i += 1) {
-          if (!slotSnaps[i].exists()) {
-            chosenSlotIndex = i;
-            break;
-          }
-        }
+      if (data.userId === uid) {
+        existingMySeat = data as LiveGuestSeat;
       }
+    });
 
-      if (chosenSlotIndex === -1) {
-        throw new Error('STAGE_FULL');
+    // If user is already seated on stage, mark invite accepted and return seat immediately
+    if (existingMySeat) {
+      if (inviteSnap.exists() && inviteSnap.data()?.status === 'pending') {
+        await updateDoc(inviteRef, { status: 'accepted', updatedAtMs: nowMs }).catch(() => {});
       }
+      return { ok: true, seat: existingMySeat };
+    }
 
-      const publishStreamId = buildGuestPublishStreamId(streamId, uid);
+    if (!inviteSnap.exists()) {
+      return { ok: false, reason: 'This invitation was cancelled or expired.' };
+    }
+
+    const inviteData = inviteSnap.data() as Partial<LiveGuestInvite>;
+    if (inviteData.status !== 'pending' && inviteData.status !== 'accepted') {
+      return { ok: false, reason: 'This invitation was cancelled or already declined.' };
+    }
+
+    // Generous 2-minute clock-skew tolerance on top of 5-minute storage TTL
+    if (
+      inviteData.status === 'pending' &&
+      Number(inviteData.expiresAtMs || 0) > 0 &&
+      Number(inviteData.expiresAtMs || 0) + 120_000 <= nowMs
+    ) {
+      await updateDoc(inviteRef, { status: 'expired', updatedAtMs: nowMs }).catch(() => {});
+      return { ok: false, reason: 'This guest invitation has expired.' };
+    }
+
+    // Build ordered candidate free slots (preferred slot first, then lowest free slot 0..7)
+    const requestedSlot =
+      typeof preferredSlotIndex === 'number' &&
+      preferredSlotIndex >= 0 &&
+      preferredSlotIndex < MAX_LIVE_GUEST_SLOTS
+        ? Math.floor(preferredSlotIndex)
+        : typeof inviteData.slotIndex === 'number' &&
+          inviteData.slotIndex >= 0 &&
+          inviteData.slotIndex < MAX_LIVE_GUEST_SLOTS
+        ? Math.floor(inviteData.slotIndex)
+        : -1;
+
+    const candidateSlots: number[] = [];
+    if (requestedSlot >= 0 && !occupiedSlots.has(requestedSlot)) {
+      candidateSlots.push(requestedSlot);
+    }
+    for (let i = 0; i < MAX_LIVE_GUEST_SLOTS; i += 1) {
+      if (!occupiedSlots.has(i) && !candidateSlots.includes(i)) {
+        candidateSlots.push(i);
+      }
+    }
+
+    if (candidateSlots.length === 0) {
+      return { ok: false, reason: 'All 8 Guest slots are currently occupied.' };
+    }
+
+    const resolvedHostId = String(inviteData.hostId || hostId || '').trim();
+    if (!resolvedHostId) {
+      return { ok: false, reason: 'Host information is missing for this live stream.' };
+    }
+
+    const publishStreamId = buildGuestPublishStreamId(cleanStreamId, uid);
+    const parsedLevel = Number(inviteeUser.level);
+    const safeLevel = Number.isFinite(parsedLevel) ? Math.max(0, Math.min(200, Math.floor(parsedLevel))) : 1;
+    const parsedVip = Number(inviteeUser.vipTier);
+    const safeVip = Number.isFinite(parsedVip) ? Math.max(0, Math.min(20, Math.floor(parsedVip))) : 0;
+    const safeFlag = inviteeUser.countryFlag ? sanitizeShortString(inviteeUser.countryFlag, 16) : '';
+    const safeRtcEngine =
+      initialRtcEngine === 'agora' || initialRtcEngine === 'cloudflare_sfu'
+        ? initialRtcEngine
+        : undefined;
+
+    let claimedSeat: LiveGuestSeat | null = null;
+    let lastClaimErr: any = null;
+
+    for (const slotIdx of candidateSlots) {
       const seatDoc: LiveGuestSeat = {
-        slotIndex: chosenSlotIndex,
-        streamId,
-        hostId: String(inviteData.hostId || hostId),
+        slotIndex: slotIdx,
+        streamId: cleanStreamId,
+        hostId: resolvedHostId,
         userId: uid,
         uniqueId: sanitizeShortString(inviteeUser.uniqueId || uid, 128, uid),
         username: sanitizeShortString(inviteeUser.username || inviteeUser.displayName, 80, 'guest'),
         displayName: sanitizeShortString(inviteeUser.displayName, 80, 'Guest'),
         avatar: sanitizeSafeAvatar(inviteeUser.avatar),
-        level: Math.max(0, Math.min(200, Number(inviteeUser.level ?? 1))),
-        vipTier: Math.max(0, Math.min(20, Number(inviteeUser.vipTier ?? 0))),
-        ...(inviteeUser.countryFlag
-          ? { countryFlag: sanitizeShortString(inviteeUser.countryFlag, 16) }
-          : {}),
+        level: safeLevel,
+        vipTier: safeVip,
+        ...(safeFlag ? { countryFlag: safeFlag } : {}),
         isVerified: Boolean(inviteeUser.isVerified),
         publishStreamId,
-        ...(initialRtcEngine ? { rtcEngine: initialRtcEngine } : {}),
+        ...(safeRtcEngine ? { rtcEngine: safeRtcEngine } : {}),
         isMicOn: true,
         isVideoOn: true,
         hostMicLocked: false,
@@ -546,29 +576,54 @@ export async function acceptSoloLiveGuestInvite(params: {
         updatedAtMs: nowMs,
       };
 
-      tx.set(slotRefs[chosenSlotIndex], seatDoc);
-      tx.update(inviteRef, {
-        status: 'accepted',
-        updatedAtMs: nowMs,
-      });
+      try {
+        const slotRef = doc(db, 'liveStreams', cleanStreamId, 'guests', getGuestSlotDocId(slotIdx));
+        await setDoc(slotRef, seatDoc);
+        claimedSeat = seatDoc;
+        break;
+      } catch (slotErr: any) {
+        lastClaimErr = slotErr;
+        // If another viewer took this slot simultaneously, try the next free slot
+        continue;
+      }
+    }
 
-      return seatDoc;
+    if (!claimedSeat) {
+      console.error('[LiveGuestService] Failed to claim any Guest slot:', lastClaimErr);
+      const errCode = String(lastClaimErr?.code || '');
+      return {
+        ok: false,
+        reason:
+          errCode === 'permission-denied'
+            ? 'Could not verify guest seat permission. Ask the Host to invite again.'
+            : 'Could not join Guest Stage. Please try again.',
+      };
+    }
+
+    // Mark invite accepted (non-blocking if already updated) and notify room over WebSocket
+    if (inviteData.status === 'pending') {
+      await updateDoc(inviteRef, {
+        status: 'accepted',
+        updatedAtMs: Date.now(),
+      }).catch(() => {});
+    }
+
+    realtimeSocket.sendRoomSignal('live', cleanStreamId, {
+      type: 'multi_guest_accepted',
+      inviteeId: uid,
+      seat: claimedSeat,
     });
 
     return { ok: true, seat: claimedSeat };
   } catch (err: any) {
-    const code = String(err?.message || '');
-    if (code === 'INVITE_EXPIRED') {
-      return { ok: false, reason: 'This guest invitation has expired.' };
-    }
-    if (code === 'INVITE_NO_LONGER_PENDING' || code === 'INVITE_NOT_FOUND') {
-      return { ok: false, reason: 'This invitation was cancelled or already used.' };
-    }
-    if (code === 'STAGE_FULL') {
-      return { ok: false, reason: 'All 8 Guest slots are currently occupied.' };
-    }
     console.error('[LiveGuestService] Failed to accept guest invite:', err);
-    return { ok: false, reason: 'Could not join Guest Stage. Please try again.' };
+    return {
+      ok: false,
+      reason:
+        err?.code === 'permission-denied'
+          ? 'Permission error while joining Guest Stage. Please ask Host to re-invite.'
+          : 'Could not join Guest Stage. Please check connection and try again.',
+    };
   }
 }
 

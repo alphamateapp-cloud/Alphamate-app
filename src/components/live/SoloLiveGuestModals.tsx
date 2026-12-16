@@ -37,10 +37,11 @@ const LOCAL_INVITE_COUNTDOWN_SECS = 45;
 export const ViewerIncomingGuestInvitePopup: React.FC<{
   invite: LiveGuestInvite | null;
   accepting: boolean;
+  errorMessage?: string | null;
   onAccept: (invite: LiveGuestInvite) => void;
   onReject: (invite: LiveGuestInvite) => void;
   onExpire: (invite: LiveGuestInvite) => void;
-}> = ({ invite, accepting, onAccept, onReject, onExpire }) => {
+}> = ({ invite, accepting, errorMessage, onAccept, onReject, onExpire }) => {
   const [secondsLeft, setSecondsLeft] = useState(LOCAL_INVITE_COUNTDOWN_SECS);
   const inviteRef = React.useRef<LiveGuestInvite | null>(invite);
   inviteRef.current = invite;
@@ -139,6 +140,12 @@ export const ViewerIncomingGuestInvitePopup: React.FC<{
               )}
             </div>
           </div>
+
+          {errorMessage && (
+            <div className="mt-2.5 px-2.5 py-1.5 rounded-xl bg-rose-500/20 border border-rose-400/45 text-[10.5px] font-bold text-rose-200 leading-snug">
+              {errorMessage}
+            </div>
+          )}
 
           {/* Action buttons */}
           <div className="mt-3 grid grid-cols-2 gap-2">

@@ -248,6 +248,7 @@ export const LiveStreamScreen: React.FC = () => {
   const [selectedGuestForHostControl, setSelectedGuestForHostControl] = useState<LiveGuestSeat | null>(null);
   const [guestControlBusyAction, setGuestControlBusyAction] = useState<string | null>(null);
   const [acceptingGuestInvite, setAcceptingGuestInvite] = useState(false);
+  const [guestInviteAcceptError, setGuestInviteAcceptError] = useState<string | null>(null);
   const [respondingSpotlight, setRespondingSpotlight] = useState(false);
   const [myLocalGuestStream, setMyLocalGuestStream] = useState<MediaStream | null>(null);
   const [myLocalGuestFacing, setMyLocalGuestFacing] = useState<'user' | 'environment'>('user');
@@ -1155,6 +1156,7 @@ export const LiveStreamScreen: React.FC = () => {
   const handleAcceptMultiGuestInvite = async (invite: LiveGuestInvite) => {
     if (!activeStream?.id || acceptingGuestInvite) return;
     setAcceptingGuestInvite(true);
+    setGuestInviteAcceptError(null);
     try {
       const res = await acceptSoloLiveGuestInvite({
         streamId: activeStream.id,
@@ -1163,10 +1165,27 @@ export const LiveStreamScreen: React.FC = () => {
         preferredSlotIndex: invite.slotIndex,
         initialRtcEngine: activeStream.rtcEngine,
       });
-      setWsIncomingGuestInvite(null);
       if (!res.ok) {
-        showToast(res.reason || 'Could not join Guest Stage.');
+        const reason = res.reason || 'Could not join Guest Stage. Please try again.';
+        setGuestInviteAcceptError(reason);
+        showToast(reason);
+        if (/cancelled|expired|declined/i.test(reason)) {
+          setWsIncomingGuestInvite(null);
+          setMyIncomingGuestInvite(null);
+        }
       } else {
+        setGuestInviteAcceptError(null);
+        setWsIncomingGuestInvite(null);
+        setMyIncomingGuestInvite(null);
+        if (res.seat) {
+          const claimed = res.seat;
+          setLiveGuests((prev) => {
+            const withoutMe = prev.filter(
+              (g) => g.userId !== claimed.userId && g.slotIndex !== claimed.slotIndex
+            );
+            return [...withoutMe, claimed].sort((a, b) => a.slotIndex - b.slotIndex);
+          });
+        }
         showToast('Joined Live Guest Video Stage! 🎥✨');
       }
     } finally {
@@ -1176,7 +1195,9 @@ export const LiveStreamScreen: React.FC = () => {
 
   const handleRejectMultiGuestInvite = async (invite: LiveGuestInvite) => {
     if (!activeStream?.id) return;
+    setGuestInviteAcceptError(null);
     setWsIncomingGuestInvite(null);
+    setMyIncomingGuestInvite(null);
     await declineOrExpireGuestInvite(activeStream.id, myEffectiveUid, 'rejected');
     showToast('Guest invitation declined.');
   };
@@ -1184,7 +1205,9 @@ export const LiveStreamScreen: React.FC = () => {
   const handleExpireMultiGuestInvite = useCallback(
     (invite: LiveGuestInvite) => {
       if (!activeStream?.id || invite.status !== 'pending') return;
+      setGuestInviteAcceptError(null);
       setWsIncomingGuestInvite((prev) => (prev?.inviteId === invite.inviteId ? null : prev));
+      setMyIncomingGuestInvite((prev) => (prev?.inviteId === invite.inviteId ? null : prev));
       void declineOrExpireGuestInvite(activeStream.id, myEffectiveUid, 'expired');
     },
     [activeStream?.id, myEffectiveUid]
@@ -2480,6 +2503,7 @@ export const LiveStreamScreen: React.FC = () => {
           !isHostRef.current &&
           (incoming.inviteeId === myAuthUid || incoming.inviteeId === currentUser.id)
         ) {
+          setGuestInviteAcceptError(null);
           setWsIncomingGuestInvite({ ...incoming, status: 'pending' });
         }
       } else if (
@@ -2489,7 +2513,22 @@ export const LiveStreamScreen: React.FC = () => {
       ) {
         const myAuthUid = auth.currentUser?.uid || currentUser.id;
         if (ev.signal.inviteeId === myAuthUid || ev.signal.inviteeId === currentUser.id) {
+          setGuestInviteAcceptError(null);
           setWsIncomingGuestInvite(null);
+        }
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
+        ev.signal?.type === 'multi_guest_accepted' &&
+        ev.signal.seat
+      ) {
+        const incomingSeat = ev.signal.seat as LiveGuestSeat;
+        if (typeof incomingSeat.slotIndex === 'number' && incomingSeat.userId) {
+          setLiveGuests((prev) => {
+            if (prev.some((g) => g.userId === incomingSeat.userId)) return prev;
+            const filtered = prev.filter((g) => g.slotIndex !== incomingSeat.slotIndex);
+            return [...filtered, incomingSeat].sort((a, b) => a.slotIndex - b.slotIndex);
+          });
         }
       } else if (
         ev.type === 'room:signal' &&
@@ -3795,7 +3834,7 @@ export const LiveStreamScreen: React.FC = () => {
 
       {/* Toast Alert Feedback */}
       {toastMessage && (
-        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#180E2C]/95 border border-[#A855F7]/40 text-white text-xs font-bold shadow-2xl backdrop-blur-md flex items-center gap-2 animate-bounce pointer-events-none">
+        <div className="fixed top-16 left-1/2 -translate-x-1/2 z-[120] px-4 py-2 rounded-full bg-[#180E2C]/95 border border-[#A855F7]/40 text-white text-xs font-bold shadow-2xl backdrop-blur-md flex items-center gap-2 animate-bounce pointer-events-none">
           <Sparkles className="w-3.5 h-3.5 text-[#EC4899]" />
           <span>{toastMessage}</span>
         </div>
@@ -5429,6 +5468,7 @@ export const LiveStreamScreen: React.FC = () => {
       <ViewerIncomingGuestInvitePopup
         invite={!isHost && !myGuestSeat ? effectiveIncomingGuestInvite : null}
         accepting={acceptingGuestInvite}
+        errorMessage={guestInviteAcceptError}
         onAccept={handleAcceptMultiGuestInvite}
         onReject={handleRejectMultiGuestInvite}
         onExpire={handleExpireMultiGuestInvite}

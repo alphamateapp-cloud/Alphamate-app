@@ -3,12 +3,12 @@ import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { C as Trash2, En as Crown, I as SlidersHorizontal, It as Lock, Kn as Check, L as SlidersVertical, Lt as LockOpen, N as Sparkles, Nn as Clock, O as Swords, P as Smile, Pt as LogOut, Q as Send, S as TrendingUp, Tt as MicOff, Un as ChevronRight, Ut as LayoutGrid, X as Settings, Y as Share2, Zt as Heart, _r as require_react, b as Trophy, c as VolumeX, d as VideoOff, f as Users, g as UserPlus, gn as Eye, i as WifiOff, l as Volume2, ln as Flame, lt as Plus, m as UserX, mt as Pencil, n as X, nn as Gift, nt as RotateCcw, o as WandSparkles, ot as Radio, rt as Reply, sn as FlipHorizontal, t as Zap, u as Video, vn as ExternalLink, wt as Mic } from "./vendor-icons-CXYAPVy5.js";
 import { a as __vitePreload, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
 import { H as liveRtcRouter, Ht as DEFAULT_AVATAR_URL, Kt as safeImageSrc, Q as p2pStreamingEngine, U as partyRtcRouter, Ut as getHdImageUrl, Vt as audioManager, mt as VIRTUAL_GIFTS, n as useApp, tt as realtimeSocket } from "./AppContext-vlxVMyD-.js";
-import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-hkhBRvk7.js";
+import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-Vm7qqoxi.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
 import { At as subscribeToLiveStreamMessages, H as joinLiveStreamViewer, Jt as updateLiveStreamMessageText, U as leaveLiveStreamViewer, _ as deleteLiveStreamMessage, ct as sendLiveStreamMessage, g as deleteLiveStreamFromFirestore, h as db, jt as subscribeToLiveStreamViewers, l as auth, p as clearLiveStreamMessages, qt as updateLiveStreamFields } from "./firebase-C7XFEa4G.js";
-import { $ as doc, G as runTransaction, I as getDocs, K as setDoc, M as deleteDoc, N as getDoc, Q as collection, Y as writeBatch, q as updateDoc, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
+import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, N as getDoc, Q as collection, Y as writeBatch, q as updateDoc, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-DdJE0hrE.js";
-import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-B15wp1cB.js";
+import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-Cd5hylXl.js";
 import { i as GiftAnimationOverlay } from "./GiftBoxMedia-CnrEmXhd.js";
 import { D as resolveGiftWithOfficialCatalog, c as hydrateGiftMediaCacheIndex, p as syncAdminGiftsCache } from "./giftMediaCache-BLxRaOXF.js";
 import { i as GEMINI_ASSISTANT_NAME, t as GEMINI_ASSISTANT_AVATAR } from "./geminiChatService-7okxSZpW.js";
@@ -2108,109 +2108,146 @@ async function declineOrExpireGuestInvite(streamId, inviteeId, status) {
 	}).catch(() => {});
 }
 /**
-* Viewer accepts a Guest Invitation using an atomic Firestore transaction across `slot_0`..`slot_7`.
+* Viewer accepts a Guest Invitation cleanly without multi-doc Enterprise transaction contention.
 * Guarantees:
-* - Invite is valid and not expired.
+* - Always uses authenticated Firebase Auth UID.
+* - Invite is valid and not expired (with cross-device clock-skew tolerance).
 * - Viewer cannot occupy duplicate slots.
-* - Maximum 8 Guests strictly enforced even under simultaneous accepts.
+* - Maximum 8 Guests strictly enforced; automatic slot retry if two viewers race on the same slot.
 */
 async function acceptSoloLiveGuestInvite(params) {
 	const { streamId, hostId, inviteeUser, preferredSlotIndex, initialRtcEngine } = params;
-	const uid = String(inviteeUser.id || "").trim();
-	if (!streamId || !uid || !hostId) return {
+	const uid = String(auth.currentUser?.uid || inviteeUser.id || "").trim();
+	const cleanStreamId = String(streamId || "").trim();
+	if (!cleanStreamId || !uid) return {
 		ok: false,
-		reason: "Invalid invitation parameters."
+		reason: "Please sign in again to join as Guest."
 	};
-	const inviteRef = doc(db, "liveStreams", streamId, "guestInvites", uid);
-	const slotRefs = Array.from({ length: 8 }, (_, idx) => doc(db, "liveStreams", streamId, "guests", getGuestSlotDocId(idx)));
+	const inviteRef = doc(db, "liveStreams", cleanStreamId, "guestInvites", uid);
+	const guestsColRef = collection(db, "liveStreams", cleanStreamId, "guests");
 	try {
-		return {
-			ok: true,
-			seat: await runTransaction(db, async (tx) => {
-				const inviteSnap = await tx.get(inviteRef);
-				if (!inviteSnap.exists()) throw new Error("INVITE_NOT_FOUND");
-				const inviteData = inviteSnap.data();
-				const nowMs = Date.now();
-				if (inviteData.status !== "pending") throw new Error("INVITE_NO_LONGER_PENDING");
-				if (Number(inviteData.expiresAtMs || 0) + 12e4 <= nowMs) {
-					tx.update(inviteRef, {
-						status: "expired",
-						updatedAtMs: nowMs
-					});
-					throw new Error("INVITE_EXPIRED");
-				}
-				const slotSnaps = await Promise.all(slotRefs.map((ref) => tx.get(ref)));
-				for (let i = 0; i < slotSnaps.length; i += 1) if (slotSnaps[i].exists()) {
-					const existing = slotSnaps[i].data();
-					if (existing.userId === uid) {
-						tx.update(inviteRef, {
-							status: "accepted",
-							updatedAtMs: nowMs
-						});
-						return existing;
-					}
-				}
-				let chosenSlotIndex = -1;
-				const requestedSlot = typeof preferredSlotIndex === "number" && preferredSlotIndex >= 0 && preferredSlotIndex < 8 ? Math.floor(preferredSlotIndex) : typeof inviteData.slotIndex === "number" && inviteData.slotIndex >= 0 && inviteData.slotIndex < 8 ? Math.floor(inviteData.slotIndex) : -1;
-				if (requestedSlot >= 0 && !slotSnaps[requestedSlot].exists()) chosenSlotIndex = requestedSlot;
-				else for (let i = 0; i < 8; i += 1) if (!slotSnaps[i].exists()) {
-					chosenSlotIndex = i;
-					break;
-				}
-				if (chosenSlotIndex === -1) throw new Error("STAGE_FULL");
-				const publishStreamId = buildGuestPublishStreamId(streamId, uid);
-				const seatDoc = {
-					slotIndex: chosenSlotIndex,
-					streamId,
-					hostId: String(inviteData.hostId || hostId),
-					userId: uid,
-					uniqueId: sanitizeShortString(inviteeUser.uniqueId || uid, 128, uid),
-					username: sanitizeShortString(inviteeUser.username || inviteeUser.displayName, 80, "guest"),
-					displayName: sanitizeShortString(inviteeUser.displayName, 80, "Guest"),
-					avatar: sanitizeSafeAvatar(inviteeUser.avatar),
-					level: Math.max(0, Math.min(200, Number(inviteeUser.level ?? 1))),
-					vipTier: Math.max(0, Math.min(20, Number(inviteeUser.vipTier ?? 0))),
-					...inviteeUser.countryFlag ? { countryFlag: sanitizeShortString(inviteeUser.countryFlag, 16) } : {},
-					isVerified: Boolean(inviteeUser.isVerified),
-					publishStreamId,
-					...initialRtcEngine ? { rtcEngine: initialRtcEngine } : {},
-					isMicOn: true,
-					isVideoOn: true,
-					hostMicLocked: false,
-					hostCameraLocked: false,
-					spotlightStatus: "none",
-					connectionStatus: "connecting",
-					giftCoinsReceived: 0,
-					joinedAtMs: nowMs,
-					lastHeartbeatMs: nowMs,
-					updatedAtMs: nowMs
-				};
-				tx.set(slotRefs[chosenSlotIndex], seatDoc);
-				tx.update(inviteRef, {
-					status: "accepted",
-					updatedAtMs: nowMs
-				});
-				return seatDoc;
-			})
-		};
-	} catch (err) {
-		const code = String(err?.message || "");
-		if (code === "INVITE_EXPIRED") return {
+		const [inviteSnap, guestsSnap] = await Promise.all([getDoc(inviteRef), getDocs(guestsColRef)]);
+		const nowMs = Date.now();
+		const occupiedSlots = /* @__PURE__ */ new Set();
+		let existingMySeat = null;
+		guestsSnap.forEach((docSnap) => {
+			const data = docSnap.data();
+			if (typeof data.slotIndex === "number") occupiedSlots.add(Math.floor(data.slotIndex));
+			if (data.userId === uid) existingMySeat = data;
+		});
+		if (existingMySeat) {
+			if (inviteSnap.exists() && inviteSnap.data()?.status === "pending") await updateDoc(inviteRef, {
+				status: "accepted",
+				updatedAtMs: nowMs
+			}).catch(() => {});
+			return {
+				ok: true,
+				seat: existingMySeat
+			};
+		}
+		if (!inviteSnap.exists()) return {
 			ok: false,
-			reason: "This guest invitation has expired."
+			reason: "This invitation was cancelled or expired."
 		};
-		if (code === "INVITE_NO_LONGER_PENDING" || code === "INVITE_NOT_FOUND") return {
+		const inviteData = inviteSnap.data();
+		if (inviteData.status !== "pending" && inviteData.status !== "accepted") return {
 			ok: false,
-			reason: "This invitation was cancelled or already used."
+			reason: "This invitation was cancelled or already declined."
 		};
-		if (code === "STAGE_FULL") return {
+		if (inviteData.status === "pending" && Number(inviteData.expiresAtMs || 0) > 0 && Number(inviteData.expiresAtMs || 0) + 12e4 <= nowMs) {
+			await updateDoc(inviteRef, {
+				status: "expired",
+				updatedAtMs: nowMs
+			}).catch(() => {});
+			return {
+				ok: false,
+				reason: "This guest invitation has expired."
+			};
+		}
+		const requestedSlot = typeof preferredSlotIndex === "number" && preferredSlotIndex >= 0 && preferredSlotIndex < 8 ? Math.floor(preferredSlotIndex) : typeof inviteData.slotIndex === "number" && inviteData.slotIndex >= 0 && inviteData.slotIndex < 8 ? Math.floor(inviteData.slotIndex) : -1;
+		const candidateSlots = [];
+		if (requestedSlot >= 0 && !occupiedSlots.has(requestedSlot)) candidateSlots.push(requestedSlot);
+		for (let i = 0; i < 8; i += 1) if (!occupiedSlots.has(i) && !candidateSlots.includes(i)) candidateSlots.push(i);
+		if (candidateSlots.length === 0) return {
 			ok: false,
 			reason: "All 8 Guest slots are currently occupied."
 		};
+		const resolvedHostId = String(inviteData.hostId || hostId || "").trim();
+		if (!resolvedHostId) return {
+			ok: false,
+			reason: "Host information is missing for this live stream."
+		};
+		const publishStreamId = buildGuestPublishStreamId(cleanStreamId, uid);
+		const parsedLevel = Number(inviteeUser.level);
+		const safeLevel = Number.isFinite(parsedLevel) ? Math.max(0, Math.min(200, Math.floor(parsedLevel))) : 1;
+		const parsedVip = Number(inviteeUser.vipTier);
+		const safeVip = Number.isFinite(parsedVip) ? Math.max(0, Math.min(20, Math.floor(parsedVip))) : 0;
+		const safeFlag = inviteeUser.countryFlag ? sanitizeShortString(inviteeUser.countryFlag, 16) : "";
+		const safeRtcEngine = initialRtcEngine === "agora" || initialRtcEngine === "cloudflare_sfu" ? initialRtcEngine : void 0;
+		let claimedSeat = null;
+		let lastClaimErr = null;
+		for (const slotIdx of candidateSlots) {
+			const seatDoc = {
+				slotIndex: slotIdx,
+				streamId: cleanStreamId,
+				hostId: resolvedHostId,
+				userId: uid,
+				uniqueId: sanitizeShortString(inviteeUser.uniqueId || uid, 128, uid),
+				username: sanitizeShortString(inviteeUser.username || inviteeUser.displayName, 80, "guest"),
+				displayName: sanitizeShortString(inviteeUser.displayName, 80, "Guest"),
+				avatar: sanitizeSafeAvatar(inviteeUser.avatar),
+				level: safeLevel,
+				vipTier: safeVip,
+				...safeFlag ? { countryFlag: safeFlag } : {},
+				isVerified: Boolean(inviteeUser.isVerified),
+				publishStreamId,
+				...safeRtcEngine ? { rtcEngine: safeRtcEngine } : {},
+				isMicOn: true,
+				isVideoOn: true,
+				hostMicLocked: false,
+				hostCameraLocked: false,
+				spotlightStatus: "none",
+				connectionStatus: "connecting",
+				giftCoinsReceived: 0,
+				joinedAtMs: nowMs,
+				lastHeartbeatMs: nowMs,
+				updatedAtMs: nowMs
+			};
+			try {
+				const slotRef = doc(db, "liveStreams", cleanStreamId, "guests", getGuestSlotDocId(slotIdx));
+				await setDoc(slotRef, seatDoc);
+				claimedSeat = seatDoc;
+				break;
+			} catch (slotErr) {
+				lastClaimErr = slotErr;
+				continue;
+			}
+		}
+		if (!claimedSeat) {
+			console.error("[LiveGuestService] Failed to claim any Guest slot:", lastClaimErr);
+			return {
+				ok: false,
+				reason: String(lastClaimErr?.code || "") === "permission-denied" ? "Could not verify guest seat permission. Ask the Host to invite again." : "Could not join Guest Stage. Please try again."
+			};
+		}
+		if (inviteData.status === "pending") await updateDoc(inviteRef, {
+			status: "accepted",
+			updatedAtMs: Date.now()
+		}).catch(() => {});
+		realtimeSocket.sendRoomSignal("live", cleanStreamId, {
+			type: "multi_guest_accepted",
+			inviteeId: uid,
+			seat: claimedSeat
+		});
+		return {
+			ok: true,
+			seat: claimedSeat
+		};
+	} catch (err) {
 		console.error("[LiveGuestService] Failed to accept guest invite:", err);
 		return {
 			ok: false,
-			reason: "Could not join Guest Stage. Please try again."
+			reason: err?.code === "permission-denied" ? "Permission error while joining Guest Stage. Please ask Host to re-invite." : "Could not join Guest Stage. Please check connection and try again."
 		};
 	}
 }
@@ -2949,7 +2986,7 @@ var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicO
 };
 // src/components/live/SoloLiveGuestModals.tsx
 var LOCAL_INVITE_COUNTDOWN_SECS = 45;
-var ViewerIncomingGuestInvitePopup = ({ invite, accepting, onAccept, onReject, onExpire }) => {
+var ViewerIncomingGuestInvitePopup = ({ invite, accepting, errorMessage, onAccept, onReject, onExpire }) => {
 	const [secondsLeft, setSecondsLeft] = (0, import_react.useState)(LOCAL_INVITE_COUNTDOWN_SECS);
 	const inviteRef = import_react.useRef(invite);
 	inviteRef.current = invite;
@@ -3042,6 +3079,10 @@ var ViewerIncomingGuestInvitePopup = ({ invite, accepting, onAccept, onReject, o
 								})
 							]
 						})]
+					}),
+					errorMessage && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "mt-2.5 px-2.5 py-1.5 rounded-xl bg-rose-500/20 border border-rose-400/45 text-[10.5px] font-bold text-rose-200 leading-snug",
+						children: errorMessage
 					}),
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "mt-3 grid grid-cols-2 gap-2",
@@ -3641,6 +3682,7 @@ var LiveStreamScreen = () => {
 	const [selectedGuestForHostControl, setSelectedGuestForHostControl] = (0, import_react.useState)(null);
 	const [guestControlBusyAction, setGuestControlBusyAction] = (0, import_react.useState)(null);
 	const [acceptingGuestInvite, setAcceptingGuestInvite] = (0, import_react.useState)(false);
+	const [guestInviteAcceptError, setGuestInviteAcceptError] = (0, import_react.useState)(null);
 	const [respondingSpotlight, setRespondingSpotlight] = (0, import_react.useState)(false);
 	const [myLocalGuestStream, setMyLocalGuestStream] = (0, import_react.useState)(null);
 	const [myLocalGuestFacing, setMyLocalGuestFacing] = (0, import_react.useState)("user");
@@ -4337,6 +4379,7 @@ var LiveStreamScreen = () => {
 	const handleAcceptMultiGuestInvite = async (invite) => {
 		if (!activeStream?.id || acceptingGuestInvite) return;
 		setAcceptingGuestInvite(true);
+		setGuestInviteAcceptError(null);
 		try {
 			const res = await acceptSoloLiveGuestInvite({
 				streamId: activeStream.id,
@@ -4348,22 +4391,43 @@ var LiveStreamScreen = () => {
 				preferredSlotIndex: invite.slotIndex,
 				initialRtcEngine: activeStream.rtcEngine
 			});
-			setWsIncomingGuestInvite(null);
-			if (!res.ok) showToast(res.reason || "Could not join Guest Stage.");
-			else showToast("Joined Live Guest Video Stage! 🎥✨");
+			if (!res.ok) {
+				const reason = res.reason || "Could not join Guest Stage. Please try again.";
+				setGuestInviteAcceptError(reason);
+				showToast(reason);
+				if (/cancelled|expired|declined/i.test(reason)) {
+					setWsIncomingGuestInvite(null);
+					setMyIncomingGuestInvite(null);
+				}
+			} else {
+				setGuestInviteAcceptError(null);
+				setWsIncomingGuestInvite(null);
+				setMyIncomingGuestInvite(null);
+				if (res.seat) {
+					const claimed = res.seat;
+					setLiveGuests((prev) => {
+						return [...prev.filter((g) => g.userId !== claimed.userId && g.slotIndex !== claimed.slotIndex), claimed].sort((a, b) => a.slotIndex - b.slotIndex);
+					});
+				}
+				showToast("Joined Live Guest Video Stage! 🎥✨");
+			}
 		} finally {
 			setAcceptingGuestInvite(false);
 		}
 	};
 	const handleRejectMultiGuestInvite = async (invite) => {
 		if (!activeStream?.id) return;
+		setGuestInviteAcceptError(null);
 		setWsIncomingGuestInvite(null);
+		setMyIncomingGuestInvite(null);
 		await declineOrExpireGuestInvite(activeStream.id, myEffectiveUid, "rejected");
 		showToast("Guest invitation declined.");
 	};
 	const handleExpireMultiGuestInvite = (0, import_react.useCallback)((invite) => {
 		if (!activeStream?.id || invite.status !== "pending") return;
+		setGuestInviteAcceptError(null);
 		setWsIncomingGuestInvite((prev) => prev?.inviteId === invite.inviteId ? null : prev);
+		setMyIncomingGuestInvite((prev) => prev?.inviteId === invite.inviteId ? null : prev);
 		declineOrExpireGuestInvite(activeStream.id, myEffectiveUid, "expired");
 	}, [activeStream?.id, myEffectiveUid]);
 	const handleGuestToggleMic = async () => {
@@ -5392,13 +5456,25 @@ var LiveStreamScreen = () => {
 			else if (ev.type === "room:signal" && ev.roomId === streamId && ev.signal?.type === "multi_guest_invite" && ev.signal.invite) {
 				const incoming = ev.signal.invite;
 				const myAuthUid = auth.currentUser?.uid || currentUser.id;
-				if (!isHostRef.current && (incoming.inviteeId === myAuthUid || incoming.inviteeId === currentUser.id)) setWsIncomingGuestInvite({
-					...incoming,
-					status: "pending"
-				});
+				if (!isHostRef.current && (incoming.inviteeId === myAuthUid || incoming.inviteeId === currentUser.id)) {
+					setGuestInviteAcceptError(null);
+					setWsIncomingGuestInvite({
+						...incoming,
+						status: "pending"
+					});
+				}
 			} else if (ev.type === "room:signal" && ev.roomId === streamId && ev.signal?.type === "multi_guest_invite_cancelled") {
 				const myAuthUid = auth.currentUser?.uid || currentUser.id;
-				if (ev.signal.inviteeId === myAuthUid || ev.signal.inviteeId === currentUser.id) setWsIncomingGuestInvite(null);
+				if (ev.signal.inviteeId === myAuthUid || ev.signal.inviteeId === currentUser.id) {
+					setGuestInviteAcceptError(null);
+					setWsIncomingGuestInvite(null);
+				}
+			} else if (ev.type === "room:signal" && ev.roomId === streamId && ev.signal?.type === "multi_guest_accepted" && ev.signal.seat) {
+				const incomingSeat = ev.signal.seat;
+				if (typeof incomingSeat.slotIndex === "number" && incomingSeat.userId) setLiveGuests((prev) => {
+					if (prev.some((g) => g.userId === incomingSeat.userId)) return prev;
+					return [...prev.filter((g) => g.slotIndex !== incomingSeat.slotIndex), incomingSeat].sort((a, b) => a.slotIndex - b.slotIndex);
+				});
 			} else if (ev.type === "room:signal" && ev.roomId === streamId && ev.signal?.type === "chat_cleared") setComments([]);
 		});
 		const unsubFirestoreViewers = subscribeToLiveStreamViewers(streamId, (list) => {
@@ -6363,7 +6439,7 @@ var LiveStreamScreen = () => {
 				"aria-hidden": "true"
 			}),
 			toastMessage && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full bg-[#180E2C]/95 border border-[#A855F7]/40 text-white text-xs font-bold shadow-2xl backdrop-blur-md flex items-center gap-2 animate-bounce pointer-events-none",
+				className: "fixed top-16 left-1/2 -translate-x-1/2 z-[120] px-4 py-2 rounded-full bg-[#180E2C]/95 border border-[#A855F7]/40 text-white text-xs font-bold shadow-2xl backdrop-blur-md flex items-center gap-2 animate-bounce pointer-events-none",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sparkles, { className: "w-3.5 h-3.5 text-[#EC4899]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: toastMessage })]
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -7628,6 +7704,7 @@ var LiveStreamScreen = () => {
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ViewerIncomingGuestInvitePopup, {
 				invite: !isHost && !myGuestSeat ? effectiveIncomingGuestInvite : null,
 				accepting: acceptingGuestInvite,
+				errorMessage: guestInviteAcceptError,
 				onAccept: handleAcceptMultiGuestInvite,
 				onReject: handleRejectMultiGuestInvite,
 				onExpire: handleExpireMultiGuestInvite

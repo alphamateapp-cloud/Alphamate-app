@@ -1,7 +1,7 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { An as Coins, Dn as CreditCard, G as ShieldCheck, It as Lock, Kt as Info, N as Sparkles, Nn as Clock, Qn as Building2, Un as ChevronRight, Vn as CircleAlert, Xt as History, _r as require_react, fr as ArrowLeft, hr as ArrowDownLeft, it as Repeat, s as Wallet, t as Zap, ur as ArrowUpRight, xn as DollarSign, zn as CircleCheck } from "./vendor-icons-CXYAPVy5.js";
 import { n as useApp } from "./AppContext-vlxVMyD-.js";
-import { G as RefreshScopeButton, W as PullToRefresh, c as formatGiftNumber, o as COIN_RATE_PKR, s as calculateCoinPricePkr, u as formatPkr } from "./index-hkhBRvk7.js";
+import { G as RefreshScopeButton, W as PullToRefresh, c as formatGiftNumber, o as COIN_RATE_PKR, s as calculateCoinPricePkr, u as formatPkr } from "./index-Vm7qqoxi.js";
 import { Pt as subscribeToMyCoinPurchaseOrders, _t as submitCoinPurchaseOrderFirestore } from "./firebase-C7XFEa4G.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
 // src/screens/WalletScreen.tsx

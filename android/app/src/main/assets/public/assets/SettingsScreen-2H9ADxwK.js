@@ -1,6 +1,6 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { C as Trash2, Dn as CreditCard, F as Smartphone, G as ShieldCheck, Jt as Image$1, Kn as Check, Kt as Info, Ln as CircleQuestionMark, Pt as LogOut, Un as ChevronRight, W as Shield, _r as require_react, bn as Download, en as HardDrive, f as Users, fn as FileText, fr as ArrowLeft, k as Sun, kn as Copy, lt as Plus, m as UserX, n as X, nt as RotateCcw, ot as Radio, p as User, tn as Globe, tr as Bell, vt as Package, xt as Moon, zn as CircleCheck } from "./vendor-icons-CXYAPVy5.js";
-import { I as PWAInstallButton, J as SUPPORTED_LANGUAGES, K as useTheme, L as usePWAInstall, R as AlphaMateLogo, W as PullToRefresh, Y as useTranslation, _ as copyToClipboard, q as getLanguageOption, z as ThemeToggle } from "./index-hkhBRvk7.js";
+import { I as PWAInstallButton, J as SUPPORTED_LANGUAGES, K as useTheme, L as usePWAInstall, R as AlphaMateLogo, W as PullToRefresh, Y as useTranslation, _ as copyToClipboard, q as getLanguageOption, z as ThemeToggle } from "./index-Vm7qqoxi.js";
 import { Ht as DEFAULT_AVATAR_URL, Kt as safeImageSrc, P as clearProfileSnippetCache, n as useApp, wt as isAuthorizedSuperAdminEmail } from "./AppContext-vlxVMyD-.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
 import { l as auth } from "./firebase-C7XFEa4G.js";

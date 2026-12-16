@@ -5,7 +5,7 @@ import { J as getPartyRoomAccessToken, Kt as safeImageSrc, j as fetchUserFollowC
 import { $ as doc, B as orderBy, K as setDoc, L as limit, Q as collection, W as query, j as addDoc, rt as serverTimestamp, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { Lt as subscribeToPublicUserProfile, R as isFirestoreQuotaExceeded, Y as notifyFirestoreQuotaExceeded, bn as resolveUserBlueTickVerified, h as db, i as OperationType, j as handleFirestoreError, l as auth, xn as resolveUserGreenTickVerified, z as isFirestoreQuotaExceededError } from "./firebase-C7XFEa4G.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
-import { F as LevelBadgeIcon, M as VipAvatarFrame, _ as copyToClipboard, r as VerificationTicks, t as LinkedBioText } from "./index-hkhBRvk7.js";
+import { F as LevelBadgeIcon, M as VipAvatarFrame, _ as copyToClipboard, r as VerificationTicks, t as LinkedBioText } from "./index-Vm7qqoxi.js";
 import { n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-CnrEmXhd.js";
 // src/components/live/UserActionSheetModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);

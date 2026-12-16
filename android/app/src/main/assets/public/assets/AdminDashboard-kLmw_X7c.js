@@ -1,7 +1,7 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $ as Search, At as Maximize2, C as Trash2, F as Smartphone, G as ShieldCheck, Jt as Image, N as Sparkles, Nn as Clock, On as Cpu, Qn as Building2, Tn as Database, Wt as Layers, _n as EyeOff, _r as require_react, at as RefreshCw, c as VolumeX, cn as FlaskConical, dn as Film, f as Users, gn as Eye, gr as Activity, l as Volume2, lt as Plus, n as X, nt as RotateCcw, o as WandSparkles, ot as Radio, q as ShieldAlert, t as Zap, tt as Save, ut as Play, v as Upload, x as TriangleAlert, xn as DollarSign, zn as CircleCheck } from "./vendor-icons-CXYAPVy5.js";
 import { Kt as safeImageSrc, n as useApp } from "./AppContext-vlxVMyD-.js";
-import { R as AlphaMateLogo } from "./index-hkhBRvk7.js";
+import { R as AlphaMateLogo } from "./index-Vm7qqoxi.js";
 import { Dt as subscribeToBroadAdminConfig, at as saveBroadAdminConfigToFirestore, bt as subscribeToAccountDeletionRequests, s as adminProcessAccountDeletionRequest, yn as recordAdminModerationAction } from "./firebase-C7XFEa4G.js";
 import { C as detectDeviceGiftCapabilities, E as probeAdminLocalGiftFile, M as uploadAdminGiftFile, _ as SAMPLE_TRANSPARENT_SVG_URL, g as DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG, v as UPLOADED_TEST_WEBM_URL, x as convertAdminGiftToWebm, y as advancedGiftConfigToGift } from "./giftMediaCache-BLxRaOXF.js";
 import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-HbQfButv.js";

@@ -3,7 +3,7 @@ import { $t as Hash, A as Star, E as Target, En as Crown, Et as MessageSquare, I
 import { Ht as DEFAULT_AVATAR_URL, Kt as safeImageSrc, ft as buildWhatsAppUrl, n as useApp, pt as openExternalWhatsApp, ut as subscribeToCreatorReels, wt as isAuthorizedSuperAdminEmail } from "./AppContext-vlxVMyD-.js";
 import { Cn as compressImage, l as auth, on as getLevelProgressStats } from "./firebase-C7XFEa4G.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
-import { F as LevelBadgeIcon, M as VipAvatarFrame, N as resolveVipFrameTier, _ as copyToClipboard, a as ProfileBadgeShowcase, d as UserBadgeStrip, i as VerificationTicksInfoModal, n as VerificationBadge, t as LinkedBioText } from "./index-hkhBRvk7.js";
+import { F as LevelBadgeIcon, M as VipAvatarFrame, N as resolveVipFrameTier, _ as copyToClipboard, a as ProfileBadgeShowcase, d as UserBadgeStrip, i as VerificationTicksInfoModal, n as VerificationBadge, t as LinkedBioText } from "./index-Vm7qqoxi.js";
 // src/components/modals/EditProfileModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();
