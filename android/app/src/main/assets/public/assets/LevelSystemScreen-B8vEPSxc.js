@@ -1,7 +1,7 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { An as Coins, E as Target, En as Crown, It as Lock, Jt as Image, Kn as Check, N as Sparkles, U as ShoppingBag, _r as require_react, fr as ArrowLeft, n as X, t as Zap, ur as ArrowUpRight } from "./vendor-icons-CXYAPVy5.js";
-import { n as useApp } from "./AppContext-D4R39dWY.js";
-import { F as LevelBadgeIcon, M as VipAvatarFrame, W as PullToRefresh, j as VIP_TIER_CONFIGS } from "./index-CValhYCu.js";
+import { n as useApp } from "./AppContext-BmOi_O-B.js";
+import { F as LevelBadgeIcon, M as VipAvatarFrame, W as PullToRefresh, j as VIP_TIER_CONFIGS } from "./index-B_mmQave.js";
 import { Qt as LEVEL_TIER_GROUPS, Zt as ALL_LEVELS_1_TO_100, an as getNextVipUnlockInfo, en as formatCoinsCompact, in as getNextLevelConfig, nn as getLevelConfig, rn as getLevelProgressStats } from "./firebase-D3HUfyKB.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
 // src/screens/LevelSystemScreen.tsx

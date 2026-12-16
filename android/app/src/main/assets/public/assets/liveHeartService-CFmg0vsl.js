@@ -1,16 +1,16 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
-import { $ as Search, En as Crown, G as ShieldCheck, Kn as Check, N as Sparkles, Ot as MessageCircle, Tt as MicOff, Un as ChevronRight, W as Shield, Wt as Layers, _ as UserCheck, _r as require_react, f as Users, g as UserPlus, ir as Ban, kn as Copy, ln as Flame, lr as ArrowUp, m as UserX, n as X, nn as Gift, pr as ArrowDown, vn as ExternalLink, wt as Mic, zt as ListOrdered } from "./vendor-icons-CXYAPVy5.js";
+import { $ as Search, En as Crown, G as ShieldCheck, Kn as Check, N as Sparkles, Nn as Clock, Ot as MessageCircle, Tt as MicOff, Un as ChevronRight, W as Shield, Wt as Layers, _ as UserCheck, _r as require_react, f as Users, g as UserPlus, ir as Ban, kn as Copy, ln as Flame, lr as ArrowUp, m as UserX, n as X, nn as Gift, pr as ArrowDown, u as Video, vn as ExternalLink, wt as Mic, zt as ListOrdered } from "./vendor-icons-CXYAPVy5.js";
 import { a as getGiftMediaCacheSnapshot, f as subscribeGiftMediaCache, l as isGiftAnimationCached, m as warmGiftForInstantPlayback, o as getGiftPrimaryAnimationUrl, p as syncAdminGiftsCache } from "./giftMediaCache-85JlIBUC.js";
-import { Ht as DEFAULT_AVATAR_URL, J as getPartyRoomAccessToken, Kt as safeImageSrc, j as fetchUserFollowCounts, tt as realtimeSocket } from "./AppContext-D4R39dWY.js";
+import { J as getPartyRoomAccessToken, Kt as safeImageSrc, j as fetchUserFollowCounts, tt as realtimeSocket } from "./AppContext-BmOi_O-B.js";
 import { $ as doc, B as orderBy, K as setDoc, L as limit, Q as collection, W as query, j as addDoc, rt as serverTimestamp, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { Ft as subscribeToPublicUserProfile, I as isFirestoreQuotaExceeded, L as isFirestoreQuotaExceededError, _n as resolveUserBlueTickVerified, i as OperationType, k as handleFirestoreError, l as auth, m as db, q as notifyFirestoreQuotaExceeded, vn as resolveUserGreenTickVerified } from "./firebase-D3HUfyKB.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
-import { F as LevelBadgeIcon, M as VipAvatarFrame, _ as copyToClipboard, r as VerificationTicks, t as LinkedBioText } from "./index-CValhYCu.js";
-import { n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-BrZDDOWu.js";
+import { F as LevelBadgeIcon, M as VipAvatarFrame, _ as copyToClipboard, r as VerificationTicks, t as LinkedBioText } from "./index-B_mmQave.js";
+import { n as GiftCacheBar, r as GiftIconImage, t as GiftCacheBadge } from "./GiftBoxMedia-ea6DRkP6.js";
 // src/components/live/UserActionSheetModal.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();
-var UserActionSheetModal = ({ user, isOpen, onClose, isViewerHost, isViewerModerator, hostUser, moderatorIds = [], onToggleModerator, onKickUser, onBlockUser, isSeated = false, seatIndex = null, isSeatMuted = false, isSeatHostMuted = false, onToggleSeatMic, onRemoveFromSeat, onSendGift, onDirectMessage, onVisitProfile, isFollowing = false, followsMe = false, onToggleFollow, currentUserId }) => {
+var UserActionSheetModal = ({ user, isOpen, onClose, isViewerHost, isViewerModerator, hostUser, moderatorIds = [], onToggleModerator, onKickUser, onBlockUser, isSeated = false, seatIndex = null, isSeatMuted = false, isSeatHostMuted = false, onToggleSeatMic, onRemoveFromSeat, onSendGift, onDirectMessage, onVisitProfile, isFollowing = false, followsMe = false, onToggleFollow, currentUserId, canInviteAsGuest = false, isAlreadyLiveGuest = false, hasPendingGuestInvite = false, liveGuestSlotsFull = false, liveGuestCount = 0, onInviteAsGuest }) => {
 	const [copiedId, setCopiedId] = (0, import_react.useState)(false);
 	const [showConfirmKick, setShowConfirmKick] = (0, import_react.useState)(false);
 	const [showConfirmBlock, setShowConfirmBlock] = (0, import_react.useState)(false);
@@ -293,6 +293,22 @@ var UserActionSheetModal = ({ user, isOpen, onClose, isViewerHost, isViewerModer
 									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
 										className: "text-[9.5px] text-zinc-400",
 										children: [seatIndex === 100 ? "VIP 1" : `Seat #${seatIndex + 1}`, " → Audience"]
+									})]
+								}),
+								isViewerHost && canInviteAsGuest && onInviteAsGuest && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+									type: "button",
+									disabled: isAlreadyLiveGuest || hasPendingGuestInvite || liveGuestSlotsFull,
+									onClick: () => {
+										onClose();
+										onInviteAsGuest(displayUser);
+									},
+									className: `w-full h-11 rounded-xl font-bold text-xs flex items-center justify-between px-3 transition-all ${isAlreadyLiveGuest ? "bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 cursor-not-allowed" : hasPendingGuestInvite ? "bg-amber-950/60 border border-amber-500/40 text-amber-300 cursor-not-allowed" : liveGuestSlotsFull ? "bg-zinc-800/60 border border-white/10 text-zinc-400 cursor-not-allowed" : "bg-gradient-to-r from-fuchsia-600 via-purple-600 to-cyan-600 text-white shadow-lg shadow-purple-700/30 hover:brightness-110 active:scale-[0.98] cursor-pointer"}`,
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-center gap-2",
+										children: [hasPendingGuestInvite ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-4 h-4 text-amber-300" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-4 h-4 text-white" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isAlreadyLiveGuest ? "Already on Guest Video" : hasPendingGuestInvite ? "Guest Invitation Sent" : liveGuestSlotsFull ? "Guest Stage Full" : "Invite as Guest" })]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "text-[10px] font-black px-2 py-0.5 rounded-full bg-black/30 border border-white/15",
+										children: [liveGuestCount, "/8"]
 									})]
 								}),
 								isViewerHost && onToggleModerator && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -746,17 +762,18 @@ var FastGiftDrawerInner = ({ isOpen, mode, gifts, selectedGift, coins, recipient
 		};
 	}, []);
 	if (!isOpen) return null;
-	const isPartyMultiSelect = mode === "party" && Array.isArray(seatedRecipients);
-	const availableRecipients = isPartyMultiSelect ? seatedRecipients || [] : [];
-	const selectedIdSet = new Set(isPartyMultiSelect ? (selectedRecipientIds || []).filter((id) => availableRecipients.some((r) => r.id === id)) : []);
-	const selectedRecipientsList = isPartyMultiSelect ? availableRecipients.filter((r) => selectedIdSet.has(r.id)) : [];
+	const hasMultiSelectRecipients = Array.isArray(seatedRecipients) && (mode === "party" || seatedRecipients.length > 0);
+	const availableRecipients = hasMultiSelectRecipients ? seatedRecipients || [] : [];
+	const selectedIdSet = new Set(hasMultiSelectRecipients ? (selectedRecipientIds || []).filter((id) => availableRecipients.some((r) => r.id === id)) : []);
+	const selectedRecipientsList = hasMultiSelectRecipients ? availableRecipients.filter((r) => selectedIdSet.has(r.id)) : [];
 	const selectedCount = selectedRecipientsList.length;
 	const allRecipientsSelected = availableRecipients.length > 0 && selectedCount === availableRecipients.length;
 	const unitCost = selectedGift.costInCoins ?? selectedGift.coins;
-	const totalCost = unitCost * (mode === "live" ? quantityMultiplier : isPartyMultiSelect ? selectedCount : 1);
-	const hasValidRecipient = !isPartyMultiSelect || selectedCount > 0 || Boolean(recipientLabel);
+	const effectiveQty = mode === "live" ? Math.max(1, quantityMultiplier) : 1;
+	const totalCost = unitCost * (effectiveQty * (hasMultiSelectRecipients ? selectedCount : 1));
+	const hasValidRecipient = !hasMultiSelectRecipients || selectedCount > 0 || Boolean(recipientLabel);
 	const canAfford = hasValidRecipient && (totalCost > 0 ? coins >= totalCost : coins >= unitCost);
-	const selectedSummaryText = isPartyMultiSelect ? selectedCount === 0 ? recipientLabel || "Select recipients" : selectedCount === 1 ? selectedRecipientsList[0].displayName : allRecipientsSelected && selectedCount > 2 ? `All Seated (${selectedCount})` : `${selectedCount} recipients` : recipientLabel || "";
+	const selectedSummaryText = hasMultiSelectRecipients ? selectedCount === 0 ? recipientLabel || "Select recipients" : selectedCount === 1 ? selectedRecipientsList[0].displayName : allRecipientsSelected && selectedCount > 2 ? `All (${selectedCount})` : `${selectedCount} recipients` : recipientLabel || "";
 	const handleComboSendTap = () => {
 		const nextCombo = comboGiftId === selectedGift.id ? comboCount + 1 : 1;
 		setComboGiftId(selectedGift.id);
@@ -855,7 +872,7 @@ var FastGiftDrawerInner = ({ isOpen, mode, gifts, selectedGift, coins, recipient
 						]
 					})]
 				}),
-				isPartyMultiSelect ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				hasMultiSelectRecipients && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "mt-2.5 mb-1.5 rounded-2xl bg-[#1D1338] border border-[#A855F7]/25 px-2.5 py-2",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex items-center justify-between gap-2 mb-1.5",
@@ -869,7 +886,7 @@ var FastGiftDrawerInner = ({ isOpen, mode, gifts, selectedGift, coins, recipient
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 									className: "text-[10px] font-extrabold text-amber-300 truncate",
-									children: selectedCount === 0 ? "Tap users below" : selectedCount === 1 ? selectedRecipientsList[0].displayName : `${selectedCount} seated users`
+									children: selectedCount === 0 ? "Tap users below" : selectedCount === 1 ? selectedRecipientsList[0].displayName : `${selectedCount} ${mode === "live" ? "participants" : "seated users"}`
 								})
 							]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -904,14 +921,14 @@ var FastGiftDrawerInner = ({ isOpen, mode, gifts, selectedGift, coins, recipient
 											/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 												className: `w-9 h-9 rounded-full p-[1.5px] transition-all ${isChecked ? "bg-gradient-to-tr from-[#EC4899] via-amber-400 to-[#A855F7] shadow-[0_0_10px_rgba(236,72,153,0.55)]" : "bg-white/20 opacity-75 group-hover:opacity-100"}`,
 												children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
-													src: safeImageSrc(recipient.avatar, DEFAULT_AVATAR_URL),
+													src: safeImageSrc(recipient.avatar, "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png"),
 													alt: recipient.displayName,
 													referrerPolicy: "no-referrer",
 													onError: (e) => {
 														const img = e.currentTarget;
 														if (img.dataset.fallbackApplied === "1") return;
 														img.dataset.fallbackApplied = "1";
-														img.src = DEFAULT_AVATAR_URL;
+														img.src = "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png";
 													},
 													className: "w-full h-full rounded-full object-cover bg-[#120826]"
 												})
@@ -938,7 +955,8 @@ var FastGiftDrawerInner = ({ isOpen, mode, gifts, selectedGift, coins, recipient
 							}, recipient.id);
 						})
 					})]
-				}) : mode === "live" && onChangePlaybackMode && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				}),
+				mode === "live" && onChangePlaybackMode && !hasMultiSelectRecipients && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "mt-2.5 mb-1.5 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-2xl bg-[#1D1338] border border-[#A855F7]/25",
 					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
 						className: "text-[10.5px] font-bold text-zinc-300 shrink-0",
@@ -1015,7 +1033,7 @@ var FastGiftDrawerInner = ({ isOpen, mode, gifts, selectedGift, coins, recipient
 								children: selectedGift.name
 							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 								className: "text-[10px] text-amber-300 font-semibold tabular-nums truncate",
-								children: [isPartyMultiSelect && selectedCount > 1 ? `${selectedCount} × ${unitCost.toLocaleString()} = ${totalCost.toLocaleString()} 💰` : `${(totalCost > 0 ? totalCost : unitCost).toLocaleString()} 💰`, selectedSummaryText ? ` • ${selectedSummaryText}` : ""]
+								children: [hasMultiSelectRecipients && selectedCount > 1 ? effectiveQty > 1 ? `${selectedCount} × ${effectiveQty} × ${unitCost.toLocaleString()} = ${totalCost.toLocaleString()} 💰` : `${selectedCount} × ${unitCost.toLocaleString()} = ${totalCost.toLocaleString()} 💰` : `${(totalCost > 0 ? totalCost : unitCost).toLocaleString()} 💰`, selectedSummaryText ? ` • ${selectedSummaryText}` : ""]
 							})]
 						})]
 					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -1041,7 +1059,7 @@ var FastGiftDrawerInner = ({ isOpen, mode, gifts, selectedGift, coins, recipient
 								});
 							},
 							className: "px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#7928CA] via-[#9333EA] to-[#EC4899] text-white font-bold text-xs shadow-lg active:scale-95 cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed",
-							children: isPartyMultiSelect && selectedCount > 1 ? `Send (${selectedCount})` : "Send"
+							children: hasMultiSelectRecipients && selectedCount > 1 ? `Send (${selectedCount})` : "Send"
 						})]
 					})]
 				})

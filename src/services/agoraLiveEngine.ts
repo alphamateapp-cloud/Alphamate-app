@@ -59,7 +59,12 @@ class AgoraLiveEngine {
     return rtcEngineManager.getApiCandidates();
   }
 
-  private async fetchLiveToken(streamId: string, wantPublish: boolean, forceRefresh = false) {
+  private async fetchLiveToken(
+    streamId: string,
+    wantPublish: boolean,
+    forceRefresh = false,
+    parentStreamId?: string
+  ) {
     const user = auth.currentUser;
     if (!user) {
       throw Object.assign(new Error('Sign in is required for Agora Live Streaming.'), {
@@ -86,7 +91,9 @@ class AgoraLiveEngine {
                 'Content-Type': 'application/json',
                 Authorization: `Bearer ${idToken}`,
               },
-              body: JSON.stringify({ wantPublish }),
+              body: JSON.stringify(
+                parentStreamId ? { wantPublish, parentStreamId } : { wantPublish }
+              ),
               signal: controller?.signal,
             }
           );
@@ -185,6 +192,8 @@ class AgoraLiveEngine {
     facing?: 'user' | 'environment';
     isVideoOn?: boolean;
     isMicOn?: boolean;
+    parentStreamId?: string;
+    isGuestPublisher?: boolean;
     onConnectionStateChange?: (state: ConnectionState) => void;
     onReconnected?: (result: AgoraLivePublishResult) => void;
   }): Promise<AgoraLivePublishResult> {
@@ -194,6 +203,8 @@ class AgoraLiveEngine {
       facing = 'user',
       isVideoOn = true,
       isMicOn = true,
+      parentStreamId,
+      isGuestPublisher = false,
       onConnectionStateChange,
     } = params;
 
@@ -203,7 +214,7 @@ class AgoraLiveEngine {
     try {
       const [AgoraRTC, payload] = await Promise.all([
         this.loadAgoraSdk(),
-        this.fetchLiveToken(streamId, true, false),
+        this.fetchLiveToken(streamId, true, false, parentStreamId),
       ]);
 
       const client = AgoraRTC.createClient({ mode: 'live', codec: 'vp8' });
@@ -241,7 +252,7 @@ class AgoraLiveEngine {
 
       client.on('token-privilege-will-expire', () => {
         if (session.closed) return;
-        this.fetchLiveToken(streamId, true, true)
+        this.fetchLiveToken(streamId, true, true, parentStreamId)
           .then((fresh) => {
             if (!session.closed && fresh?.token) {
               return client.renewToken(fresh.token);
@@ -276,7 +287,13 @@ class AgoraLiveEngine {
       try {
         localVideoTrack = await AgoraRTC.createCameraVideoTrack({
           facingMode: facing,
-          encoderConfig: Capacitor.isNativePlatform() ? '720p_1' : '720p_2',
+          encoderConfig: isGuestPublisher
+            ? Capacitor.isNativePlatform()
+              ? '360p_4'
+              : '480p_4'
+            : Capacitor.isNativePlatform()
+            ? '720p_1'
+            : '720p_2',
         });
       } catch (videoErr) {
         console.warn('[AgoraLiveEngine] Camera capture warning:', videoErr);

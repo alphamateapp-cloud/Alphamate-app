@@ -6125,12 +6125,27 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 		error.code = code;
 		return error;
 	}
-	async getLocalMediaStream(facing = "user", withAudio = true) {
+	async getLocalMediaStream(facing = "user", withAudio = true, adaptiveGuestProfile = false) {
 		this.facingMode = facing;
 		this.stopLocalMediaStream();
 		if (typeof navigator === "undefined" || !navigator.mediaDevices?.getUserMedia) throw this.createTypedMediaError("MEDIA_UNAVAILABLE", "Camera and microphone are unavailable in this browser context. Open the app over HTTPS with media permissions enabled.");
+		const isAndroidNative = Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android";
 		const constraints = {
-			video: Capacitor.isNativePlatform() && Capacitor.getPlatform() === "android" ? {
+			video: adaptiveGuestProfile ? {
+				facingMode: { ideal: facing },
+				width: {
+					ideal: 480,
+					max: 640
+				},
+				height: {
+					ideal: 360,
+					max: 480
+				},
+				frameRate: {
+					ideal: 20,
+					max: 24
+				}
+			} : isAndroidNative ? {
 				facingMode: { ideal: facing },
 				width: {
 					ideal: 720,
@@ -6862,7 +6877,7 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 		return this.enqueueSessionOp(`host-lifecycle:${params.streamId}`, () => this._startSoloLiveHostInternal(params));
 	}
 	async _startSoloLiveHostInternal(params) {
-		const { streamId, hostId, facing = "user", isVideoOn = true, isMicOn = true, onConnectionStateChange, onReconnected, onPublishedEarly } = params;
+		const { streamId, hostId, facing = "user", isVideoOn = true, isMicOn = true, isGuestPublisher = false, onConnectionStateChange, onReconnected, onPublishedEarly } = params;
 		await this._stopHostBroadcastInternal(streamId);
 		this.isVideoPaused = !isVideoOn;
 		this.isMuted = !isMicOn;
@@ -6872,7 +6887,7 @@ var RealtimeSfuStreamingEngine = class RealtimeSfuStreamingEngine {
 		let pc = null;
 		try {
 			stream = (await Promise.all([
-				this.getLocalMediaStream(facing, true),
+				this.getLocalMediaStream(facing, true, isGuestPublisher),
 				this.ensureSfuBackendConfigured(),
 				this.fetchCloudflareTurnCredentials().catch(() => [])
 			]))[0];
@@ -10704,7 +10719,7 @@ var AgoraLiveEngine = class {
 	getApiCandidates() {
 		return rtcEngineManager.getApiCandidates();
 	}
-	async fetchLiveToken(streamId, wantPublish, forceRefresh = false) {
+	async fetchLiveToken(streamId, wantPublish, forceRefresh = false, parentStreamId) {
 		const user = auth.currentUser;
 		if (!user) throw Object.assign(/* @__PURE__ */ new Error("Sign in is required for Agora Live Streaming."), {
 			code: "AUTH_REQUIRED",
@@ -10724,7 +10739,10 @@ var AgoraLiveEngine = class {
 						"Content-Type": "application/json",
 						Authorization: `Bearer ${idToken}`
 					},
-					body: JSON.stringify({ wantPublish }),
+					body: JSON.stringify(parentStreamId ? {
+						wantPublish,
+						parentStreamId
+					} : { wantPublish }),
 					signal: controller?.signal
 				});
 				const text = await response.text().catch(() => "");
@@ -10780,11 +10798,11 @@ var AgoraLiveEngine = class {
 		return target;
 	}
 	async startSoloLiveHost(params) {
-		const { streamId, hostId, facing = "user", isVideoOn = true, isMicOn = true, onConnectionStateChange } = params;
+		const { streamId, hostId, facing = "user", isVideoOn = true, isMicOn = true, parentStreamId, isGuestPublisher = false, onConnectionStateChange } = params;
 		await this.stopHostBroadcast(streamId);
 		onConnectionStateChange?.("connecting");
 		try {
-			const [AgoraRTC, payload] = await Promise.all([this.loadAgoraSdk(), this.fetchLiveToken(streamId, true, false)]);
+			const [AgoraRTC, payload] = await Promise.all([this.loadAgoraSdk(), this.fetchLiveToken(streamId, true, false, parentStreamId)]);
 			const client = AgoraRTC.createClient({
 				mode: "live",
 				codec: "vp8"
@@ -10816,7 +10834,7 @@ var AgoraLiveEngine = class {
 			});
 			client.on("token-privilege-will-expire", () => {
 				if (session.closed) return;
-				this.fetchLiveToken(streamId, true, true).then((fresh) => {
+				this.fetchLiveToken(streamId, true, true, parentStreamId).then((fresh) => {
 					if (!session.closed && fresh?.token) return client.renewToken(fresh.token);
 				}).catch(() => {});
 			});
@@ -10841,7 +10859,7 @@ var AgoraLiveEngine = class {
 			try {
 				localVideoTrack = await AgoraRTC.createCameraVideoTrack({
 					facingMode: facing,
-					encoderConfig: Capacitor.isNativePlatform() ? "720p_1" : "720p_2"
+					encoderConfig: isGuestPublisher ? Capacitor.isNativePlatform() ? "360p_4" : "480p_4" : Capacitor.isNativePlatform() ? "720p_1" : "720p_2"
 				});
 			} catch (videoErr) {
 				console.warn("[AgoraLiveEngine] Camera capture warning:", videoErr);
@@ -11221,6 +11239,8 @@ var LiveRtcRouter = class {
 				facing: params.facing,
 				isVideoOn: params.isVideoOn,
 				isMicOn: params.isMicOn,
+				parentStreamId: params.parentStreamId,
+				isGuestPublisher: params.isGuestPublisher,
 				onConnectionStateChange: params.onConnectionStateChange,
 				onReconnected: (r) => params.onReconnected?.({ stream: r.stream })
 			});
@@ -11259,6 +11279,7 @@ var LiveRtcRouter = class {
 			facing: params.facing,
 			isVideoOn: params.isVideoOn,
 			isMicOn: params.isMicOn,
+			isGuestPublisher: params.isGuestPublisher,
 			onPublishedEarly: (early) => {
 				params.onPublishedEarly?.({
 					sfuSessionId: early.sfuSessionId,

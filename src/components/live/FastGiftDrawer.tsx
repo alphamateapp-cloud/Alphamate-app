@@ -252,31 +252,38 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
 
   if (!isOpen) return null;
 
-  const isPartyMultiSelect = mode === 'party' && Array.isArray(seatedRecipients);
-  const availableRecipients = isPartyMultiSelect ? seatedRecipients || [] : [];
+  const hasMultiSelectRecipients =
+    Array.isArray(seatedRecipients) &&
+    (mode === 'party' || seatedRecipients.length > 0);
+  const availableRecipients = hasMultiSelectRecipients ? seatedRecipients || [] : [];
   const selectedIdSet = new Set(
-    isPartyMultiSelect ? (selectedRecipientIds || []).filter((id) => availableRecipients.some((r) => r.id === id)) : []
+    hasMultiSelectRecipients
+      ? (selectedRecipientIds || []).filter((id) => availableRecipients.some((r) => r.id === id))
+      : []
   );
-  const selectedRecipientsList = isPartyMultiSelect
+  const selectedRecipientsList = hasMultiSelectRecipients
     ? availableRecipients.filter((r) => selectedIdSet.has(r.id))
     : [];
   const selectedCount = selectedRecipientsList.length;
-  const allRecipientsSelected = availableRecipients.length > 0 && selectedCount === availableRecipients.length;
+  const allRecipientsSelected =
+    availableRecipients.length > 0 && selectedCount === availableRecipients.length;
 
   const unitCost = selectedGift.costInCoins ?? selectedGift.coins;
-  const effectiveMultiplier =
-    mode === 'live' ? quantityMultiplier : isPartyMultiSelect ? selectedCount : 1;
+  const effectiveQty = mode === 'live' ? Math.max(1, quantityMultiplier) : 1;
+  const effectiveRecipientCount = hasMultiSelectRecipients ? selectedCount : 1;
+  const effectiveMultiplier = effectiveQty * effectiveRecipientCount;
   const totalCost = unitCost * effectiveMultiplier;
-  const hasValidRecipient = !isPartyMultiSelect || selectedCount > 0 || Boolean(recipientLabel);
+  const hasValidRecipient =
+    !hasMultiSelectRecipients || selectedCount > 0 || Boolean(recipientLabel);
   const canAfford = hasValidRecipient && (totalCost > 0 ? coins >= totalCost : coins >= unitCost);
 
-  const selectedSummaryText = isPartyMultiSelect
+  const selectedSummaryText = hasMultiSelectRecipients
     ? selectedCount === 0
       ? recipientLabel || 'Select recipients'
       : selectedCount === 1
       ? selectedRecipientsList[0].displayName
       : allRecipientsSelected && selectedCount > 2
-      ? `All Seated (${selectedCount})`
+      ? `All (${selectedCount})`
       : `${selectedCount} recipients`
     : recipientLabel || '';
 
@@ -399,8 +406,8 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
           </div>
         </div>
 
-        {/* Party Room Seated Multi-Recipient Selector Bar (replaces Play All / Play One by One) */}
-        {isPartyMultiSelect ? (
+        {/* Seated Multi-Recipient Selector Bar (Party Room & Solo Live Multi-Guest Mode) */}
+        {hasMultiSelectRecipients && (
           <div className="mt-2.5 mb-1.5 rounded-2xl bg-[#1D1338] border border-[#A855F7]/25 px-2.5 py-2">
             <div className="flex items-center justify-between gap-2 mb-1.5">
               <div className="flex items-center gap-1.5 min-w-0">
@@ -413,7 +420,7 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
                     ? 'Tap users below'
                     : selectedCount === 1
                     ? selectedRecipientsList[0].displayName
-                    : `${selectedCount} seated users`}
+                    : `${selectedCount} ${mode === 'live' ? 'participants' : 'seated users'}`}
                 </span>
               </div>
 
@@ -518,9 +525,9 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
               </div>
             )}
           </div>
-        ) : (
-          mode === 'live' &&
-          onChangePlaybackMode && (
+        )}
+
+        {mode === 'live' && onChangePlaybackMode && !hasMultiSelectRecipients && (
             <div className="mt-2.5 mb-1.5 flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-2xl bg-[#1D1338] border border-[#A855F7]/25">
               <span className="text-[10.5px] font-bold text-zinc-300 shrink-0">Playback:</span>
               <div className="grid grid-cols-2 gap-1.5 flex-1">
@@ -552,7 +559,6 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
                 </button>
               </div>
             </div>
-          )
         )}
 
         {/* On-device Gift Animation Cache Bar */}
@@ -628,8 +634,10 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
             <div className="min-w-0">
               <div className="text-xs font-bold text-white truncate">{selectedGift.name}</div>
               <div className="text-[10px] text-amber-300 font-semibold tabular-nums truncate">
-                {isPartyMultiSelect && selectedCount > 1
-                  ? `${selectedCount} × ${unitCost.toLocaleString()} = ${totalCost.toLocaleString()} 💰`
+                {hasMultiSelectRecipients && selectedCount > 1
+                  ? effectiveQty > 1
+                    ? `${selectedCount} × ${effectiveQty} × ${unitCost.toLocaleString()} = ${totalCost.toLocaleString()} 💰`
+                    : `${selectedCount} × ${unitCost.toLocaleString()} = ${totalCost.toLocaleString()} 💰`
                   : `${(totalCost > 0 ? totalCost : unitCost).toLocaleString()} 💰`}
                 {selectedSummaryText ? ` • ${selectedSummaryText}` : ''}
               </div>
@@ -664,7 +672,7 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
               }}
               className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#7928CA] via-[#9333EA] to-[#EC4899] text-white font-bold text-xs shadow-lg active:scale-95 cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
             >
-              {isPartyMultiSelect && selectedCount > 1
+              {hasMultiSelectRecipients && selectedCount > 1
                 ? `Send (${selectedCount})`
                 : 'Send'}
             </button>

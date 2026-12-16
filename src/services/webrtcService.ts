@@ -1256,7 +1256,8 @@ class RealtimeSfuStreamingEngine {
 
   public async getLocalMediaStream(
     facing: 'user' | 'environment' = 'user',
-    withAudio: boolean = true
+    withAudio: boolean = true,
+    adaptiveGuestProfile: boolean = false
   ): Promise<MediaStream> {
     this.facingMode = facing;
     this.stopLocalMediaStream();
@@ -1272,7 +1273,15 @@ class RealtimeSfuStreamingEngine {
       Capacitor.isNativePlatform() && Capacitor.getPlatform() === 'android';
 
     const constraints: MediaStreamConstraints = {
-      video: isAndroidNative
+      video: adaptiveGuestProfile
+        ? {
+            // Adaptive multi-guest profile for smooth 4G/5G 1+8 grid streaming & battery efficiency
+            facingMode: { ideal: facing },
+            width: { ideal: 480, max: 640 },
+            height: { ideal: 360, max: 480 },
+            frameRate: { ideal: 20, max: 24 },
+          }
+        : isAndroidNative
         ? {
             // Mali-G52 / MediaTek Android 11 safe HD profile: avoids 1080p@60fps OES buffer
             // oversubscription and glCopyTexSubImage2D crashes during live video startup.
@@ -2321,6 +2330,7 @@ class RealtimeSfuStreamingEngine {
     facing?: 'user' | 'environment';
     isVideoOn?: boolean;
     isMicOn?: boolean;
+    isGuestPublisher?: boolean;
     onConnectionStateChange?: (state: ConnectionState) => void;
     onReconnected?: (result: SoloLivePublishResult) => void;
     onPublishedEarly?: (result: SoloLivePublishResult) => void;
@@ -2336,6 +2346,7 @@ class RealtimeSfuStreamingEngine {
     facing?: 'user' | 'environment';
     isVideoOn?: boolean;
     isMicOn?: boolean;
+    isGuestPublisher?: boolean;
     onConnectionStateChange?: (state: ConnectionState) => void;
     onReconnected?: (result: SoloLivePublishResult) => void;
     onPublishedEarly?: (result: SoloLivePublishResult) => void;
@@ -2346,6 +2357,7 @@ class RealtimeSfuStreamingEngine {
       facing = 'user',
       isVideoOn = true,
       isMicOn = true,
+      isGuestPublisher = false,
       onConnectionStateChange,
       onReconnected,
       onPublishedEarly,
@@ -2363,7 +2375,7 @@ class RealtimeSfuStreamingEngine {
 
     try {
       const mediaAndConfig = await Promise.all([
-        this.getLocalMediaStream(facing, true),
+        this.getLocalMediaStream(facing, true, isGuestPublisher),
         this.ensureSfuBackendConfigured(),
         this.fetchCloudflareTurnCredentials().catch(() => [] as RTCIceServer[]),
       ]);

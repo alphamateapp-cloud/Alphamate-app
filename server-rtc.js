@@ -676,12 +676,17 @@ export function registerRtcEngineRoutes(
       const uid = req.firebaseUser.uid;
       const idToken = req.firebaseIdToken;
       const wantPublish = Boolean(req.body?.wantPublish);
+      const rawParentStreamId =
+        typeof req.body?.parentStreamId === 'string' ? req.body.parentStreamId.trim() : '';
+      const parentStreamId =
+        rawParentStreamId && isValidResourceId(rawParentStreamId) ? rawParentStreamId : '';
 
-      // Verify Live Stream state & role
-      let streamDoc = await fetchFirestoreDocument('liveStreams', streamId, idToken).catch(() => null);
+      // Verify Live Stream state & role (check parent stream for Solo Live Guests too)
+      const lookupStreamId = parentStreamId || streamId;
+      let streamDoc = await fetchFirestoreDocument('liveStreams', lookupStreamId, idToken).catch(() => null);
       if (!streamDoc && !wantPublish) {
         await new Promise((r) => setTimeout(r, 300));
-        streamDoc = await fetchFirestoreDocument('liveStreams', streamId, idToken).catch(() => null);
+        streamDoc = await fetchFirestoreDocument('liveStreams', lookupStreamId, idToken).catch(() => null);
       }
 
       if (streamDoc) {
@@ -697,9 +702,15 @@ export function registerRtcEngineRoutes(
       }
 
       const hostId = streamDoc?.host?.id || '';
+      const isOwnGuestPublishChannel =
+        Boolean(parentStreamId) &&
+        String(streamId).startsWith('lg_') &&
+        String(streamId).endsWith(`_${uid}`);
       const isHostUser =
-        hostId === uid || (!streamDoc && wantPublish) || streamId === `live_host_${uid}`;
-      const canPublish = wantPublish && isHostUser;
+        hostId === uid ||
+        (!parentStreamId && (!streamDoc && wantPublish)) ||
+        streamId === `live_host_${uid}`;
+      const canPublish = wantPublish && (isHostUser || isOwnGuestPublishChannel);
       const agoraRole = canPublish ? RtcRole.PUBLISHER : RtcRole.SUBSCRIBER;
       const agoraUid = deriveAgoraNumericUid(uid);
       const sanitized = String(streamId).replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 54);

@@ -1,15 +1,15 @@
 const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/giftMediaCache-85JlIBUC.js","assets/rolldown-runtime-DQp2zzRu.js","assets/vendor-capacitor-BGfyiHk1.js","assets/vendor-icons-CXYAPVy5.js","assets/vendor-firebase-Bg6JgUV9.js","assets/firebase-D3HUfyKB.js"])))=>i.map(i=>d[i]);
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
-import { C as Trash2, En as Crown, Kn as Check, L as SlidersVertical, N as Sparkles, O as Swords, P as Smile, Q as Send, S as TrendingUp, Tt as MicOff, Un as ChevronRight, X as Settings, Y as Share2, Zt as Heart, _r as require_react, b as Trophy, c as VolumeX, d as VideoOff, f as Users, g as UserPlus, gn as Eye, i as WifiOff, l as Volume2, ln as Flame, n as X, nn as Gift, nt as RotateCcw, o as WandSparkles, ot as Radio, rt as Reply, sn as FlipHorizontal, t as Zap, u as Video, wt as Mic } from "./vendor-icons-CXYAPVy5.js";
+import { C as Trash2, En as Crown, I as SlidersHorizontal, It as Lock, Kn as Check, L as SlidersVertical, Lt as LockOpen, N as Sparkles, Nn as Clock, O as Swords, P as Smile, Pt as LogOut, Q as Send, S as TrendingUp, Tt as MicOff, Un as ChevronRight, Ut as LayoutGrid, X as Settings, Y as Share2, Zt as Heart, _r as require_react, b as Trophy, c as VolumeX, d as VideoOff, f as Users, g as UserPlus, gn as Eye, i as WifiOff, l as Volume2, ln as Flame, lt as Plus, m as UserX, n as X, nn as Gift, nt as RotateCcw, o as WandSparkles, ot as Radio, rt as Reply, sn as FlipHorizontal, t as Zap, u as Video, vn as ExternalLink, wt as Mic } from "./vendor-icons-CXYAPVy5.js";
 import { a as __vitePreload, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
-import { H as liveRtcRouter, Ht as DEFAULT_AVATAR_URL, Kt as safeImageSrc, Q as p2pStreamingEngine, U as partyRtcRouter, Ut as getHdImageUrl, Vt as audioManager, mt as VIRTUAL_GIFTS, n as useApp, tt as realtimeSocket } from "./AppContext-D4R39dWY.js";
-import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-CValhYCu.js";
+import { H as liveRtcRouter, Ht as DEFAULT_AVATAR_URL, Kt as safeImageSrc, Q as p2pStreamingEngine, U as partyRtcRouter, Ut as getHdImageUrl, Vt as audioManager, mt as VIRTUAL_GIFTS, n as useApp, tt as realtimeSocket } from "./AppContext-BmOi_O-B.js";
+import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-B_mmQave.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
 import { B as joinLiveStreamViewer, Gt as updateLiveStreamFields, Ot as subscribeToLiveStreamMessages, V as leaveLiveStreamViewer, h as deleteLiveStreamFromFirestore, kt as subscribeToLiveStreamViewers, l as auth, m as db, ot as sendLiveStreamMessage } from "./firebase-D3HUfyKB.js";
-import { $ as doc, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
+import { $ as doc, G as runTransaction, I as getDocs, K as setDoc, M as deleteDoc, N as getDoc, Q as collection, Y as writeBatch, q as updateDoc, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-DdJE0hrE.js";
-import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-WKa8EsqZ.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-BrZDDOWu.js";
+import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-CFmg0vsl.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-ea6DRkP6.js";
 import { D as resolveGiftWithOfficialCatalog, c as hydrateGiftMediaCacheIndex, p as syncAdminGiftsCache } from "./giftMediaCache-85JlIBUC.js";
 import { i as GEMINI_ASSISTANT_NAME, t as GEMINI_ASSISTANT_AVATAR } from "./geminiChatService-7okxSZpW.js";
 // src/components/common/NetworkLatencyMonitor.tsx
@@ -1829,6 +1829,1731 @@ var IncomingGuestInvitePopup = ({ invite, onAccept, onReject }) => {
 		})
 	});
 };
+var GUEST_INVITE_TTL_MS = 45e3;
+var GUEST_HEARTBEAT_INTERVAL_MS = 18e3;
+function sanitizeShortString(value, maxLen, fallback = "") {
+	const str = String(value ?? "").trim();
+	if (!str) return fallback;
+	return str.slice(0, maxLen);
+}
+function sanitizeSafeAvatar(value) {
+	return (safeImageSrc(typeof value === "string" ? value : "", "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png") || "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png").slice(0, 2048);
+}
+function shortStableHash(input) {
+	let hash1 = 2166136261;
+	let hash2 = 2654435761;
+	for (let i = 0; i < input.length; i += 1) {
+		const ch = input.charCodeAt(i);
+		hash1 = Math.imul(hash1 ^ ch, 16777619) >>> 0;
+		hash2 = Math.imul(hash2 ^ ch + i, 2246822507) >>> 0;
+	}
+	return `${hash1.toString(36).padStart(6, "0").slice(0, 5)}${hash2.toString(36).padStart(6, "0").slice(0, 5)}`;
+}
+/**
+* Generates a collision-free, Agora/SFU-safe personal publish stream ID for a Solo Live Guest.
+* Format: `lg_<hash10>_<sanitizedUid>` (strictly <= 54 chars and matches `^[a-zA-Z0-9_-]+$`).
+*/
+function buildGuestPublishStreamId(streamId, userId) {
+	const safeUid = String(userId || "guest").replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 36) || "guest";
+	return `lg_${shortStableHash(`${streamId}:${safeUid}`)}_${safeUid}`.slice(0, 54);
+}
+function getGuestSlotDocId(slotIndex) {
+	return `slot_${Math.max(0, Math.min(7, Math.floor(slotIndex)))}`;
+}
+function isInviteEffectivelyPending(invite, nowMs = Date.now()) {
+	if (!invite) return false;
+	return invite.status === "pending" && Number(invite.expiresAtMs || 0) > nowMs;
+}
+/**
+* Real-time subscription to all active Guest slots (`slot_0`..`slot_7`) on a Solo Live stream.
+*/
+function subscribeToLiveGuests(streamId, onUpdate, onError) {
+	if (!streamId) {
+		onUpdate([]);
+		return () => {};
+	}
+	const guestsRef = collection(db, "liveStreams", streamId, "guests");
+	return onSnapshot(guestsRef, (snapshot) => {
+		const list = [];
+		snapshot.forEach((docSnap) => {
+			const data = docSnap.data();
+			if (typeof data.slotIndex !== "number" || !data.userId || !data.publishStreamId) return;
+			list.push({
+				slotIndex: Math.floor(data.slotIndex),
+				streamId: String(data.streamId || streamId),
+				hostId: String(data.hostId || ""),
+				userId: String(data.userId),
+				uniqueId: data.uniqueId ? String(data.uniqueId) : void 0,
+				username: data.username ? String(data.username) : void 0,
+				displayName: String(data.displayName || "Guest"),
+				avatar: data.avatar ? String(data.avatar) : DEFAULT_AVATAR_URL,
+				level: typeof data.level === "number" ? data.level : 1,
+				vipTier: typeof data.vipTier === "number" ? data.vipTier : 0,
+				countryFlag: data.countryFlag ? String(data.countryFlag) : void 0,
+				isVerified: Boolean(data.isVerified),
+				publishStreamId: String(data.publishStreamId),
+				rtcEngine: data.rtcEngine === "agora" || data.rtcEngine === "cloudflare_sfu" ? data.rtcEngine : void 0,
+				sfuSessionId: data.sfuSessionId ? String(data.sfuSessionId) : void 0,
+				agoraChannelName: data.agoraChannelName ? String(data.agoraChannelName) : void 0,
+				publishedTracks: Array.isArray(data.publishedTracks) ? data.publishedTracks : void 0,
+				isMicOn: data.hostMicLocked ? false : Boolean(data.isMicOn),
+				isVideoOn: data.hostCameraLocked ? false : Boolean(data.isVideoOn),
+				hostMicLocked: Boolean(data.hostMicLocked),
+				hostCameraLocked: Boolean(data.hostCameraLocked),
+				spotlightStatus: data.spotlightStatus === "active" || data.spotlightStatus === "requested" ? data.spotlightStatus : "none",
+				spotlightRequestedAtMs: typeof data.spotlightRequestedAtMs === "number" ? data.spotlightRequestedAtMs : void 0,
+				connectionStatus: data.connectionStatus === "connected" || data.connectionStatus === "reconnecting" ? data.connectionStatus : "connecting",
+				giftCoinsReceived: Math.max(0, Number(data.giftCoinsReceived || 0)),
+				joinedAtMs: Number(data.joinedAtMs || Date.now()),
+				lastHeartbeatMs: Number(data.lastHeartbeatMs || Date.now()),
+				updatedAtMs: Number(data.updatedAtMs || Date.now())
+			});
+		});
+		list.sort((a, b) => a.slotIndex - b.slotIndex);
+		onUpdate(list);
+	}, (err) => {
+		console.warn("[LiveGuestService] Guests listener error:", err);
+		onError?.(err);
+	});
+}
+/**
+* Host subscribes to all guest invitations on their stream (for live status tracking).
+*/
+function subscribeToHostGuestInvites(streamId, onUpdate) {
+	if (!streamId) {
+		onUpdate([]);
+		return () => {};
+	}
+	const invitesRef = collection(db, "liveStreams", streamId, "guestInvites");
+	return onSnapshot(invitesRef, (snapshot) => {
+		const list = [];
+		snapshot.forEach((docSnap) => {
+			const data = docSnap.data();
+			if (!data.inviteeId || !data.inviteId) return;
+			list.push({
+				inviteId: String(data.inviteId),
+				streamId: String(data.streamId || streamId),
+				hostId: String(data.hostId || ""),
+				hostName: String(data.hostName || "Host"),
+				hostUniqueId: data.hostUniqueId ? String(data.hostUniqueId) : void 0,
+				hostAvatar: data.hostAvatar ? String(data.hostAvatar) : DEFAULT_AVATAR_URL,
+				roomTitle: data.roomTitle ? String(data.roomTitle) : void 0,
+				inviteeId: String(data.inviteeId),
+				inviteeName: data.inviteeName ? String(data.inviteeName) : void 0,
+				inviteeAvatar: data.inviteeAvatar ? String(data.inviteeAvatar) : DEFAULT_AVATAR_URL,
+				status: data.status || "pending",
+				slotIndex: typeof data.slotIndex === "number" ? data.slotIndex : -1,
+				createdAtMs: Number(data.createdAtMs || Date.now()),
+				expiresAtMs: Number(data.expiresAtMs || 0),
+				updatedAtMs: Number(data.updatedAtMs || Date.now())
+			});
+		});
+		list.sort((a, b) => b.updatedAtMs - a.updatedAtMs);
+		onUpdate(list);
+	}, (err) => {
+		console.warn("[LiveGuestService] Host invites listener error:", err);
+	});
+}
+/**
+* Viewer subscribes strictly to their own single guest invite document (quota-efficient & rule-compliant).
+*/
+function subscribeToMyGuestInvite(streamId, myUserId, onUpdate) {
+	if (!streamId || !myUserId) {
+		onUpdate(null);
+		return () => {};
+	}
+	const inviteRef = doc(db, "liveStreams", streamId, "guestInvites", myUserId);
+	return onSnapshot(inviteRef, (snap) => {
+		if (!snap.exists()) {
+			onUpdate(null);
+			return;
+		}
+		const data = snap.data();
+		if (!data.inviteId || !data.inviteeId) {
+			onUpdate(null);
+			return;
+		}
+		onUpdate({
+			inviteId: String(data.inviteId),
+			streamId: String(data.streamId || streamId),
+			hostId: String(data.hostId || ""),
+			hostName: String(data.hostName || "Host"),
+			hostUniqueId: data.hostUniqueId ? String(data.hostUniqueId) : void 0,
+			hostAvatar: data.hostAvatar ? String(data.hostAvatar) : DEFAULT_AVATAR_URL,
+			roomTitle: data.roomTitle ? String(data.roomTitle) : void 0,
+			inviteeId: String(data.inviteeId),
+			inviteeName: data.inviteeName ? String(data.inviteeName) : void 0,
+			inviteeAvatar: data.inviteeAvatar ? String(data.inviteeAvatar) : DEFAULT_AVATAR_URL,
+			status: data.status || "pending",
+			slotIndex: typeof data.slotIndex === "number" ? data.slotIndex : -1,
+			createdAtMs: Number(data.createdAtMs || Date.now()),
+			expiresAtMs: Number(data.expiresAtMs || 0),
+			updatedAtMs: Number(data.updatedAtMs || Date.now())
+		});
+	}, (err) => {
+		console.warn("[LiveGuestService] Viewer invite listener error:", err);
+	});
+}
+/**
+* Host sends a real-time Guest Invitation to a specific viewer.
+* Guards against: inviting self, already seated guest, duplicate active pending invite, or full stage (8/8).
+*/
+async function sendSoloLiveGuestInvite(params) {
+	const { stream, hostUser, targetUser, currentGuests, preferredSlotIndex } = params;
+	const streamId = stream.id;
+	const targetId = String(targetUser.id || "").trim();
+	const hostId = String(hostUser.id || stream.host?.id || "").trim();
+	if (!streamId || !targetId || !hostId) return {
+		ok: false,
+		reason: "Invalid stream or user."
+	};
+	if (targetId === hostId) return {
+		ok: false,
+		reason: "You cannot invite yourself."
+	};
+	if (currentGuests.some((g) => g.userId === targetId)) return {
+		ok: false,
+		reason: `${targetUser.displayName} is already on the Guest Stage.`
+	};
+	if (currentGuests.length >= 8) return {
+		ok: false,
+		reason: "All 8 Guest video slots are currently full."
+	};
+	const nowMs = Date.now();
+	const inviteRef = doc(db, "liveStreams", streamId, "guestInvites", targetId);
+	const existingSnap = await getDoc(inviteRef);
+	if (existingSnap.exists()) {
+		const existing = existingSnap.data();
+		if (existing.status === "pending" && Number(existing.expiresAtMs || 0) > nowMs) return {
+			ok: false,
+			reason: `${targetUser.displayName} already has a pending invitation.`
+		};
+	}
+	const inviteId = `ginv_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+	const slotIdx = typeof preferredSlotIndex === "number" && preferredSlotIndex >= 0 && preferredSlotIndex < 8 ? Math.floor(preferredSlotIndex) : -1;
+	const invitePayload = {
+		inviteId,
+		streamId,
+		hostId,
+		hostName: sanitizeShortString(hostUser.displayName || stream.host?.displayName, 80, "Host"),
+		hostUniqueId: sanitizeShortString(hostUser.uniqueId || stream.host?.uniqueId || hostId, 80, hostId),
+		hostAvatar: sanitizeSafeAvatar(hostUser.avatar || stream.host?.avatar),
+		roomTitle: sanitizeShortString(stream.title, 120, "Solo Live"),
+		inviteeId: targetId,
+		inviteeName: sanitizeShortString(targetUser.displayName, 80, "Viewer"),
+		inviteeAvatar: sanitizeSafeAvatar(targetUser.avatar),
+		status: "pending",
+		slotIndex: slotIdx,
+		createdAtMs: nowMs,
+		expiresAtMs: nowMs + GUEST_INVITE_TTL_MS,
+		updatedAtMs: nowMs
+	};
+	if (existingSnap.exists()) await updateDoc(inviteRef, {
+		inviteId: invitePayload.inviteId,
+		status: "pending",
+		slotIndex: invitePayload.slotIndex,
+		createdAtMs: invitePayload.createdAtMs,
+		expiresAtMs: invitePayload.expiresAtMs,
+		updatedAtMs: invitePayload.updatedAtMs,
+		hostName: invitePayload.hostName,
+		hostAvatar: invitePayload.hostAvatar,
+		roomTitle: invitePayload.roomTitle,
+		inviteeName: invitePayload.inviteeName,
+		inviteeAvatar: invitePayload.inviteeAvatar
+	});
+	else await setDoc(inviteRef, invitePayload);
+	return {
+		ok: true,
+		invite: invitePayload
+	};
+}
+/**
+* Host cancels an active pending invitation.
+*/
+async function cancelSoloLiveGuestInvite(streamId, inviteeId) {
+	if (!streamId || !inviteeId) return;
+	const inviteRef = doc(db, "liveStreams", streamId, "guestInvites", inviteeId);
+	await updateDoc(inviteRef, {
+		status: "cancelled",
+		updatedAtMs: Date.now()
+	}).catch(() => {});
+}
+/**
+* Viewer rejects or expires an incoming Guest Invitation.
+*/
+async function declineOrExpireGuestInvite(streamId, inviteeId, status) {
+	if (!streamId || !inviteeId) return;
+	const inviteRef = doc(db, "liveStreams", streamId, "guestInvites", inviteeId);
+	await updateDoc(inviteRef, {
+		status,
+		updatedAtMs: Date.now()
+	}).catch(() => {});
+}
+/**
+* Viewer accepts a Guest Invitation using an atomic Firestore transaction across `slot_0`..`slot_7`.
+* Guarantees:
+* - Invite is valid and not expired.
+* - Viewer cannot occupy duplicate slots.
+* - Maximum 8 Guests strictly enforced even under simultaneous accepts.
+*/
+async function acceptSoloLiveGuestInvite(params) {
+	const { streamId, hostId, inviteeUser, preferredSlotIndex, initialRtcEngine } = params;
+	const uid = String(inviteeUser.id || "").trim();
+	if (!streamId || !uid || !hostId) return {
+		ok: false,
+		reason: "Invalid invitation parameters."
+	};
+	const inviteRef = doc(db, "liveStreams", streamId, "guestInvites", uid);
+	const slotRefs = Array.from({ length: 8 }, (_, idx) => doc(db, "liveStreams", streamId, "guests", getGuestSlotDocId(idx)));
+	try {
+		return {
+			ok: true,
+			seat: await runTransaction(db, async (tx) => {
+				const inviteSnap = await tx.get(inviteRef);
+				if (!inviteSnap.exists()) throw new Error("INVITE_NOT_FOUND");
+				const inviteData = inviteSnap.data();
+				const nowMs = Date.now();
+				if (inviteData.status !== "pending") throw new Error("INVITE_NO_LONGER_PENDING");
+				if (Number(inviteData.expiresAtMs || 0) <= nowMs) {
+					tx.update(inviteRef, {
+						status: "expired",
+						updatedAtMs: nowMs
+					});
+					throw new Error("INVITE_EXPIRED");
+				}
+				const slotSnaps = await Promise.all(slotRefs.map((ref) => tx.get(ref)));
+				for (let i = 0; i < slotSnaps.length; i += 1) if (slotSnaps[i].exists()) {
+					const existing = slotSnaps[i].data();
+					if (existing.userId === uid) {
+						tx.update(inviteRef, {
+							status: "accepted",
+							updatedAtMs: nowMs
+						});
+						return existing;
+					}
+				}
+				let chosenSlotIndex = -1;
+				const requestedSlot = typeof preferredSlotIndex === "number" && preferredSlotIndex >= 0 && preferredSlotIndex < 8 ? Math.floor(preferredSlotIndex) : typeof inviteData.slotIndex === "number" && inviteData.slotIndex >= 0 && inviteData.slotIndex < 8 ? Math.floor(inviteData.slotIndex) : -1;
+				if (requestedSlot >= 0 && !slotSnaps[requestedSlot].exists()) chosenSlotIndex = requestedSlot;
+				else for (let i = 0; i < 8; i += 1) if (!slotSnaps[i].exists()) {
+					chosenSlotIndex = i;
+					break;
+				}
+				if (chosenSlotIndex === -1) throw new Error("STAGE_FULL");
+				const publishStreamId = buildGuestPublishStreamId(streamId, uid);
+				const seatDoc = {
+					slotIndex: chosenSlotIndex,
+					streamId,
+					hostId: String(inviteData.hostId || hostId),
+					userId: uid,
+					uniqueId: sanitizeShortString(inviteeUser.uniqueId || uid, 128, uid),
+					username: sanitizeShortString(inviteeUser.username || inviteeUser.displayName, 80, "guest"),
+					displayName: sanitizeShortString(inviteeUser.displayName, 80, "Guest"),
+					avatar: sanitizeSafeAvatar(inviteeUser.avatar),
+					level: Math.max(0, Math.min(200, Number(inviteeUser.level ?? 1))),
+					vipTier: Math.max(0, Math.min(20, Number(inviteeUser.vipTier ?? 0))),
+					...inviteeUser.countryFlag ? { countryFlag: sanitizeShortString(inviteeUser.countryFlag, 16) } : {},
+					isVerified: Boolean(inviteeUser.isVerified),
+					publishStreamId,
+					...initialRtcEngine ? { rtcEngine: initialRtcEngine } : {},
+					isMicOn: true,
+					isVideoOn: true,
+					hostMicLocked: false,
+					hostCameraLocked: false,
+					spotlightStatus: "none",
+					connectionStatus: "connecting",
+					giftCoinsReceived: 0,
+					joinedAtMs: nowMs,
+					lastHeartbeatMs: nowMs,
+					updatedAtMs: nowMs
+				};
+				tx.set(slotRefs[chosenSlotIndex], seatDoc);
+				tx.update(inviteRef, {
+					status: "accepted",
+					updatedAtMs: nowMs
+				});
+				return seatDoc;
+			})
+		};
+	} catch (err) {
+		const code = String(err?.message || "");
+		if (code === "INVITE_EXPIRED") return {
+			ok: false,
+			reason: "This guest invitation has expired."
+		};
+		if (code === "INVITE_NO_LONGER_PENDING" || code === "INVITE_NOT_FOUND") return {
+			ok: false,
+			reason: "This invitation was cancelled or already used."
+		};
+		if (code === "STAGE_FULL") return {
+			ok: false,
+			reason: "All 8 Guest slots are currently occupied."
+		};
+		console.error("[LiveGuestService] Failed to accept guest invite:", err);
+		return {
+			ok: false,
+			reason: "Could not join Guest Stage. Please try again."
+		};
+	}
+}
+/**
+* Seated Guest updates their own media/RTC/heartbeat fields (Firestore rules block overriding Host locks).
+*/
+async function updateOwnGuestSeatState(streamId, slotIndex, updates) {
+	if (!streamId || slotIndex < 0 || slotIndex >= 8) return;
+	const slotRef = doc(db, "liveStreams", streamId, "guests", getGuestSlotDocId(slotIndex));
+	const payload = { updatedAtMs: Date.now() };
+	if (typeof updates.isMicOn === "boolean") payload.isMicOn = updates.isMicOn;
+	if (typeof updates.isVideoOn === "boolean") payload.isVideoOn = updates.isVideoOn;
+	if (typeof updates.publishStreamId === "string") payload.publishStreamId = updates.publishStreamId.slice(0, 64);
+	if (updates.rtcEngine === "agora" || updates.rtcEngine === "cloudflare_sfu") payload.rtcEngine = updates.rtcEngine;
+	if (typeof updates.sfuSessionId === "string") payload.sfuSessionId = updates.sfuSessionId.slice(0, 256);
+	if (typeof updates.agoraChannelName === "string") payload.agoraChannelName = updates.agoraChannelName.slice(0, 96);
+	if (Array.isArray(updates.publishedTracks)) payload.publishedTracks = updates.publishedTracks.slice(0, 4);
+	if (updates.connectionStatus === "connecting" || updates.connectionStatus === "connected" || updates.connectionStatus === "reconnecting") payload.connectionStatus = updates.connectionStatus;
+	if (typeof updates.lastHeartbeatMs === "number") payload.lastHeartbeatMs = updates.lastHeartbeatMs;
+	await updateDoc(slotRef, payload);
+}
+/**
+* Host moderation actions on a seated Guest (server-enforced locks + Spotlight permissions).
+*/
+async function hostControlLiveGuest(streamId, slotIndex, action, allCurrentGuests) {
+	if (!streamId || slotIndex < 0 || slotIndex >= 8) return;
+	const nowMs = Date.now();
+	const slotRef = doc(db, "liveStreams", streamId, "guests", getGuestSlotDocId(slotIndex));
+	if (action === "lock_mute") {
+		await updateDoc(slotRef, {
+			hostMicLocked: true,
+			isMicOn: false,
+			updatedAtMs: nowMs
+		});
+		return;
+	}
+	if (action === "unlock_mute") {
+		await updateDoc(slotRef, {
+			hostMicLocked: false,
+			updatedAtMs: nowMs
+		});
+		return;
+	}
+	if (action === "lock_camera_off") {
+		await updateDoc(slotRef, {
+			hostCameraLocked: true,
+			isVideoOn: false,
+			updatedAtMs: nowMs
+		});
+		return;
+	}
+	if (action === "unlock_camera") {
+		await updateDoc(slotRef, {
+			hostCameraLocked: false,
+			updatedAtMs: nowMs
+		});
+		return;
+	}
+	if (action === "request_spotlight") {
+		const batch = writeBatch(db);
+		if (Array.isArray(allCurrentGuests)) allCurrentGuests.forEach((g) => {
+			if (g.slotIndex !== slotIndex && g.spotlightStatus !== "none") batch.update(doc(db, "liveStreams", streamId, "guests", getGuestSlotDocId(g.slotIndex)), {
+				spotlightStatus: "none",
+				updatedAtMs: nowMs
+			});
+		});
+		batch.update(slotRef, {
+			spotlightStatus: "requested",
+			spotlightRequestedAtMs: nowMs,
+			updatedAtMs: nowMs
+		});
+		await batch.commit();
+		return;
+	}
+	if (action === "remove_spotlight") await updateDoc(slotRef, {
+		spotlightStatus: "none",
+		updatedAtMs: nowMs
+	});
+}
+/**
+* Seated Guest responds to Host's Spotlight Permission Request (or steps down from Spotlight).
+*/
+async function respondToSpotlightRequest(streamId, slotIndex, accept) {
+	if (!streamId || slotIndex < 0 || slotIndex >= 8) return;
+	const slotRef = doc(db, "liveStreams", streamId, "guests", getGuestSlotDocId(slotIndex));
+	await updateDoc(slotRef, {
+		spotlightStatus: accept ? "active" : "none",
+		updatedAtMs: Date.now()
+	});
+}
+/**
+* Removes a Guest from their slot (called by Host removing Guest OR Guest leaving seat).
+*/
+async function removeLiveGuestSlot(streamId, slotIndex) {
+	if (!streamId || slotIndex < 0 || slotIndex >= 8) return;
+	const slotRef = doc(db, "liveStreams", streamId, "guests", getGuestSlotDocId(slotIndex));
+	await deleteDoc(slotRef).catch(() => {});
+}
+/**
+* Cleans up all Guest slots and pending invitations when Host ends Solo Live.
+*/
+async function cleanupLiveGuestsOnStreamEnd(streamId) {
+	if (!streamId) return;
+	try {
+		const [guestsSnap, invitesSnap] = await Promise.all([getDocs(collection(db, "liveStreams", streamId, "guests")), getDocs(collection(db, "liveStreams", streamId, "guestInvites"))]);
+		if (guestsSnap.empty && invitesSnap.empty) return;
+		const batch = writeBatch(db);
+		guestsSnap.forEach((docSnap) => batch.delete(docSnap.ref));
+		invitesSnap.forEach((docSnap) => batch.delete(docSnap.ref));
+		await batch.commit();
+	} catch (err) {
+		console.warn("[LiveGuestService] End-stream guest cleanup failed:", err);
+	}
+}
+/**
+* Atomically increments the live received gift coin counter for either the Host or a seated Guest.
+* Distinct from user wallet balance — reflects total gift coins received during this Live session.
+*/
+async function incrementLiveParticipantGiftCoins(params) {
+	const { streamId, hostId, recipientId, guests, deltaCoins } = params;
+	const safeDelta = Math.max(0, Math.floor(Number(deltaCoins || 0)));
+	if (!streamId || !recipientId || safeDelta <= 0) return;
+	try {
+		if (recipientId === hostId) {
+			await updateDoc(doc(db, "liveStreams", streamId), {
+				hostGiftCoinsReceived: increment(safeDelta),
+				updatedAt: (/* @__PURE__ */ new Date()).toISOString()
+			});
+			return;
+		}
+		const guestSeat = guests.find((g) => g.userId === recipientId);
+		if (guestSeat) await updateDoc(doc(db, "liveStreams", streamId, "guests", getGuestSlotDocId(guestSeat.slotIndex)), {
+			giftCoinsReceived: increment(safeDelta),
+			updatedAtMs: Date.now()
+		});
+	} catch (err) {
+		console.warn("[LiveGuestService] Failed to increment participant gift coin counter:", err);
+	}
+}
+// src/hooks/useMultiGuestRtc.ts
+/**
+* Manages simultaneous remote RTC subscriptions for up to 8 Solo Live Guests.
+*
+* Isolation Guarantees:
+* - Always passes `preserveLocalHostStream: true` so the Host broadcast (or a seated Guest's own
+*   upstream video/audio) is NEVER interrupted.
+* - Never subscribes to the local user's own `publishStreamId` (prevents audio echo/feedback).
+* - Automatically cleans up stale subscriptions when a Guest leaves, is removed, or reconnects
+*   with a new SFU session ID.
+* - One Guest's network failure stays completely isolated to that Guest's tile.
+*/
+function useMultiGuestRtc(params) {
+	const { enabled, guests, currentUserId } = params;
+	const [remoteStreamsByUserId, setRemoteStreamsByUserId] = (0, import_react.useState)({});
+	const [connectionStatesByUserId, setConnectionStatesByUserId] = (0, import_react.useState)({});
+	const [trackTick, setTrackTick] = (0, import_react.useState)(0);
+	const activeSubsRef = (0, import_react.useRef)(/* @__PURE__ */ new Map());
+	(0, import_react.useEffect)(() => {
+		if (!enabled) {
+			const entries = Array.from(activeSubsRef.current.values());
+			activeSubsRef.current.clear();
+			entries.forEach((entry) => {
+				entry.cancelled = true;
+				liveRtcRouter.unsubscribeFromRemoteBroadcast(entry.publishStreamId).catch(() => {});
+			});
+			setRemoteStreamsByUserId({});
+			setConnectionStatesByUserId({});
+			return;
+		}
+		const desiredByUserId = /* @__PURE__ */ new Map();
+		guests.forEach((guest) => {
+			if (!guest.userId || !guest.publishStreamId) return;
+			if (currentUserId && guest.userId === currentUserId) return;
+			const hasAgora = guest.rtcEngine === "agora" || typeof guest.sfuSessionId === "string" && guest.sfuSessionId.startsWith("agora:");
+			const hasSfu = Boolean(guest.sfuSessionId && guest.publishedTracks && guest.publishedTracks.length > 0);
+			if (!hasAgora && !hasSfu) return;
+			const sessionKey = `${guest.publishStreamId}|${guest.rtcEngine || ""}|${guest.sfuSessionId || ""}|${guest.publishedTracks?.length || 0}`;
+			desiredByUserId.set(guest.userId, {
+				guest,
+				sessionKey
+			});
+		});
+		const toRemove = [];
+		activeSubsRef.current.forEach((entry, userId) => {
+			const desired = desiredByUserId.get(userId);
+			if (!desired || desired.sessionKey !== entry.sessionKey) {
+				entry.cancelled = true;
+				toRemove.push(userId);
+				liveRtcRouter.unsubscribeFromRemoteBroadcast(entry.publishStreamId).catch(() => {});
+			}
+		});
+		if (toRemove.length > 0) {
+			toRemove.forEach((uid) => activeSubsRef.current.delete(uid));
+			setRemoteStreamsByUserId((prev) => {
+				const next = { ...prev };
+				let changed = false;
+				toRemove.forEach((uid) => {
+					if (uid in next) {
+						delete next[uid];
+						changed = true;
+					}
+				});
+				return changed ? next : prev;
+			});
+			setConnectionStatesByUserId((prev) => {
+				const next = { ...prev };
+				let changed = false;
+				toRemove.forEach((uid) => {
+					if (uid in next) {
+						delete next[uid];
+						changed = true;
+					}
+				});
+				return changed ? next : prev;
+			});
+		}
+		desiredByUserId.forEach(({ guest, sessionKey }, userId) => {
+			if (activeSubsRef.current.has(userId)) return;
+			const entry = {
+				publishStreamId: guest.publishStreamId,
+				sessionKey,
+				userId,
+				cancelled: false
+			};
+			activeSubsRef.current.set(userId, entry);
+			setConnectionStatesByUserId((prev) => ({
+				...prev,
+				[userId]: "connecting"
+			}));
+			liveRtcRouter.subscribeToRemoteBroadcast(guest.publishStreamId, {
+				id: guest.userId,
+				displayName: guest.displayName,
+				avatar: guest.avatar
+			}, {
+				rtcEngine: guest.rtcEngine,
+				sfuSessionId: guest.sfuSessionId,
+				publishedTracks: guest.publishedTracks,
+				isVideoOn: guest.isVideoOn && !guest.hostCameraLocked,
+				isMicOn: guest.isMicOn && !guest.hostMicLocked,
+				preserveLocalHostStream: true,
+				onConnectionStateChange: (state) => {
+					if (entry.cancelled) return;
+					setConnectionStatesByUserId((prev) => prev[userId] === state ? prev : {
+						...prev,
+						[userId]: state
+					});
+				},
+				onStreamReconnected: (reconnectedStream) => {
+					if (entry.cancelled) return;
+					setRemoteStreamsByUserId((prev) => ({
+						...prev,
+						[userId]: reconnectedStream
+					}));
+					setTrackTick((t) => t + 1);
+				},
+				onTrackAdded: (_track, updatedStream) => {
+					if (entry.cancelled) return;
+					setRemoteStreamsByUserId((prev) => ({
+						...prev,
+						[userId]: updatedStream
+					}));
+					setTrackTick((t) => t + 1);
+				}
+			}).then((res) => {
+				if (entry.cancelled) {
+					liveRtcRouter.unsubscribeFromRemoteBroadcast(guest.publishStreamId).catch(() => {});
+					return;
+				}
+				setRemoteStreamsByUserId((prev) => ({
+					...prev,
+					[userId]: res.stream
+				}));
+				setConnectionStatesByUserId((prev) => ({
+					...prev,
+					[userId]: "connected"
+				}));
+				setTrackTick((t) => t + 1);
+			}).catch((err) => {
+				if (entry.cancelled) return;
+				console.warn(`[MultiGuestRTC] Failed to subscribe to guest ${guest.displayName}:`, err);
+				setConnectionStatesByUserId((prev) => ({
+					...prev,
+					[userId]: "failed"
+				}));
+				activeSubsRef.current.delete(userId);
+			});
+		});
+	}, [
+		enabled,
+		guests,
+		currentUserId
+	]);
+	(0, import_react.useEffect)(() => {
+		return () => {
+			const entries = Array.from(activeSubsRef.current.values());
+			activeSubsRef.current.clear();
+			entries.forEach((entry) => {
+				entry.cancelled = true;
+				liveRtcRouter.unsubscribeFromRemoteBroadcast(entry.publishStreamId).catch(() => {});
+			});
+		};
+	}, []);
+	return {
+		remoteStreamsByUserId,
+		connectionStatesByUserId,
+		trackTick
+	};
+}
+// src/components/live/SoloLiveGuestStage.tsx
+function formatCompactCoins(val) {
+	const n = Math.max(0, Math.floor(Number(val || 0)));
+	if (n >= 1e6) return `${(n / 1e6).toFixed(1)}M`;
+	if (n >= 1e4) return `${(n / 1e3).toFixed(1)}K`;
+	return n.toLocaleString();
+}
+var ParticipantVideoTile = import_react.memo(({ tile, variant, trackTick, isRoomAudioMuted, isCurrentUserHost, onTapGift, onTapTile, onHostRemoveSpotlight }) => {
+	const videoRef = (0, import_react.useRef)(null);
+	const audioRef = (0, import_react.useRef)(null);
+	const hasLiveVideoTrack = Boolean(tile.mediaStream && tile.mediaStream.getVideoTracks().some((t) => t.readyState === "live" && t.enabled !== false));
+	const showVideo = tile.isVideoOn && !tile.hostCameraLocked && Boolean(tile.mediaStream) && hasLiveVideoTrack;
+	(0, import_react.useEffect)(() => {
+		const videoEl = videoRef.current;
+		if (!videoEl) return;
+		if (tile.mediaStream && showVideo) {
+			if (videoEl.srcObject !== tile.mediaStream) videoEl.srcObject = tile.mediaStream;
+			videoEl.muted = true;
+			const p = videoEl.play();
+			if (p && typeof p.catch === "function") p.catch(() => {});
+		} else videoEl.srcObject = null;
+	}, [
+		tile.mediaStream,
+		showVideo,
+		trackTick
+	]);
+	const shouldPlayRemoteGuestAudio = !tile.isHost && !tile.isLocalSelf && Boolean(tile.mediaStream) && tile.isMicOn && !tile.hostMicLocked;
+	(0, import_react.useEffect)(() => {
+		const audioEl = audioRef.current;
+		if (!audioEl) return;
+		if (shouldPlayRemoteGuestAudio && tile.mediaStream) {
+			if (audioEl.srcObject !== tile.mediaStream) audioEl.srcObject = tile.mediaStream;
+			audioEl.muted = isRoomAudioMuted;
+			audioEl.volume = 1;
+			const p = audioEl.play();
+			if (p && typeof p.catch === "function") p.catch(() => {});
+		} else {
+			audioEl.muted = true;
+			audioEl.srcObject = null;
+		}
+	}, [
+		shouldPlayRemoteGuestAudio,
+		tile.mediaStream,
+		isRoomAudioMuted,
+		trackTick
+	]);
+	const isCompact = variant === "compact";
+	const isMain = variant === "main";
+	const safeAvatar = getHdImageUrl(safeImageSrc(tile.avatar, DEFAULT_AVATAR_URL), DEFAULT_AVATAR_URL);
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		onClick: onTapTile,
+		className: `relative w-full h-full overflow-hidden rounded-xl bg-[#140A29] select-none cursor-pointer group ${tile.isSpotlight ? "ring-2 ring-amber-400 shadow-[0_0_20px_rgba(251,191,36,0.35)]" : tile.isHost ? "ring-1 ring-[#EC4899]/60 shadow-[0_0_12px_rgba(236,72,153,0.2)]" : tile.isLocalSelf ? "ring-1 ring-cyan-400/70" : "ring-1 ring-white/15"}`,
+		children: [
+			!tile.isHost && !tile.isLocalSelf && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("audio", {
+				ref: audioRef,
+				autoPlay: true,
+				playsInline: true,
+				className: "hidden"
+			}),
+			showVideo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
+				ref: videoRef,
+				autoPlay: true,
+				playsInline: true,
+				muted: true,
+				className: `w-full h-full object-cover ${tile.isMirrored ? "scale-x-[-1]" : ""}`,
+				style: tile.videoFilterStyle
+			}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "w-full h-full relative flex flex-col items-center justify-center bg-gradient-to-br from-[#231047] via-[#130829] to-[#0B0518]",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+					src: safeAvatar,
+					alt: "",
+					"aria-hidden": "true",
+					className: "absolute inset-0 w-full h-full object-cover opacity-20 blur-md scale-110 pointer-events-none"
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "relative z-10 flex flex-col items-center justify-center gap-1 px-1",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: `rounded-full p-[1.5px] ${tile.isHost ? "bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-500" : tile.isSpotlight ? "bg-gradient-to-tr from-amber-300 to-orange-500" : "bg-gradient-to-tr from-purple-500 to-cyan-400"}`,
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+								src: safeAvatar,
+								alt: tile.displayName,
+								referrerPolicy: "no-referrer",
+								onError: (e) => {
+									const img = e.currentTarget;
+									if (img.dataset.fallbackApplied === "1") return;
+									img.dataset.fallbackApplied = "1";
+									img.src = DEFAULT_AVATAR_URL;
+								},
+								className: `rounded-full object-cover bg-[#120826] ${isCompact ? "w-9 h-9" : isMain ? "w-16 h-16" : "w-14 h-14"}`
+							})
+						}),
+						(!tile.isVideoOn || tile.hostCameraLocked) && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-black/65 border border-white/10 text-[8px] font-bold text-zinc-300",
+							children: tile.hostCameraLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-2 h-2 text-rose-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isCompact ? "Cam Lock" : "Camera Locked" })] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoOff, { className: "w-2 h-2 text-zinc-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isCompact ? "Cam Off" : "Camera Off" })] })
+						}),
+						tile.isVideoOn && !tile.hostCameraLocked && !hasLiveVideoTrack && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "text-[8px] font-semibold text-purple-200/80 animate-pulse",
+							children: tile.connectionState === "failed" ? "Reconnecting…" : "Connecting…"
+						})
+					]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-x-0 top-0 h-8 bg-gradient-to-b from-black/70 to-transparent pointer-events-none" }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "absolute inset-x-0 bottom-0 h-12 bg-gradient-to-t from-black/85 via-black/45 to-transparent pointer-events-none" }),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "absolute top-1 left-1 right-1 z-20 flex items-start justify-between gap-1 pointer-events-none",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-1 min-w-0 flex-wrap",
+					children: [tile.isHost ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "px-1.5 py-0.5 rounded-md bg-gradient-to-r from-amber-500 to-pink-500 text-black text-[8px] font-black flex items-center gap-0.5 shadow",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Crown, { className: "w-2.5 h-2.5 fill-current" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "HOST" })]
+					}) : tile.isSpotlight ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "px-1.5 py-0.5 rounded-md bg-gradient-to-r from-amber-400 to-orange-500 text-black text-[8px] font-black flex items-center gap-0.5 shadow",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sparkles, { className: "w-2.5 h-2.5 fill-current" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "SPOTLIGHT" })]
+					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: "px-1 py-0.5 rounded bg-black/55 border border-white/15 text-[7.5px] font-black text-zinc-200",
+						children: ["#", typeof tile.slotIndex === "number" ? tile.slotIndex + 1 : 1]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+						className: `px-1.5 py-0.5 rounded-full bg-black/65 border border-amber-400/35 text-amber-300 font-black tabular-nums flex items-center gap-0.5 ${isCompact ? "text-[7.5px]" : "text-[9px]"}`,
+						title: "Gift coins received in this live",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "🪙" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: formatCompactCoins(tile.giftCoinsReceived) })]
+					})]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "flex items-center gap-1 shrink-0 pointer-events-auto",
+					children: [
+						isCurrentUserHost && tile.isSpotlight && onHostRemoveSpotlight && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+							type: "button",
+							onClick: (e) => {
+								e.stopPropagation();
+								onHostRemoveSpotlight();
+							},
+							title: "Remove Spotlight (return to Guest Grid)",
+							className: "px-1.5 py-0.5 rounded-md bg-amber-500/90 hover:bg-amber-400 text-black text-[8px] font-black cursor-pointer shadow",
+							children: "Grid"
+						}),
+						tile.connectionState === "failed" && !tile.isLocalSelf && !tile.isHost && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "w-4 h-4 rounded-full bg-rose-600/90 text-white flex items-center justify-center",
+							title: "Guest connection unstable",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(WifiOff, { className: "w-2.5 h-2.5" })
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: `rounded-full flex items-center justify-center border ${isCompact ? "w-4 h-4" : "w-5 h-5"} ${tile.hostMicLocked ? "bg-rose-600/95 border-rose-300 text-white" : !tile.isMicOn ? "bg-black/75 border-rose-500/50 text-rose-400" : "bg-emerald-500/85 border-emerald-200/60 text-black"}`,
+							title: tile.hostMicLocked ? "Microphone Locked by Host" : tile.isMicOn ? "Microphone Live" : "Microphone Muted",
+							children: tile.hostMicLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: isCompact ? "w-2 h-2" : "w-2.5 h-2.5" }) : tile.isMicOn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: isCompact ? "w-2 h-2" : "w-2.5 h-2.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: isCompact ? "w-2 h-2" : "w-2.5 h-2.5" })
+						}),
+						isCurrentUserHost && !tile.isHost && !isCompact && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "w-5 h-5 rounded-full bg-black/65 border border-purple-400/50 text-purple-200 flex items-center justify-center",
+							title: "Tap to manage Guest",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SlidersHorizontal, { className: "w-2.5 h-2.5" })
+						})
+					]
+				})]
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "absolute inset-x-1 bottom-1 z-20 flex items-end justify-between gap-1",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "min-w-0 flex-1 pointer-events-none",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-1 min-w-0",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: `font-extrabold text-white truncate drop-shadow ${isCompact ? "text-[8.5px] leading-tight" : "text-[10.5px] leading-tight"}`,
+								children: tile.displayName
+							}), tile.isLocalSelf && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[7px] font-black px-1 rounded bg-cyan-500/80 text-black shrink-0",
+								children: "YOU"
+							})]
+						}),
+						!isCompact && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-1 mt-0.5 flex-wrap",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LevelBadgeIcon, {
+									level: tile.level,
+									size: "xs"
+								}),
+								tile.vipTier > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "px-1 py-[1px] rounded bg-purple-600/80 border border-purple-300/40 text-[7px] font-black text-white",
+									children: ["VIP ", tile.vipTier]
+								}),
+								isMain && tile.uniqueId && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+									className: "text-[8px] font-mono text-zinc-300/90 truncate max-w-[90px]",
+									children: ["ID:", tile.uniqueId]
+								})
+							]
+						}),
+						isCompact && (tile.vipTier > 0 || tile.level > 0) && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-1 mt-0.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-[7px] font-black px-1 rounded bg-purple-900/85 text-purple-200 border border-purple-400/30",
+								children: ["Lv.", tile.level]
+							}), tile.vipTier > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "text-[7px] font-black px-1 rounded bg-amber-500/80 text-black",
+								children: ["V", tile.vipTier]
+							})]
+						})
+					]
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+					type: "button",
+					onClick: (e) => {
+						e.stopPropagation();
+						onTapGift();
+					},
+					title: `Send Gift to ${tile.displayName}`,
+					"aria-label": `Send Gift to ${tile.displayName}`,
+					className: `shrink-0 rounded-full bg-gradient-to-tr from-[#7928CA] via-[#EC4899] to-amber-400 text-white flex items-center justify-center shadow-md border border-white/25 hover:brightness-110 active:scale-90 transition-transform cursor-pointer ${isCompact ? "w-5 h-5" : "w-6 h-6"}`,
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Gift, { className: isCompact ? "w-2.5 h-2.5" : "w-3 h-3" })
+				})]
+			})
+		]
+	});
+});
+/**
+* Dynamic 1-to-9 Participant Solo Live Guest Stage.
+* Strictly renders inside the upper 50% (`h-[50vh]`) area below the top header so comments (lower 35%)
+* and Host/Guest bottom action bars are NEVER overlapped or pushed off screen.
+*
+* Layouts:
+* - Layout A (1 Host + 1 Guest = 2): 50/50 side-by-side 1v1 split
+* - Layout B (1 Host + 2 Guests = 3): Prominent Main section + 2 stacked balanced Guest sections
+* - Layout C (1 Host + 3 Guests = 4): Clean 2x2 equal grid
+* - Layout D (1 Host + 4..8 Guests = 5..9): Prominent Main section + 8-slot (4x2) compact Guest Grid with empty slot placeholders
+*/
+var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicOn, hostIsMirrored, hostVideoFilterStyle, hostGiftCoinsReceived, guests, currentUserId, isCurrentUserHost, myLocalGuestStream, myLocalGuestFacing, remoteGuestStreamsByUserId, remoteGuestConnStates, trackTick, isRoomAudioMuted, onTapGiftParticipant, onTapParticipantProfile, onHostManageGuest, onHostRemoveSpotlight, onHostTapEmptySlot }) => {
+	const hostTile = {
+		id: hostUser.id,
+		uniqueId: hostUser.uniqueId || hostUser.id,
+		displayName: hostUser.displayName || "Host",
+		avatar: hostUser.avatar || "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png",
+		level: Math.max(0, Number(hostUser.level ?? 1)),
+		vipTier: Math.max(0, Number(hostUser.vipTier ?? 0)),
+		isHost: true,
+		isLocalSelf: isCurrentUserHost,
+		isSpotlight: false,
+		isSpotlightRequested: false,
+		mediaStream: hostVideoStream,
+		isVideoOn: hostIsVideoOn,
+		isMicOn: hostIsMicOn,
+		hostMicLocked: false,
+		hostCameraLocked: false,
+		giftCoinsReceived: hostGiftCoinsReceived,
+		isMirrored: hostIsMirrored,
+		videoFilterStyle: hostVideoFilterStyle
+	};
+	const guestTiles = guests.map((g) => {
+		const isSelf = Boolean(currentUserId && g.userId === currentUserId);
+		const stream = isSelf ? myLocalGuestStream : remoteGuestStreamsByUserId[g.userId] || null;
+		return {
+			id: g.userId,
+			uniqueId: g.uniqueId || g.userId,
+			displayName: g.displayName || "Guest",
+			avatar: g.avatar || "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png",
+			level: Math.max(0, Number(g.level ?? 1)),
+			vipTier: Math.max(0, Number(g.vipTier ?? 0)),
+			isHost: false,
+			isLocalSelf: isSelf,
+			isSpotlight: g.spotlightStatus === "active",
+			isSpotlightRequested: g.spotlightStatus === "requested",
+			slotIndex: g.slotIndex,
+			guestSeat: g,
+			mediaStream: stream,
+			isVideoOn: g.isVideoOn && !g.hostCameraLocked,
+			isMicOn: g.isMicOn && !g.hostMicLocked,
+			hostMicLocked: g.hostMicLocked,
+			hostCameraLocked: g.hostCameraLocked,
+			giftCoinsReceived: g.giftCoinsReceived,
+			isMirrored: isSelf && myLocalGuestFacing === "user",
+			connectionState: isSelf ? "connected" : remoteGuestConnStates[g.userId]
+		};
+	});
+	const spotlightTile = guestTiles.find((t) => t.isSpotlight) || null;
+	const mainTile = spotlightTile || hostTile;
+	const secondaryTiles = spotlightTile ? [hostTile, ...guestTiles.filter((t) => t.id !== spotlightTile.id)] : guestTiles;
+	const guestCount = guestTiles.length;
+	const handleTileTap = (tile) => {
+		if (isCurrentUserHost && tile.guestSeat) {
+			onHostManageGuest(tile.guestSeat);
+			return;
+		}
+		onTapParticipantProfile({
+			id: tile.id,
+			displayName: tile.displayName,
+			avatar: tile.avatar,
+			uniqueId: tile.uniqueId,
+			level: tile.level,
+			vipTier: tile.vipTier,
+			isHost: tile.isHost
+		});
+	};
+	const handleGiftTap = (tile) => {
+		onTapGiftParticipant({
+			id: tile.id,
+			displayName: tile.displayName,
+			avatar: tile.avatar,
+			uniqueId: tile.uniqueId,
+			level: tile.level,
+			vipTier: tile.vipTier,
+			isHost: tile.isHost
+		});
+	};
+	const guestBySlotIndex = /* @__PURE__ */ new Map();
+	if (guestCount >= 4) {
+		if (spotlightTile) guestTiles.forEach((gt) => {
+			if (gt.id === spotlightTile.id && typeof gt.slotIndex === "number") guestBySlotIndex.set(gt.slotIndex, hostTile);
+			else if (typeof gt.slotIndex === "number") guestBySlotIndex.set(gt.slotIndex, gt);
+		});
+		else guestTiles.forEach((gt) => {
+			if (typeof gt.slotIndex === "number") guestBySlotIndex.set(gt.slotIndex, gt);
+		});
+	}
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+		className: "w-full h-full px-1.5 pt-1 pb-1 flex flex-col gap-1.5 bg-[#090414]/90",
+		children: [
+			guestCount === 1 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "grid grid-cols-2 gap-1.5 w-full h-full",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ParticipantVideoTile, {
+					tile: mainTile,
+					variant: "split",
+					trackTick,
+					isRoomAudioMuted,
+					isCurrentUserHost,
+					onTapGift: () => handleGiftTap(mainTile),
+					onTapTile: () => handleTileTap(mainTile),
+					onHostRemoveSpotlight: mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat) : void 0
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ParticipantVideoTile, {
+					tile: secondaryTiles[0],
+					variant: "split",
+					trackTick,
+					isRoomAudioMuted,
+					isCurrentUserHost,
+					onTapGift: () => handleGiftTap(secondaryTiles[0]),
+					onTapTile: () => handleTileTap(secondaryTiles[0])
+				})]
+			}),
+			guestCount === 2 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "grid grid-cols-12 gap-1.5 w-full h-full",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "col-span-7 h-full min-h-0",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ParticipantVideoTile, {
+						tile: mainTile,
+						variant: "main",
+						trackTick,
+						isRoomAudioMuted,
+						isCurrentUserHost,
+						onTapGift: () => handleGiftTap(mainTile),
+						onTapTile: () => handleTileTap(mainTile),
+						onHostRemoveSpotlight: mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat) : void 0
+					})
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "col-span-5 h-full min-h-0 grid grid-rows-2 gap-1.5",
+					children: secondaryTiles.slice(0, 2).map((tile) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "min-h-0 h-full",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ParticipantVideoTile, {
+							tile,
+							variant: "grid",
+							trackTick,
+							isRoomAudioMuted,
+							isCurrentUserHost,
+							onTapGift: () => handleGiftTap(tile),
+							onTapTile: () => handleTileTap(tile)
+						})
+					}, tile.id))
+				})]
+			}),
+			guestCount === 3 && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "grid grid-cols-2 grid-rows-2 gap-1.5 w-full h-full",
+				children: [mainTile, ...secondaryTiles.slice(0, 3)].map((tile) => /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "min-h-0 h-full",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ParticipantVideoTile, {
+						tile,
+						variant: "grid",
+						trackTick,
+						isRoomAudioMuted,
+						isCurrentUserHost,
+						onTapGift: () => handleGiftTap(tile),
+						onTapTile: () => handleTileTap(tile),
+						onHostRemoveSpotlight: tile.isSpotlight && tile.guestSeat ? () => onHostRemoveSpotlight(tile.guestSeat) : void 0
+					})
+				}, tile.id))
+			}),
+			guestCount >= 4 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "flex flex-col gap-1.5 w-full h-full min-h-0",
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "h-[48%] w-full min-h-0 shrink-0",
+					children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ParticipantVideoTile, {
+						tile: mainTile,
+						variant: "main",
+						trackTick,
+						isRoomAudioMuted,
+						isCurrentUserHost,
+						onTapGift: () => handleGiftTap(mainTile),
+						onTapTile: () => handleTileTap(mainTile),
+						onHostRemoveSpotlight: mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat) : void 0
+					})
+				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "flex-1 min-h-0 grid grid-cols-4 grid-rows-2 gap-1",
+					children: Array.from({ length: 8 }, (_, slotIdx) => {
+						const occupiedTile = guestBySlotIndex.get(slotIdx);
+						if (occupiedTile) return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "min-h-0 h-full",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ParticipantVideoTile, {
+								tile: occupiedTile,
+								variant: "compact",
+								trackTick,
+								isRoomAudioMuted,
+								isCurrentUserHost,
+								onTapGift: () => handleGiftTap(occupiedTile),
+								onTapTile: () => handleTileTap(occupiedTile)
+							})
+						}, `slot-${slotIdx}-${occupiedTile.id}`);
+						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: !isCurrentUserHost,
+							onClick: () => isCurrentUserHost && onHostTapEmptySlot(slotIdx),
+							className: `w-full h-full rounded-xl border border-dashed flex flex-col items-center justify-center gap-0.5 transition-all ${isCurrentUserHost ? "border-purple-400/40 bg-[#1A0E34]/80 hover:bg-[#26144D] hover:border-pink-400/60 cursor-pointer active:scale-95" : "border-white/10 bg-[#120926]/65 cursor-default"}`,
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: `w-6 h-6 rounded-full flex items-center justify-center ${isCurrentUserHost ? "bg-gradient-to-tr from-[#7928CA]/40 to-[#EC4899]/40 text-pink-300 border border-pink-400/30" : "bg-white/5 text-zinc-500"}`,
+								children: isCurrentUserHost ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserPlus, { className: "w-3 h-3" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Plus, { className: "w-3 h-3" })
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[7.5px] font-bold text-zinc-400",
+								children: isCurrentUserHost ? `Invite #${slotIdx + 1}` : `Slot ${slotIdx + 1}`
+							})]
+						}, `empty-slot-${slotIdx}`);
+					})
+				})]
+			})
+		]
+	});
+};
+// src/components/live/SoloLiveGuestModals.tsx
+var ViewerIncomingGuestInvitePopup = ({ invite, accepting, onAccept, onReject, onExpire }) => {
+	const [secondsLeft, setSecondsLeft] = (0, import_react.useState)(0);
+	(0, import_react.useEffect)(() => {
+		if (!invite || invite.status !== "pending") {
+			setSecondsLeft(0);
+			return;
+		}
+		const update = () => {
+			const remaining = Math.max(0, Math.ceil((invite.expiresAtMs - Date.now()) / 1e3));
+			setSecondsLeft(remaining);
+			if (remaining <= 0) onExpire(invite);
+		};
+		update();
+		const timer = window.setInterval(update, 500);
+		return () => window.clearInterval(timer);
+	}, [invite, onExpire]);
+	if (!invite || invite.status !== "pending" || secondsLeft <= 0) return null;
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		className: "fixed inset-0 z-[70] bg-black/75 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "w-full max-w-sm rounded-3xl bg-gradient-to-b from-[#1E103B] to-[#120826] border border-pink-500/40 shadow-[0_0_40px_rgba(236,72,153,0.3)] overflow-hidden",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "h-1.5 w-full bg-gradient-to-r from-[#7928CA] via-[#EC4899] to-cyan-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "p-5 flex flex-col items-center text-center",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-pink-500/20 border border-pink-400/40 text-pink-200 text-[10px] font-black tracking-wide mb-3",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3.5 h-3.5 text-pink-400" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "SOLO LIVE GUEST INVITATION" }),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "ml-1 px-1.5 py-0.5 rounded-full bg-black/40 text-amber-300 tabular-nums",
+								children: [secondsLeft, "s"]
+							})
+						]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "relative mb-3",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+							className: "w-20 h-20 rounded-full p-[2.5px] bg-gradient-to-tr from-amber-400 via-pink-500 to-cyan-400 shadow-lg",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+								src: safeImageSrc(invite.hostAvatar, DEFAULT_AVATAR_URL),
+								alt: invite.hostName,
+								referrerPolicy: "no-referrer",
+								onError: (e) => {
+									const img = e.currentTarget;
+									if (img.dataset.fallbackApplied === "1") return;
+									img.dataset.fallbackApplied = "1";
+									img.src = DEFAULT_AVATAR_URL;
+								},
+								className: "w-full h-full rounded-full object-cover bg-[#120826]"
+							})
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+							className: "absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 text-black flex items-center justify-center border-2 border-[#120826] shadow",
+							children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Crown, { className: "w-3.5 h-3.5 fill-current" })
+						})]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h3", {
+						className: "text-base font-black text-white",
+						children: invite.hostName
+					}),
+					invite.hostUniqueId && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+						className: "text-[11px] font-mono text-zinc-400 mt-0.5",
+						children: ["ID: ", invite.hostUniqueId]
+					}),
+					invite.roomTitle && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+						className: "mt-1.5 text-xs font-semibold text-purple-200 px-3 py-1 rounded-full bg-white/5 border border-white/10 max-w-full truncate",
+						children: ["Live: ", invite.roomTitle]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "mt-3 text-xs text-zinc-300 leading-relaxed",
+						children: "The Host invited you to join the live video stage! Your camera & microphone will start so everyone can see and hear you."
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "mt-5 grid grid-cols-2 gap-2.5 w-full",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: accepting,
+							onClick: () => onReject(invite),
+							className: "h-11 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-zinc-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4 text-rose-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Reject" })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: accepting,
+							onClick: () => onAccept(invite),
+							className: "h-11 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:brightness-110 active:scale-95 text-black font-black text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/30 cursor-pointer disabled:opacity-60",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Check, { className: "w-4 h-4 stroke-[3]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: accepting ? "Joining…" : "Accept & Join" })]
+						})]
+					})
+				]
+			})]
+		})
+	});
+};
+var GuestSpotlightRequestPopup = ({ isOpen, hostUser, responding, onAccept, onReject }) => {
+	if (!isOpen) return null;
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		className: "fixed inset-0 z-[72] bg-black/75 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200",
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			className: "w-full max-w-sm rounded-3xl bg-gradient-to-b from-[#271447] to-[#130829] border border-amber-400/50 shadow-[0_0_40px_rgba(251,191,36,0.3)] overflow-hidden",
+			children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "h-1.5 w-full bg-gradient-to-r from-amber-400 via-orange-500 to-pink-500" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				className: "p-5 flex flex-col items-center text-center",
+				children: [
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-amber-500/20 border border-amber-400/40 text-amber-200 text-[10px] font-black tracking-wide mb-3",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sparkles, { className: "w-3.5 h-3.5 text-amber-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "MAIN SCREEN SPOTLIGHT REQUEST" })]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+						src: safeImageSrc(hostUser.avatar, DEFAULT_AVATAR_URL),
+						alt: hostUser.displayName,
+						referrerPolicy: "no-referrer",
+						className: "w-16 h-16 rounded-full object-cover border-2 border-amber-400 shadow-lg mb-3"
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+						className: "text-base font-black text-white",
+						children: [hostUser.displayName, " wants to give you Spotlight!"]
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+						className: "mt-2 text-xs text-zinc-300 leading-relaxed",
+						children: "Accepting moves your video to the Main Screen while the Host and other Guests stay visible. The Host can return you to the Guest Grid anytime."
+					}),
+					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "mt-5 grid grid-cols-2 gap-2.5 w-full",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: responding,
+							onClick: onReject,
+							className: "h-11 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-zinc-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4 text-rose-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Decline" })]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: responding,
+							onClick: onAccept,
+							className: "h-11 rounded-2xl bg-gradient-to-r from-amber-400 via-orange-500 to-pink-500 hover:brightness-110 active:scale-95 text-black font-black text-xs flex items-center justify-center gap-1.5 shadow-lg cursor-pointer disabled:opacity-60",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sparkles, { className: "w-4 h-4 fill-current" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: responding ? "Switching…" : "Accept Spotlight" })]
+						})]
+					})
+				]
+			})]
+		})
+	});
+};
+var HostGuestControlModal = ({ guest, isOpen, busyAction, onClose, onGiveSpotlight, onRemoveSpotlight, onToggleMicLock, onToggleCameraLock, onRemoveGuest, onSendGift, onOpenUserProfile }) => {
+	if (!isOpen || !guest) return null;
+	const isSpotlightActive = guest.spotlightStatus === "active";
+	const isSpotlightPending = guest.spotlightStatus === "requested";
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		className: "fixed inset-0 z-[65] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150",
+		onClick: onClose,
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			onClick: (e) => e.stopPropagation(),
+			className: "w-full max-w-sm rounded-t-3xl sm:rounded-3xl bg-[#140B28] border border-purple-500/35 shadow-2xl overflow-hidden pb-[max(1rem,var(--app-safe-bottom,0px))]",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "h-1.5 w-full bg-gradient-to-r from-[#7928CA] via-[#EC4899] to-amber-400" }),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "px-4 py-3 flex items-center justify-between border-b border-white/10",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(SlidersHorizontal, { className: "w-4 h-4 text-amber-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+							className: "text-xs font-black tracking-wide text-white",
+							children: ["HOST GUEST CONTROLS • SLOT #", guest.slotIndex + 1]
+						})]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: onClose,
+						className: "w-7 h-7 rounded-full bg-white/10 text-zinc-300 hover:text-white flex items-center justify-center cursor-pointer",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" })
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "p-4 space-y-3",
+					children: [
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "flex items-center gap-3 p-3 rounded-2xl bg-white/5 border border-white/10",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+								src: safeImageSrc(guest.avatar, DEFAULT_AVATAR_URL),
+								alt: guest.displayName,
+								referrerPolicy: "no-referrer",
+								className: "w-12 h-12 rounded-full object-cover border-2 border-purple-400/50 shrink-0"
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "min-w-0 flex-1",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-1.5",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("h4", {
+										className: "text-sm font-black text-white truncate",
+										children: guest.displayName
+									}), isSpotlightActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "px-1.5 py-0.5 rounded bg-amber-400 text-black text-[8.5px] font-black",
+										children: "SPOTLIGHT"
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center gap-1.5 mt-1 flex-wrap",
+									children: [
+										/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LevelBadgeIcon, {
+											level: guest.level || 1,
+											size: "xs"
+										}),
+										(guest.vipTier || 0) > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "px-1.5 py-0.5 rounded bg-purple-600/50 text-purple-200 text-[9px] font-bold",
+											children: ["VIP ", guest.vipTier]
+										}),
+										/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+											className: "px-1.5 py-0.5 rounded-full bg-amber-500/15 border border-amber-400/30 text-amber-300 text-[9.5px] font-black tabular-nums",
+											children: ["🪙 ", guest.giftCoinsReceived.toLocaleString()]
+										})
+									]
+								})]
+							})]
+						}),
+						isSpotlightActive ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: busyAction !== null,
+							onClick: () => onRemoveSpotlight(guest),
+							className: "w-full h-11 rounded-xl bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/50 text-amber-200 font-bold text-xs flex items-center justify-between px-3.5 cursor-pointer disabled:opacity-50",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "flex items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LayoutGrid, { className: "w-4 h-4 text-amber-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Remove Spotlight (Move to Guest Grid)" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[10px] font-black text-amber-300",
+								children: "Active"
+							})]
+						}) : isSpotlightPending ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: busyAction !== null,
+							onClick: () => onRemoveSpotlight(guest),
+							className: "w-full h-11 rounded-xl bg-amber-950/60 hover:bg-amber-900/60 border border-amber-400/40 text-amber-200 font-bold text-xs flex items-center justify-between px-3.5 cursor-pointer disabled:opacity-50",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "flex items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Clock, { className: "w-4 h-4 text-amber-400 animate-pulse" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Spotlight Requested — Tap to Cancel" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[10px] text-amber-300",
+								children: "Pending"
+							})]
+						}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: busyAction !== null,
+							onClick: () => onGiveSpotlight(guest),
+							className: "w-full h-11 rounded-xl bg-gradient-to-r from-amber-500 via-orange-500 to-pink-500 hover:brightness-110 text-black font-black text-xs flex items-center justify-between px-3.5 shadow-lg cursor-pointer disabled:opacity-50",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+								className: "flex items-center gap-2",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sparkles, { className: "w-4 h-4 fill-current" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Give Spotlight (Main Screen)" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+								className: "text-[9.5px] font-black px-2 py-0.5 rounded-full bg-black/20",
+								children: "Ask Guest"
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: busyAction !== null,
+								onClick: () => onToggleMicLock(guest),
+								className: `p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${guest.hostMicLocked ? "bg-emerald-500/15 border-emerald-400/45 text-emerald-200 hover:bg-emerald-500/25" : "bg-rose-500/15 border-rose-400/45 text-rose-200 hover:bg-rose-500/25"}`,
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-center justify-between mb-1",
+										children: [guest.hostMicLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(LockOpen, { className: "w-4 h-4 text-emerald-400" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-4 h-4 text-rose-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-black/40",
+											children: guest.hostMicLocked ? "Locked" : guest.isMicOn ? "Live" : "Muted"
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-xs font-extrabold text-white",
+										children: guest.hostMicLocked ? "Unmute Guest" : "Mute Guest"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-[9.5px] text-zinc-400 mt-0.5 leading-tight",
+										children: guest.hostMicLocked ? "Unlock so guest can speak" : "Locks mic off until you unlock"
+									})
+								]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								disabled: busyAction !== null,
+								onClick: () => onToggleCameraLock(guest),
+								className: `p-3 rounded-xl border text-left transition-all cursor-pointer disabled:opacity-50 ${guest.hostCameraLocked ? "bg-emerald-500/15 border-emerald-400/45 text-emerald-200 hover:bg-emerald-500/25" : "bg-rose-500/15 border-rose-400/45 text-rose-200 hover:bg-rose-500/25"}`,
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-center justify-between mb-1",
+										children: [guest.hostCameraLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-4 h-4 text-emerald-400" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoOff, { className: "w-4 h-4 text-rose-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-[9px] font-black uppercase px-1.5 py-0.5 rounded bg-black/40",
+											children: guest.hostCameraLocked ? "Locked" : guest.isVideoOn ? "On" : "Off"
+										})]
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-xs font-extrabold text-white",
+										children: guest.hostCameraLocked ? "Enable Camera" : "Disable Camera"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "text-[9.5px] text-zinc-400 mt-0.5 leading-tight",
+										children: guest.hostCameraLocked ? "Allow guest camera again" : "Locks cam off (shows DP)"
+									})
+								]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "grid grid-cols-2 gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									onClose();
+									onSendGift(guest);
+								},
+								className: "h-10 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Gift, { className: "w-3.5 h-3.5 text-amber-300" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Send Gift" })]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => {
+									onClose();
+									onOpenUserProfile(guest);
+								},
+								className: "h-10 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ExternalLink, { className: "w-3.5 h-3.5 text-cyan-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Profile / Mod" })]
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+							type: "button",
+							disabled: busyAction !== null,
+							onClick: () => onRemoveGuest(guest),
+							className: "w-full h-11 rounded-xl bg-rose-600/20 hover:bg-rose-600/30 border border-rose-500/50 text-rose-200 font-black text-xs flex items-center justify-center gap-2 cursor-pointer disabled:opacity-50",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserX, { className: "w-4 h-4 text-rose-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Remove Guest from Live Stage" })]
+						})
+					]
+				})
+			]
+		})
+	});
+};
+var HostMultiGuestPanelModal = ({ isOpen, targetSlotIndex, guests, invites, audienceViewers, hostId, onClose, onInviteViewer, onCancelInvite, onManageGuest, onToggleMicLock, onToggleCameraLock, onRemoveGuest }) => {
+	const [activeTab, setActiveTab] = (0, import_react.useState)("invite");
+	const [nowMs, setNowMs] = (0, import_react.useState)(() => Date.now());
+	(0, import_react.useEffect)(() => {
+		if (!isOpen) return;
+		setActiveTab(targetSlotIndex !== null || guests.length === 0 ? "invite" : "seated");
+		const timer = window.setInterval(() => setNowMs(Date.now()), 1e3);
+		return () => window.clearInterval(timer);
+	}, [
+		isOpen,
+		targetSlotIndex,
+		guests.length
+	]);
+	if (!isOpen) return null;
+	const seatedIds = new Set(guests.map((g) => g.userId));
+	const pendingInviteByUserId = /* @__PURE__ */ new Map();
+	invites.forEach((inv) => {
+		if (isInviteEffectivelyPending(inv, nowMs)) pendingInviteByUserId.set(inv.inviteeId, inv);
+	});
+	const recentNonPendingInvites = invites.filter((inv) => !isInviteEffectivelyPending(inv, nowMs) && nowMs - inv.updatedAtMs < 18e4).slice(0, 6);
+	const stageFull = guests.length >= 8;
+	const invitableViewers = audienceViewers.filter((v) => v.id && v.id !== hostId);
+	return /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+		className: "fixed inset-0 z-[64] bg-black/75 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4 animate-in fade-in duration-150",
+		onClick: onClose,
+		children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+			onClick: (e) => e.stopPropagation(),
+			className: "w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-[#130A26] border border-purple-500/35 shadow-2xl overflow-hidden max-h-[82vh] flex flex-col pb-[max(0.75rem,var(--app-safe-bottom,0px))]",
+			children: [
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", { className: "h-1.5 w-full bg-gradient-to-r from-[#7928CA] via-[#EC4899] to-cyan-400" }),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "px-4 py-3 flex items-center justify-between border-b border-white/10 shrink-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "flex items-center gap-2",
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "w-4 h-4 text-pink-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("h3", {
+							className: "text-sm font-black text-white leading-tight",
+							children: [
+								"Guest Video Stage (",
+								guests.length,
+								"/",
+								8,
+								")"
+							]
+						}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+							className: "text-[10px] text-zinc-400",
+							children: targetSlotIndex !== null ? `Inviting viewer to Slot #${targetSlotIndex + 1}` : "1 Host + up to 8 Video Guests simultaneously"
+						})] })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+						type: "button",
+						onClick: onClose,
+						className: "w-7 h-7 rounded-full bg-white/10 text-zinc-300 hover:text-white flex items-center justify-center cursor-pointer",
+						children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(X, { className: "w-4 h-4" })
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+					className: "px-4 pt-2.5 pb-1 grid grid-cols-2 gap-2 shrink-0",
+					children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => setActiveTab("invite"),
+						className: `h-9 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${activeTab === "invite" ? "bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow" : "bg-white/5 text-zinc-300 hover:bg-white/10"}`,
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserPlus, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+							"Invite Viewers (",
+							invitableViewers.length,
+							")"
+						] })]
+					}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+						type: "button",
+						onClick: () => setActiveTab("seated"),
+						className: `h-9 rounded-xl text-xs font-extrabold flex items-center justify-center gap-1.5 cursor-pointer transition-all ${activeTab === "seated" ? "bg-gradient-to-r from-cyan-500 to-purple-600 text-white shadow" : "bg-white/5 text-zinc-300 hover:bg-white/10"}`,
+						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(SlidersHorizontal, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: [
+							"Active Guests (",
+							guests.length,
+							"/8)"
+						] })]
+					})]
+				}),
+				/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+					className: "p-4 overflow-y-auto space-y-3 flex-1",
+					children: activeTab === "invite" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [
+						pendingInviteByUserId.size > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "space-y-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "text-[10px] font-black uppercase tracking-wider text-amber-300",
+								children: "Pending Invitations"
+							}), Array.from(pendingInviteByUserId.values()).map((inv) => {
+								const secs = Math.max(0, Math.ceil((inv.expiresAtMs - nowMs) / 1e3));
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center justify-between gap-2 p-2.5 rounded-xl bg-amber-500/10 border border-amber-400/30",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-center gap-2 min-w-0",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+											src: safeImageSrc(inv.inviteeAvatar, "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png"),
+											alt: inv.inviteeName || "Viewer",
+											className: "w-8 h-8 rounded-full object-cover shrink-0"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "min-w-0",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-xs font-bold text-white truncate",
+												children: inv.inviteeName || "Viewer"
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("p", {
+												className: "text-[10px] text-amber-300 font-semibold tabular-nums",
+												children: [
+													"Waiting for response • ",
+													secs,
+													"s"
+												]
+											})]
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => onCancelInvite(inv.inviteeId),
+										className: "px-2.5 py-1 rounded-lg bg-white/10 hover:bg-rose-600/30 text-[10px] font-bold text-zinc-200 cursor-pointer shrink-0",
+										children: "Cancel"
+									})]
+								}, inv.inviteId);
+							})]
+						}),
+						/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "space-y-1.5",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[10px] font-black uppercase tracking-wider text-purple-300",
+									children: "Live Viewers"
+								}), stageFull && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[10px] font-bold text-rose-400",
+									children: "All 8 Guest slots full"
+								})]
+							}), invitableViewers.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "py-8 text-center rounded-2xl bg-white/5 border border-white/10 px-4",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Users, { className: "w-8 h-8 text-zinc-500 mx-auto mb-2" }),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-xs font-bold text-zinc-300",
+										children: "No viewers in audience yet"
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+										className: "text-[10.5px] text-zinc-400 mt-1",
+										children: "You can also tap any viewer's name, photo, or comment and select \"Invite as Guest\"."
+									})
+								]
+							}) : invitableViewers.map((viewer) => {
+								const isSeated = seatedIds.has(viewer.id);
+								const pendingInv = pendingInviteByUserId.get(viewer.id);
+								return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "flex items-center justify-between gap-2 p-2.5 rounded-xl bg-white/5 border border-white/10",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-center gap-2.5 min-w-0",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+											src: safeImageSrc(viewer.avatar, DEFAULT_AVATAR_URL),
+											alt: viewer.displayName,
+											referrerPolicy: "no-referrer",
+											className: "w-9 h-9 rounded-full object-cover shrink-0 border border-white/15"
+										}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+											className: "min-w-0",
+											children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+												className: "text-xs font-bold text-white truncate",
+												children: viewer.displayName
+											}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+												className: "flex items-center gap-1 mt-0.5",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LevelBadgeIcon, {
+													level: viewer.level || 1,
+													size: "xs"
+												}), (viewer.vipTier || 0) > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+													className: "text-[8.5px] font-black text-purple-300",
+													children: ["VIP ", viewer.vipTier]
+												})]
+											})]
+										})]
+									}), isSeated ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "px-2.5 py-1 rounded-lg bg-emerald-500/20 border border-emerald-400/35 text-emerald-300 text-[10px] font-black shrink-0",
+										children: "On Stage"
+									}) : pendingInv ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+										className: "px-2.5 py-1 rounded-lg bg-amber-500/20 border border-amber-400/35 text-amber-300 text-[10px] font-black shrink-0",
+										children: "Invited…"
+									}) : /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+										type: "button",
+										disabled: stageFull,
+										onClick: () => onInviteViewer(viewer, targetSlotIndex ?? void 0),
+										className: "px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] hover:brightness-110 active:scale-95 text-white text-[11px] font-black flex items-center gap-1 cursor-pointer shrink-0 disabled:opacity-40 disabled:cursor-not-allowed",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3 h-3" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Invite" })]
+									})]
+								}, viewer.id);
+							})]
+						}),
+						recentNonPendingInvites.length > 0 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "space-y-1.5 pt-2 border-t border-white/10",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+								className: "text-[10px] font-black uppercase tracking-wider text-zinc-400",
+								children: "Recent Invitation Activity"
+							}), recentNonPendingInvites.map((inv) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center justify-between text-[11px] px-2.5 py-1.5 rounded-lg bg-black/30 border border-white/5",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-zinc-300 truncate",
+									children: inv.inviteeName || "Viewer"
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: `font-black capitalize ${inv.status === "accepted" ? "text-emerald-400" : inv.status === "rejected" ? "text-rose-400" : "text-zinc-400"}`,
+									children: inv.status
+								})]
+							}, inv.inviteId))]
+						})
+					] }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+						className: "space-y-2",
+						children: guests.length === 0 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "py-8 text-center rounded-2xl bg-white/5 border border-white/10 px-4",
+							children: [
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-8 h-8 text-zinc-500 mx-auto mb-2" }),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "text-xs font-bold text-zinc-300",
+									children: "No Guests on stage yet"
+								}),
+								/* @__PURE__ */ (0, import_jsx_runtime.jsx)("p", {
+									className: "text-[10.5px] text-zinc-400 mt-1",
+									children: "Switch to Invite Viewers or tap any viewer comment to bring up to 8 Guests live!"
+								})
+							]
+						}) : guests.map((g) => /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+							className: "p-2.5 rounded-2xl bg-white/5 border border-white/10 flex items-center justify-between gap-2",
+							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => onManageGuest(g),
+								className: "flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "relative shrink-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("img", {
+										src: safeImageSrc(g.avatar, DEFAULT_AVATAR_URL),
+										alt: g.displayName,
+										className: "w-10 h-10 rounded-full object-cover border border-purple-400/40"
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+										className: "absolute -bottom-1 -right-1 px-1 rounded bg-purple-700 text-[8px] font-black text-white border border-[#130A26]",
+										children: ["#", g.slotIndex + 1]
+									})]
+								}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+									className: "min-w-0",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-center gap-1",
+										children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "text-xs font-black text-white truncate",
+											children: g.displayName
+										}), g.spotlightStatus === "active" && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+											className: "px-1 rounded bg-amber-400 text-black text-[7.5px] font-black",
+											children: "MAIN"
+										})]
+									}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+										className: "flex items-center gap-1.5 text-[10px] text-amber-300 font-bold mt-0.5",
+										children: [
+											/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", { children: ["🪙 ", g.giftCoinsReceived.toLocaleString()] }),
+											g.hostMicLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "text-rose-400 flex items-center gap-0.5",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-2.5 h-2.5" }), " Mic"]
+											}),
+											g.hostCameraLocked && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("span", {
+												className: "text-rose-400 flex items-center gap-0.5",
+												children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-2.5 h-2.5" }), " Cam"]
+											})
+										]
+									})]
+								})]
+							}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+								className: "flex items-center gap-1 shrink-0",
+								children: [
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => onToggleMicLock(g),
+										title: g.hostMicLocked ? "Unlock Mic" : "Lock Mute Mic",
+										className: `w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer border ${g.hostMicLocked ? "bg-rose-600/30 border-rose-400/50 text-rose-300" : "bg-white/10 border-white/15 text-emerald-300"}`,
+										children: g.hostMicLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-3.5 h-3.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-3.5 h-3.5" })
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => onToggleCameraLock(g),
+										title: g.hostCameraLocked ? "Unlock Camera" : "Lock Camera Off",
+										className: `w-8 h-8 rounded-xl flex items-center justify-center cursor-pointer border ${g.hostCameraLocked ? "bg-rose-600/30 border-rose-400/50 text-rose-300" : "bg-white/10 border-white/15 text-cyan-300"}`,
+										children: g.hostCameraLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoOff, { className: "w-3.5 h-3.5" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3.5 h-3.5" })
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => onManageGuest(g),
+										title: "Spotlight & Full Controls",
+										className: "w-8 h-8 rounded-xl bg-amber-500/20 border border-amber-400/40 text-amber-300 flex items-center justify-center cursor-pointer",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Sparkles, { className: "w-3.5 h-3.5" })
+									}),
+									/* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+										type: "button",
+										onClick: () => onRemoveGuest(g),
+										title: "Remove Guest",
+										className: "w-8 h-8 rounded-xl bg-rose-600/20 border border-rose-500/40 text-rose-300 flex items-center justify-center cursor-pointer",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserX, { className: "w-3.5 h-3.5" })
+									})
+								]
+							})]
+						}, g.userId))
+					})
+				})
+			]
+		})
+	});
+};
 // src/screens/LiveStreamScreen.tsx
 var GIFT_COMBO_WINDOW_MS = 4200;
 var LiveStreamScreen = () => {
@@ -1861,7 +3586,25 @@ var LiveStreamScreen = () => {
 	const [firestoreViewers, setFirestoreViewers] = (0, import_react.useState)([]);
 	const [wsViewers, setWsViewers] = (0, import_react.useState)([]);
 	const [remoteMediaStream, setRemoteMediaStream] = (0, import_react.useState)(null);
+	const [localHostMediaStream, setLocalHostMediaStream] = (0, import_react.useState)(null);
 	const [remoteTrackTick, setRemoteTrackTick] = (0, import_react.useState)(0);
+	const [liveGuests, setLiveGuests] = (0, import_react.useState)([]);
+	const liveGuestsRef = (0, import_react.useRef)([]);
+	liveGuestsRef.current = liveGuests;
+	const [hostGuestInvites, setHostGuestInvites] = (0, import_react.useState)([]);
+	const [myIncomingGuestInvite, setMyIncomingGuestInvite] = (0, import_react.useState)(null);
+	const [hostGiftCoinsReceived, setHostGiftCoinsReceived] = (0, import_react.useState)(0);
+	const [showMultiGuestPanel, setShowMultiGuestPanel] = (0, import_react.useState)(false);
+	const [targetInviteSlotIndex, setTargetInviteSlotIndex] = (0, import_react.useState)(null);
+	const [selectedGuestForHostControl, setSelectedGuestForHostControl] = (0, import_react.useState)(null);
+	const [guestControlBusyAction, setGuestControlBusyAction] = (0, import_react.useState)(null);
+	const [acceptingGuestInvite, setAcceptingGuestInvite] = (0, import_react.useState)(false);
+	const [respondingSpotlight, setRespondingSpotlight] = (0, import_react.useState)(false);
+	const [myLocalGuestStream, setMyLocalGuestStream] = (0, import_react.useState)(null);
+	const [myLocalGuestFacing, setMyLocalGuestFacing] = (0, import_react.useState)("user");
+	const [myLocalGuestMicOn, setMyLocalGuestMicOn] = (0, import_react.useState)(true);
+	const [myLocalGuestVideoOn, setMyLocalGuestVideoOn] = (0, import_react.useState)(true);
+	const [selectedGiftRecipientIds, setSelectedGiftRecipientIds] = (0, import_react.useState)([]);
 	const [durationSecs, setDurationSecs] = (0, import_react.useState)(0);
 	const [hearts, setHearts] = (0, import_react.useState)([]);
 	const [totalHeartCount, setTotalHeartCount] = (0, import_react.useState)(0);
@@ -2127,6 +3870,8 @@ var LiveStreamScreen = () => {
 		const nextKicked = Array.from(/* @__PURE__ */ new Set([...kickedUserIds, targetUserId]));
 		setKickedUserIds(nextKicked);
 		updateLiveStreamFields(activeStream.id, { kickedUserIds: nextKicked }).catch(() => {});
+		const seatedToKick = liveGuestsRef.current.find((g) => g.userId === targetUserId);
+		if (seatedToKick) removeLiveGuestSlot(activeStream.id, seatedToKick.slotIndex);
 		showToast(`Kicked ${targetDisplayName} from this live session! 🚫`);
 		setComments((prev) => [...prev, {
 			id: `sys_kick_${Date.now()}`,
@@ -2148,6 +3893,8 @@ var LiveStreamScreen = () => {
 			blockedUserIds: nextBlocked,
 			kickedUserIds: nextKicked
 		}).catch(() => {});
+		const seatedToBlock = liveGuestsRef.current.find((g) => g.userId === targetUserId);
+		if (seatedToBlock) removeLiveGuestSlot(activeStream.id, seatedToBlock.slotIndex);
 		showToast(`Permanently blocked ${targetDisplayName}! ⛔`);
 		setComments((prev) => [...prev, {
 			id: `sys_block_${Date.now()}`,
@@ -2247,6 +3994,225 @@ var LiveStreamScreen = () => {
 	isHostRef.current = isHost;
 	const isInCoHost1v1 = Boolean(coHostState?.partnerStreamId);
 	const isPkActive = Boolean(pkState?.status === "active" && pkRemainingSec > 0);
+	const myEffectiveUid = auth.currentUser?.uid || currentUser.id;
+	const myGuestSeat = (0, import_react.useMemo)(() => !isHost ? liveGuests.find((g) => g.userId === myEffectiveUid) || null : null, [
+		isHost,
+		liveGuests,
+		myEffectiveUid
+	]);
+	const isMultiGuestStageActive = !isInCoHost1v1 && liveGuests.length > 0;
+	const { remoteStreamsByUserId: remoteGuestStreamsByUserId, connectionStatesByUserId: remoteGuestConnStates, trackTick: multiGuestTrackTick } = useMultiGuestRtc({
+		enabled: isMultiGuestStageActive && Boolean(activeStream?.id),
+		guests: liveGuests,
+		currentUserId: myEffectiveUid
+	});
+	const liveStageRecipients = (0, import_react.useMemo)(() => {
+		if (!isMultiGuestStageActive || !activeStream?.host?.id) return [];
+		const list = [{
+			id: activeStream.host.id,
+			displayName: activeStream.host.displayName || "Host",
+			avatar: activeStream.host.avatar || "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png",
+			seatLabel: "Host",
+			isHost: true,
+			vipTier: activeStream.host.vipTier ?? 0
+		}];
+		liveGuests.forEach((g) => {
+			list.push({
+				id: g.userId,
+				displayName: g.displayName || "Guest",
+				avatar: g.avatar || "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png",
+				seatLabel: `Guest #${g.slotIndex + 1}`,
+				isHost: false,
+				vipTier: g.vipTier ?? 0
+			});
+		});
+		return list;
+	}, [
+		isMultiGuestStageActive,
+		activeStream?.host,
+		liveGuests
+	]);
+	(0, import_react.useEffect)(() => {
+		if (!isMultiGuestStageActive || liveStageRecipients.length === 0) {
+			setSelectedGiftRecipientIds([]);
+			return;
+		}
+		setSelectedGiftRecipientIds((prev) => {
+			const validIds = new Set(liveStageRecipients.map((r) => r.id));
+			const kept = prev.filter((id) => validIds.has(id));
+			if (kept.length > 0) return kept;
+			if (giftRecipientUser && validIds.has(giftRecipientUser.id)) return [giftRecipientUser.id];
+			return [liveStageRecipients[0].id];
+		});
+	}, [
+		isMultiGuestStageActive,
+		liveStageRecipients,
+		giftRecipientUser
+	]);
+	(0, import_react.useEffect)(() => {
+		if (!selectedGuestForHostControl) return;
+		const updated = liveGuests.find((g) => g.userId === selectedGuestForHostControl.userId) || null;
+		if (!updated) setSelectedGuestForHostControl(null);
+		else if (updated.updatedAtMs !== selectedGuestForHostControl.updatedAtMs) setSelectedGuestForHostControl(updated);
+	}, [liveGuests, selectedGuestForHostControl]);
+	(0, import_react.useEffect)(() => {
+		const streamId = activeStream?.id;
+		if (!streamId) {
+			setLiveGuests([]);
+			return;
+		}
+		const unsub = subscribeToLiveGuests(streamId, (guests) => {
+			setLiveGuests(guests);
+		});
+		return () => unsub();
+	}, [activeStream?.id]);
+	(0, import_react.useEffect)(() => {
+		const streamId = activeStream?.id;
+		if (!streamId) {
+			setHostGuestInvites([]);
+			setMyIncomingGuestInvite(null);
+			return;
+		}
+		if (isHost) {
+			setMyIncomingGuestInvite(null);
+			return subscribeToHostGuestInvites(streamId, setHostGuestInvites);
+		}
+		setHostGuestInvites([]);
+		return subscribeToMyGuestInvite(streamId, myEffectiveUid, setMyIncomingGuestInvite);
+	}, [
+		activeStream?.id,
+		isHost,
+		myEffectiveUid
+	]);
+	const myGuestPublishId = myGuestSeat?.publishStreamId || "";
+	const myGuestSlotIndex = typeof myGuestSeat?.slotIndex === "number" ? myGuestSeat.slotIndex : -1;
+	(0, import_react.useEffect)(() => {
+		if (isHost || !activeStream?.id || !myGuestPublishId || myGuestSlotIndex < 0) {
+			setMyLocalGuestStream(null);
+			return;
+		}
+		let cancelled = false;
+		const streamId = activeStream.id;
+		const publishStreamId = myGuestPublishId;
+		const slotIdx = myGuestSlotIndex;
+		const pushSeatMediaState = (fields) => {
+			if (cancelled) return;
+			updateOwnGuestSeatState(streamId, slotIdx, fields).catch(() => {});
+		};
+		const startGuestPublisher = async () => {
+			try {
+				const result = await liveRtcRouter.startSoloLiveHost({
+					streamId: publishStreamId,
+					hostId: myEffectiveUid,
+					parentStreamId: streamId,
+					isGuestPublisher: true,
+					facing: "user",
+					isVideoOn: true,
+					isMicOn: true,
+					preferredEngine: activeStream.rtcEngine,
+					onPublishedEarly: (early) => {
+						if (cancelled) return;
+						setMyLocalGuestStream(early.stream);
+						pushSeatMediaState({
+							rtcEngine: early.rtcEngine,
+							sfuSessionId: early.sfuSessionId,
+							agoraChannelName: early.agoraChannelName,
+							publishedTracks: early.publishedTracks,
+							connectionStatus: "connected",
+							lastHeartbeatMs: Date.now()
+						});
+					},
+					onConnectionStateChange: (connState) => {
+						if (cancelled) return;
+						pushSeatMediaState({
+							connectionStatus: connState === "connected" ? "connected" : connState === "reconnecting" || connState === "disconnected" ? "reconnecting" : "connecting",
+							lastHeartbeatMs: Date.now()
+						});
+					},
+					onReconnected: ({ stream }) => {
+						if (cancelled) return;
+						setMyLocalGuestStream(stream);
+						pushSeatMediaState({
+							connectionStatus: "connected",
+							lastHeartbeatMs: Date.now()
+						});
+					}
+				});
+				if (cancelled) {
+					liveRtcRouter.stopHostBroadcast(publishStreamId).catch(() => {});
+					return;
+				}
+				setMyLocalGuestStream(result.stream);
+				setMyLocalGuestMicOn(result.isMicOn);
+				setMyLocalGuestVideoOn(result.isVideoOn);
+				pushSeatMediaState({
+					rtcEngine: result.rtcEngine,
+					sfuSessionId: result.sfuSessionId,
+					agoraChannelName: result.agoraChannelName,
+					publishedTracks: result.publishedTracks,
+					isMicOn: result.isMicOn,
+					isVideoOn: result.isVideoOn,
+					connectionStatus: "connected",
+					lastHeartbeatMs: Date.now()
+				});
+			} catch (err) {
+				if (cancelled) return;
+				console.warn("[Solo Live Guest] Could not publish camera/mic stream:", err);
+				const msg = String(err?.message || "");
+				const isPerm = err?.code === "MEDIA_PERMISSION_DENIED" || err?.name === "NotAllowedError" || /permission/i.test(msg);
+				showToast(isPerm ? "Camera/Mic permission denied. Please allow access to join as Video Guest." : "Could not connect Guest video stream. Leaving seat cleanly.");
+				removeLiveGuestSlot(streamId, slotIdx);
+			}
+		};
+		startGuestPublisher();
+		const hbTimer = window.setInterval(() => {
+			if (cancelled) return;
+			pushSeatMediaState({ lastHeartbeatMs: Date.now() });
+		}, GUEST_HEARTBEAT_INTERVAL_MS);
+		const handleGuestPageHide = () => {
+			liveRtcRouter.stopHostBroadcast(publishStreamId, true).catch(() => {});
+		};
+		window.addEventListener("pagehide", handleGuestPageHide);
+		return () => {
+			cancelled = true;
+			window.clearInterval(hbTimer);
+			window.removeEventListener("pagehide", handleGuestPageHide);
+			setMyLocalGuestStream(null);
+			liveRtcRouter.stopHostBroadcast(publishStreamId).catch(() => {});
+		};
+	}, [
+		isHost,
+		activeStream?.id,
+		activeStream?.rtcEngine,
+		myGuestPublishId,
+		myGuestSlotIndex,
+		myEffectiveUid
+	]);
+	const prevHostMicLockedRef = (0, import_react.useRef)(false);
+	const prevHostCamLockedRef = (0, import_react.useRef)(false);
+	(0, import_react.useEffect)(() => {
+		if (!myGuestSeat) {
+			prevHostMicLockedRef.current = false;
+			prevHostCamLockedRef.current = false;
+			return;
+		}
+		if (myGuestSeat.hostMicLocked) {
+			liveRtcRouter.setHostMicState(myGuestSeat.publishStreamId, false);
+			setMyLocalGuestMicOn(false);
+			if (!prevHostMicLockedRef.current) showToast("🔒 Host muted and locked your microphone.");
+		} else if (prevHostMicLockedRef.current) showToast("🔓 Host unlocked your microphone. You can unmute now.");
+		prevHostMicLockedRef.current = myGuestSeat.hostMicLocked;
+		if (myGuestSeat.hostCameraLocked) {
+			liveRtcRouter.setHostCameraState(myGuestSeat.publishStreamId, false);
+			setMyLocalGuestVideoOn(false);
+			if (!prevHostCamLockedRef.current) showToast("🔒 Host disabled and locked your camera.");
+		} else if (prevHostCamLockedRef.current) showToast("🔓 Host unlocked your camera. You can enable it now.");
+		prevHostCamLockedRef.current = myGuestSeat.hostCameraLocked;
+	}, [
+		myGuestSeat?.hostMicLocked,
+		myGuestSeat?.hostCameraLocked,
+		myGuestSeat?.publishStreamId
+	]);
 	const freeSoloHosts = (0, import_react.useMemo)(() => getFreeSoloLiveHosts(liveStreams, activeStream?.id || "", activeStream?.host?.id || currentUser.id), [
 		liveStreams,
 		activeStream?.id,
@@ -2257,6 +4223,175 @@ var LiveStreamScreen = () => {
 		setToastMessage(msg);
 		setTimeout(() => setToastMessage(null), 2500);
 	};
+	const handleSendMultiGuestInvite = async (targetUser, preferredSlot) => {
+		if (!isHost || !activeStream) return;
+		if (isInCoHost1v1) {
+			showToast("End 1v1 Co-Host first before inviting Multi-Guests.");
+			return;
+		}
+		const res = await sendSoloLiveGuestInvite({
+			stream: activeStream,
+			hostUser: currentUser,
+			targetUser,
+			currentGuests: liveGuests,
+			preferredSlotIndex: preferredSlot
+		});
+		if (!res.ok) {
+			showToast(res.reason || "Could not send Guest invitation.");
+			return;
+		}
+		showToast(`Guest invitation sent to ${targetUser.displayName}! 🎥`);
+		setTargetInviteSlotIndex(null);
+	};
+	const handleAcceptMultiGuestInvite = async (invite) => {
+		if (!activeStream?.id || acceptingGuestInvite) return;
+		setAcceptingGuestInvite(true);
+		try {
+			const res = await acceptSoloLiveGuestInvite({
+				streamId: activeStream.id,
+				hostId: invite.hostId || activeStream.host.id,
+				inviteeUser: {
+					...currentUser,
+					id: myEffectiveUid
+				},
+				preferredSlotIndex: invite.slotIndex,
+				initialRtcEngine: activeStream.rtcEngine
+			});
+			if (!res.ok) showToast(res.reason || "Could not join Guest Stage.");
+			else showToast("Joined Live Guest Video Stage! 🎥✨");
+		} finally {
+			setAcceptingGuestInvite(false);
+		}
+	};
+	const handleRejectMultiGuestInvite = async (invite) => {
+		if (!activeStream?.id) return;
+		await declineOrExpireGuestInvite(activeStream.id, myEffectiveUid, "rejected");
+		showToast("Guest invitation declined.");
+	};
+	const handleExpireMultiGuestInvite = (0, import_react.useCallback)((invite) => {
+		if (!activeStream?.id || invite.status !== "pending") return;
+		declineOrExpireGuestInvite(activeStream.id, myEffectiveUid, "expired");
+	}, [activeStream?.id, myEffectiveUid]);
+	const handleGuestToggleMic = async () => {
+		if (!activeStream?.id || !myGuestSeat) return;
+		if (myGuestSeat.hostMicLocked) {
+			showToast("🔒 Your microphone is locked by the Host.");
+			return;
+		}
+		const nextMic = !myLocalGuestMicOn;
+		setMyLocalGuestMicOn(nextMic);
+		liveRtcRouter.setHostMicState(myGuestSeat.publishStreamId, nextMic);
+		await updateOwnGuestSeatState(activeStream.id, myGuestSeat.slotIndex, { isMicOn: nextMic }).catch(() => {});
+		showToast(nextMic ? "Guest Mic On 🎙️" : "Guest Mic Muted 🔇");
+	};
+	const handleGuestToggleCamera = async () => {
+		if (!activeStream?.id || !myGuestSeat) return;
+		if (myGuestSeat.hostCameraLocked) {
+			showToast("🔒 Your camera is disabled by the Host.");
+			return;
+		}
+		const nextCam = !myLocalGuestVideoOn;
+		setMyLocalGuestVideoOn(nextCam);
+		liveRtcRouter.setHostCameraState(myGuestSeat.publishStreamId, nextCam);
+		await updateOwnGuestSeatState(activeStream.id, myGuestSeat.slotIndex, { isVideoOn: nextCam }).catch(() => {});
+		showToast(nextCam ? "Guest Camera On 📹" : "Guest Camera Off 📷");
+	};
+	const handleGuestFlipCamera = async () => {
+		if (!myGuestSeat) return;
+		const nextFacing = myLocalGuestFacing === "user" ? "environment" : "user";
+		try {
+			const flipped = await liveRtcRouter.flipCamera(myGuestSeat.publishStreamId);
+			setMyLocalGuestFacing(nextFacing);
+			if (flipped) setMyLocalGuestStream(flipped);
+			showToast(nextFacing === "user" ? "Front Camera 🤳" : "Rear Camera 📷");
+		} catch {
+			showToast("Unable to switch camera on this device.");
+		}
+	};
+	const handleGuestLeaveSeat = async () => {
+		if (!activeStream?.id || !myGuestSeat) return;
+		const slotIdx = myGuestSeat.slotIndex;
+		const pubId = myGuestSeat.publishStreamId;
+		await removeLiveGuestSlot(activeStream.id, slotIdx);
+		await liveRtcRouter.stopHostBroadcast(pubId).catch(() => {});
+		setMyLocalGuestStream(null);
+		showToast("Left Guest Video Stage. Returned to audience.");
+	};
+	const handleRespondToSpotlight = async (accept) => {
+		if (!activeStream?.id || !myGuestSeat || respondingSpotlight) return;
+		setRespondingSpotlight(true);
+		try {
+			await respondToSpotlightRequest(activeStream.id, myGuestSeat.slotIndex, accept);
+			showToast(accept ? "✨ You are now on the Main Spotlight Screen!" : "Spotlight request declined.");
+		} catch {
+			showToast("Could not update Spotlight status.");
+		} finally {
+			setRespondingSpotlight(false);
+		}
+	};
+	const handleHostGuestAction = async (guest, action) => {
+		if (!isHost || !activeStream?.id) return;
+		setGuestControlBusyAction(action);
+		try {
+			if (action === "spotlight") {
+				await hostControlLiveGuest(activeStream.id, guest.slotIndex, "request_spotlight", liveGuests);
+				showToast(`Spotlight permission request sent to ${guest.displayName} ✨`);
+			} else if (action === "remove_spotlight") {
+				await hostControlLiveGuest(activeStream.id, guest.slotIndex, "remove_spotlight", liveGuests);
+				showToast(`${guest.displayName} returned to Guest Grid.`);
+			} else if (action === "toggle_mic") {
+				const nextLock = !guest.hostMicLocked;
+				await hostControlLiveGuest(activeStream.id, guest.slotIndex, nextLock ? "lock_mute" : "unlock_mute");
+				showToast(nextLock ? `🔒 Muted & locked ${guest.displayName}'s mic.` : `🔓 Unlocked ${guest.displayName}'s mic.`);
+			} else if (action === "toggle_cam") {
+				const nextLock = !guest.hostCameraLocked;
+				await hostControlLiveGuest(activeStream.id, guest.slotIndex, nextLock ? "lock_camera_off" : "unlock_camera");
+				showToast(nextLock ? `🔒 Disabled & locked ${guest.displayName}'s camera.` : `🔓 Enabled ${guest.displayName}'s camera.`);
+			} else if (action === "remove") {
+				await removeLiveGuestSlot(activeStream.id, guest.slotIndex);
+				setSelectedGuestForHostControl(null);
+				showToast(`Removed ${guest.displayName} from Guest Stage.`);
+			}
+		} catch (err) {
+			console.warn("[HostGuestControl] Action failed:", err);
+			showToast("Action failed. Please try again.");
+		} finally {
+			setGuestControlBusyAction(null);
+		}
+	};
+	const openGiftDrawerForParticipant = (participant) => {
+		setGiftRecipientUser({
+			id: participant.id,
+			uniqueId: participant.uniqueId || participant.id,
+			username: participant.displayName.toLowerCase().replace(/\s+/g, "") || "user",
+			displayName: participant.displayName,
+			avatar: participant.avatar || "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png",
+			bio: "",
+			followersCount: 0,
+			followingCount: 0,
+			likesCount: 0,
+			level: participant.level ?? 1,
+			xp: 0,
+			nextLevelXp: 1e3,
+			vipTier: participant.vipTier ?? 0,
+			coins: 0,
+			diamonds: 0,
+			isVerified: false,
+			isHost: Boolean(participant.isHost)
+		});
+		if (isMultiGuestStageActive) setSelectedGiftRecipientIds([participant.id]);
+		setShowGiftDrawer(true);
+	};
+	const handleToggleGiftRecipient = (0, import_react.useCallback)((userId) => {
+		setSelectedGiftRecipientIds((prev) => prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]);
+	}, []);
+	const handleToggleSelectAllGiftRecipients = (0, import_react.useCallback)(() => {
+		setSelectedGiftRecipientIds((prev) => {
+			const allIds = liveStageRecipients.map((r) => r.id);
+			if (allIds.length === 0) return [];
+			return allIds.every((id) => prev.includes(id)) ? [] : allIds;
+		});
+	}, [liveStageRecipients]);
 	const attachStreamToVideoSafely = (0, import_react.useCallback)((videoEl, stream, muted = true) => {
 		if (!videoEl || !stream || !videoEl.isConnected) return;
 		const apply = () => {
@@ -2291,6 +4426,7 @@ var LiveStreamScreen = () => {
 		isHostVideoOn,
 		isRemoteVideoOn,
 		isInCoHost1v1,
+		isMultiGuestStageActive,
 		partnerIsVideoOn,
 		remoteMediaStream,
 		remoteTrackTick,
@@ -2827,6 +4963,7 @@ var LiveStreamScreen = () => {
 		const unsub = onSnapshot(doc(db, "liveStreams", activeStream.id), (snap) => {
 			if (!snap.exists()) return;
 			const data = snap.data();
+			if (typeof data?.hostGiftCoinsReceived === "number" && data.hostGiftCoinsReceived >= 0) setHostGiftCoinsReceived(Math.floor(data.hostGiftCoinsReceived));
 			if (data?.liveGuest?.id) setActiveLiveGuest(sanitizeCompactUser(data.liveGuest));
 			else if (data?.liveGuest === null) setActiveLiveGuest(null);
 			if (!isHostRef.current) {
@@ -3401,6 +5538,7 @@ var LiveStreamScreen = () => {
 				if (earlyPublishedKey === key || !isMounted) return;
 				earlyPublishedKey = key;
 				localHostStreamRef.current = stream;
+				setLocalHostMediaStream(stream);
 				attachStreamToVideoSafely(hostVideoRef.current, stream, true);
 				const streamPayload = {
 					...activeStream,
@@ -3458,6 +5596,7 @@ var LiveStreamScreen = () => {
 						onReconnected: ({ stream }) => {
 							if (!isMounted) return;
 							localHostStreamRef.current = stream;
+							setLocalHostMediaStream(stream);
 							attachStreamToVideoSafely(hostVideoRef.current, stream, true);
 							setStreamStatus("live");
 							setStreamError(null);
@@ -3489,6 +5628,7 @@ var LiveStreamScreen = () => {
 				window.removeEventListener("pagehide", handlePageHide);
 				window.removeEventListener("beforeunload", handlePageHide);
 				detachVideoElementSafely(hostVideoRef.current);
+				setLocalHostMediaStream(null);
 				liveRtcRouter.stopHostBroadcast(activeStream.id).catch(() => {});
 			};
 		}
@@ -3507,6 +5647,7 @@ var LiveStreamScreen = () => {
 			setFacingMode(nextFacing);
 			if (newStream) {
 				localHostStreamRef.current = newStream;
+				setLocalHostMediaStream(newStream);
 				attachStreamToVideoSafely(hostVideoRef.current, newStream, true);
 			}
 			showToast(nextFacing === "user" ? "Front Camera 🤳" : "Rear Camera 📷");
@@ -3865,23 +6006,48 @@ var LiveStreamScreen = () => {
 		const giftToSend = overrideGift || selectedGift;
 		const qty = customMultiplier || giftQuantityMultiplier;
 		const unitCost = giftToSend.costInCoins ?? giftToSend.coins;
-		const requiredCoins = unitCost * qty;
-		if (coins < requiredCoins) {
-			showToast(`Insufficient coins! You need ${requiredCoins.toLocaleString()} coins for ${qty}x ${giftToSend.name}. Recharge in Wallet 💰`);
+		const multiTargets = isMultiGuestStageActive && liveStageRecipients.length > 0 && selectedGiftRecipientIds.length > 0 ? liveStageRecipients.filter((r) => selectedGiftRecipientIds.includes(r.id)).map((r) => ({
+			id: r.id,
+			displayName: r.displayName
+		})) : [{
+			id: giftRecipientUser ? giftRecipientUser.id : activeStream.host.id || "host_01",
+			displayName: giftRecipientUser ? giftRecipientUser.displayName : activeStream.host.displayName || "Host"
+		}];
+		if (multiTargets.length === 0) {
+			showToast("Please select at least one recipient.");
 			return;
 		}
-		const recipientId = giftRecipientUser ? giftRecipientUser.id : activeStream.host.id || "host_01";
-		const recipientName = giftRecipientUser ? giftRecipientUser.displayName : activeStream.host.displayName || "Host";
-		if (!sendLiveGift(giftToSend, recipientId, qty, recipientName, {
+		const perTargetCoins = unitCost * qty;
+		const requiredCoins = perTargetCoins * multiTargets.length;
+		if (coins < requiredCoins) {
+			showToast(`Insufficient coins! You need ${requiredCoins.toLocaleString()} coins for ${multiTargets.length > 1 ? `${multiTargets.length} recipients × ` : ""}${qty}x ${giftToSend.name}. Recharge in Wallet 💰`);
+			return;
+		}
+		const succeededTargets = [];
+		for (const target of multiTargets) if (sendLiveGift(giftToSend, target.id, qty, target.displayName, {
 			context: "live",
 			streamId: activeStream.id
-		})) return;
+		})) {
+			succeededTargets.push(target);
+			incrementLiveParticipantGiftCoins({
+				streamId: activeStream.id,
+				hostId: activeStream.host.id,
+				recipientId: target.id,
+				guests: liveGuests,
+				deltaCoins: perTargetCoins
+			});
+		}
+		if (succeededTargets.length === 0) return;
+		const totalActualCoins = perTargetCoins * succeededTargets.length;
+		const recipientId = succeededTargets[0].id;
+		const allStageSelected = isMultiGuestStageActive && liveStageRecipients.length > 1 && succeededTargets.length === liveStageRecipients.length;
+		const recipientName = succeededTargets.length === 1 ? succeededTargets[0].displayName : allStageSelected ? `All Stage (${succeededTargets.length})` : `${succeededTargets.length} participants`;
 		clearActiveGiftBanner();
 		const now = Date.now();
 		const prevCombo = comboTrackingRef.current;
 		const isSameComboChain = prevCombo !== null && prevCombo.giftId === giftToSend.id && now - prevCombo.lastTapAt < GIFT_COMBO_WINDOW_MS;
 		const nextCombo = isSameComboChain ? prevCombo.count + 1 : 1;
-		const nextTotalCoins = (isSameComboChain ? prevCombo.totalCoins : 0) + requiredCoins;
+		const nextTotalCoins = (isSameComboChain ? prevCombo.totalCoins : 0) + totalActualCoins;
 		const startedAt = isSameComboChain ? prevCombo.startedAt : now;
 		comboTrackingRef.current = {
 			giftId: giftToSend.id,
@@ -3895,7 +6061,7 @@ var LiveStreamScreen = () => {
 			recipientId,
 			recipientName,
 			comboCount: nextCombo,
-			unitQuantity: qty,
+			unitQuantity: qty * succeededTargets.length,
 			totalCoins: nextTotalCoins,
 			startedAt,
 			lastSentAt: now,
@@ -3915,7 +6081,7 @@ var LiveStreamScreen = () => {
 			senderVipTier: currentUser.vipTier ?? 0,
 			recipientName,
 			comboCount: nextCombo,
-			quantity: qty,
+			quantity: qty * succeededTargets.length,
 			timestamp: now
 		});
 		enqueueLiveGiftAnimation({
@@ -3926,11 +6092,11 @@ var LiveStreamScreen = () => {
 			senderVipTier: currentUser.vipTier ?? 0,
 			recipientName,
 			comboCount: nextCombo,
-			quantity: qty,
+			quantity: qty * succeededTargets.length,
 			timestamp: now,
 			streamId: activeStream.id
 		}, { immediate: true });
-		const giftChatText = `sent ${giftToSend.name} ${qty > 1 ? `x${qty} ` : ""}to ${recipientName}! ${giftToSend.icon} (+${requiredCoins.toLocaleString()} 💰)${nextCombo > 1 ? ` [Combo x${nextCombo} 🔥]` : ""}`;
+		const giftChatText = `sent ${giftToSend.name} ${qty > 1 ? `x${qty} ` : ""}to ${recipientName}! ${giftToSend.icon} (+${totalActualCoins.toLocaleString()} 💰)${nextCombo > 1 ? ` [Combo x${nextCombo} 🔥]` : ""}`;
 		const senderUid = auth.currentUser?.uid || currentUser.id;
 		setComments((prev) => [...prev, {
 			id: giftEventId,
@@ -3956,27 +6122,27 @@ var LiveStreamScreen = () => {
 			giftIcon: giftToSend.icon,
 			giftCoins: unitCost,
 			recipientName,
-			quantity: qty,
+			quantity: qty * succeededTargets.length,
 			comboCount: nextCombo,
 			sentAtMs: now
 		}).catch(() => {});
 		spawnHeart();
 		spawnHeart();
-		awardPkPoints(requiredCoins, "gift", `pk_gift_${giftEventId}`);
+		awardPkPoints(totalActualCoins, "gift", `pk_gift_${giftEventId}`);
 		setSessionGivers((prev) => {
 			const existingIdx = prev.findIndex((g) => g.user.id === currentUser.id);
 			let updated;
 			if (existingIdx !== -1) updated = prev.map((g, idx) => idx === existingIdx ? {
 				...g,
-				totalCoins: g.totalCoins + requiredCoins,
-				giftCount: g.giftCount + qty,
+				totalCoins: g.totalCoins + totalActualCoins,
+				giftCount: g.giftCount + qty * succeededTargets.length,
 				lastGiftName: giftToSend.name,
 				lastGiftIcon: giftToSend.icon
 			} : g);
 			else updated = [...prev, {
 				user: currentUser,
-				totalCoins: requiredCoins,
-				giftCount: qty,
+				totalCoins: totalActualCoins,
+				giftCount: qty * succeededTargets.length,
 				lastGiftName: giftToSend.name,
 				lastGiftIcon: giftToSend.icon
 			}];
@@ -3991,12 +6157,18 @@ var LiveStreamScreen = () => {
 	};
 	const handleExitLiveStream = () => {
 		const active = coHostStateRef.current;
-		if (isHost && activeStream?.id && active?.partnerStreamId) {
-			persistOwnLiveCoHostState(activeStream.id, null);
-			sendLiveSignalToStream(active.partnerStreamId, "cohost_end", {
-				sessionId: active.sessionId,
-				fromStreamId: activeStream.id
-			});
+		if (isHost && activeStream?.id) {
+			if (active?.partnerStreamId) {
+				persistOwnLiveCoHostState(activeStream.id, null);
+				sendLiveSignalToStream(active.partnerStreamId, "cohost_end", {
+					sessionId: active.sessionId,
+					fromStreamId: activeStream.id
+				});
+			}
+			cleanupLiveGuestsOnStreamEnd(activeStream.id);
+		} else if (!isHost && activeStream?.id && myGuestSeat) {
+			removeLiveGuestSlot(activeStream.id, myGuestSeat.slotIndex);
+			liveRtcRouter.stopHostBroadcast(myGuestSeat.publishStreamId, true).catch(() => {});
 		}
 		closeLiveStream();
 	};
@@ -4074,7 +6246,7 @@ var LiveStreamScreen = () => {
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 				className: "absolute inset-0 z-0 bg-[#0A0614] overflow-hidden",
-				children: !isInCoHost1v1 ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+				children: !isInCoHost1v1 && !isMultiGuestStageActive ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)(import_jsx_runtime.Fragment, { children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "relative w-full h-full",
 					children: [activeRole === "host" ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 						ref: hostVideoRef,
@@ -4474,7 +6646,57 @@ var LiveStreamScreen = () => {
 					})
 				]
 			}),
-			activeLiveGuest && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+			isMultiGuestStageActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+				className: "relative z-20 w-full h-[50vh] shrink-0 mt-1 border-y border-purple-500/35 overflow-hidden shadow-2xl",
+				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SoloLiveGuestStage, {
+					hostUser: activeStream.host,
+					hostVideoStream: activeRole === "host" ? localHostMediaStream || localHostStreamRef.current : remoteMediaStream || remoteStreamRef.current,
+					hostIsVideoOn: isCameraActive,
+					hostIsMicOn: isMicActive,
+					hostIsMirrored: activeRole === "host" && facingMode === "user",
+					hostVideoFilterStyle: activeRole === "host" && currentPreset.id !== "normal" && filterIntensity > 0 ? { filter: currentPreset.cssFilter(filterIntensity) } : void 0,
+					hostGiftCoinsReceived,
+					guests: liveGuests,
+					currentUserId: myEffectiveUid,
+					isCurrentUserHost: isHost,
+					myLocalGuestStream,
+					myLocalGuestFacing,
+					remoteGuestStreamsByUserId,
+					remoteGuestConnStates,
+					trackTick: remoteTrackTick + multiGuestTrackTick,
+					isRoomAudioMuted: activeRole === "viewer" && isRemoteAudioMuted,
+					onTapGiftParticipant: openGiftDrawerForParticipant,
+					onTapParticipantProfile: (participant) => {
+						setSelectedUserForActionSheet({
+							id: participant.id,
+							uniqueId: participant.uniqueId || participant.id,
+							username: participant.displayName.toLowerCase().replace(/\s+/g, "") || "user",
+							displayName: participant.displayName,
+							avatar: participant.avatar || "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png",
+							bio: "",
+							followersCount: 0,
+							followingCount: 0,
+							likesCount: 0,
+							level: participant.level ?? 1,
+							xp: 0,
+							nextLevelXp: 1e3,
+							vipTier: participant.vipTier ?? 0,
+							coins: 0,
+							diamonds: 0,
+							isVerified: false,
+							isHost: Boolean(participant.isHost)
+						});
+						setShowUserActionSheet(true);
+					},
+					onHostManageGuest: (guest) => setSelectedGuestForHostControl(guest),
+					onHostRemoveSpotlight: (guest) => void handleHostGuestAction(guest, "remove_spotlight"),
+					onHostTapEmptySlot: (slotIdx) => {
+						setTargetInviteSlotIndex(slotIdx);
+						setShowMultiGuestPanel(true);
+					}
+				})
+			}),
+			activeLiveGuest && !isMultiGuestStageActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 				className: "relative z-30 px-3 pt-1 flex items-center justify-end pointer-events-none",
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 					className: "pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-950/85 border border-cyan-400/45 text-[10px] font-bold text-cyan-100 shadow-lg",
@@ -4500,7 +6722,7 @@ var LiveStreamScreen = () => {
 				style: { paddingBottom: "calc(var(--app-keyboard-inset, 0px) + max(0.625rem, var(--app-safe-bottom, 0px)))" },
 				children: [
 					/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-						className: `${isInCoHost1v1 ? "h-[24vh]" : "h-[35vh]"} flex flex-col mb-1.5 pointer-events-auto`,
+						className: `${isInCoHost1v1 || isMultiGuestStageActive ? "h-[24vh]" : "h-[35vh]"} flex flex-col mb-1.5 pointer-events-auto`,
 						children: [/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 							className: "shrink-0 flex items-start justify-between gap-2 mb-1.5",
 							children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
@@ -4594,6 +6816,71 @@ var LiveStreamScreen = () => {
 							},
 							onClose: () => setShowLiveEmojiPicker(false)
 						})
+					}),
+					activeRole === "viewer" && myGuestSeat && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
+						className: "mb-1.5 grid grid-cols-6 gap-1 w-full",
+						children: [
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: handleGuestToggleMic,
+								className: `h-8.5 rounded-lg border flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer min-w-0 ${myGuestSeat.hostMicLocked ? "bg-rose-950/90 border-rose-400/60 text-rose-200" : myLocalGuestMicOn ? "bg-emerald-950/75 border-emerald-400/45 text-emerald-200" : "bg-black/70 border-white/15 text-zinc-300"}`,
+								title: myGuestSeat.hostMicLocked ? "Microphone Locked by Host" : myLocalGuestMicOn ? "Mute Microphone" : "Unmute Microphone",
+								children: [myGuestSeat.hostMicLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3 h-3 text-rose-400" }) : myLocalGuestMicOn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Mic, { className: "w-3 h-3 text-emerald-400" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-3 h-3 text-rose-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[7.5px] font-bold truncate max-w-full",
+									children: myGuestSeat.hostMicLocked ? "Locked" : myLocalGuestMicOn ? "Mic" : "Muted"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: handleGuestToggleCamera,
+								className: `h-8.5 rounded-lg border flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer min-w-0 ${myGuestSeat.hostCameraLocked ? "bg-rose-950/90 border-rose-400/60 text-rose-200" : myLocalGuestVideoOn ? "bg-emerald-950/75 border-emerald-400/45 text-emerald-200" : "bg-black/70 border-white/15 text-zinc-300"}`,
+								title: myGuestSeat.hostCameraLocked ? "Camera Disabled by Host" : myLocalGuestVideoOn ? "Turn Off Camera" : "Turn On Camera",
+								children: [myGuestSeat.hostCameraLocked ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Lock, { className: "w-3 h-3 text-rose-400" }) : myLocalGuestVideoOn ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Video, { className: "w-3 h-3 text-emerald-400" }) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)(VideoOff, { className: "w-3 h-3 text-rose-400" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[7.5px] font-bold truncate max-w-full",
+									children: myGuestSeat.hostCameraLocked ? "CamLock" : myLocalGuestVideoOn ? "Cam" : "Off"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: handleGuestFlipCamera,
+								className: "h-8.5 rounded-lg bg-black/70 border border-white/15 flex flex-col items-center justify-center p-0.5 text-zinc-200 hover:text-white active:scale-95 transition-all cursor-pointer min-w-0",
+								title: "Flip Camera",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RotateCcw, { className: "w-3 h-3 text-[#C084FC]" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[7.5px] font-bold truncate max-w-full",
+									children: "Flip"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: () => setShowGiftDrawer(true),
+								className: "h-8.5 rounded-lg bg-gradient-to-tr from-[#7928CA]/85 to-[#EC4899]/85 border border-pink-400/50 flex flex-col items-center justify-center p-0.5 text-white active:scale-95 transition-all cursor-pointer min-w-0",
+								title: "Send Gift",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Gift, { className: "w-3 h-3 text-amber-300" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[7.5px] font-bold truncate max-w-full",
+									children: "Gift"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: handleShareBroadcast,
+								className: "h-8.5 rounded-lg bg-black/70 border border-white/15 flex flex-col items-center justify-center p-0.5 text-zinc-200 hover:text-white active:scale-95 transition-all cursor-pointer min-w-0",
+								title: "Share Live",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Share2, { className: "w-3 h-3 text-amber-300" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[7.5px] font-bold truncate max-w-full",
+									children: "Share"
+								})]
+							}),
+							/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+								type: "button",
+								onClick: handleGuestLeaveSeat,
+								className: "h-8.5 rounded-lg bg-rose-600/85 hover:bg-rose-500 border border-rose-300/50 flex flex-col items-center justify-center p-0.5 text-white active:scale-95 transition-all cursor-pointer min-w-0",
+								title: "Leave Guest Seat",
+								children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(LogOut, { className: "w-3 h-3 text-white" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", {
+									className: "text-[7.5px] font-black truncate max-w-full",
+									children: "Leave"
+								})]
+							})
+						]
 					}),
 					activeRole === "viewer" ? /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 						className: "flex items-center gap-1.5",
@@ -4714,10 +7001,24 @@ var LiveStreamScreen = () => {
 								}),
 								/* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 									type: "button",
-									onClick: () => setShowGuestModal(true),
-									className: `h-8.5 px-2.5 rounded-full border flex items-center gap-1 text-[10px] font-black shrink-0 active:scale-95 transition-all cursor-pointer ${activeLiveGuest ? "bg-cyan-600 border-cyan-300/60 text-white shadow-md" : "bg-[#1A1030]/95 border-cyan-400/45 text-cyan-200 hover:text-white"}`,
-									title: "Invite Viewer as Guest",
-									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserPlus, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Guest" })]
+									disabled: isInCoHost1v1,
+									onClick: () => {
+										setTargetInviteSlotIndex(null);
+										setShowMultiGuestPanel(true);
+									},
+									className: `h-8.5 px-2.5 rounded-full border flex items-center gap-1 text-[10px] font-black shrink-0 active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${liveGuests.length > 0 ? "bg-gradient-to-r from-cyan-600 to-purple-600 border-cyan-300/60 text-white shadow-md" : "bg-[#1A1030]/95 border-cyan-400/45 text-cyan-200 hover:text-white"}`,
+									title: "Manage & Invite up to 8 Video Guests",
+									children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(UserPlus, { className: "w-3.5 h-3.5 shrink-0" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: liveGuests.length > 0 ? `Guests ${liveGuests.length}/8` : "Guests" })]
+								}),
+								isMultiGuestStageActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("button", {
+									type: "button",
+									onClick: () => setShowGiftDrawer(true),
+									className: "w-8.5 h-8.5 rounded-full bg-gradient-to-tr from-[#7928CA] via-[#EC4899] to-amber-400 p-[1.5px] shadow-md active:scale-95 transition-transform cursor-pointer shrink-0",
+									title: "Send Gift to Guests or All",
+									children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
+										className: "w-full h-full rounded-full bg-[#180E2B] flex items-center justify-center",
+										children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(Gift, { className: "w-3.5 h-3.5 text-amber-300" })
+									})
 								})
 							]
 						}), /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -4789,6 +7090,10 @@ var LiveStreamScreen = () => {
 				selectedGift,
 				coins,
 				recipientLabel: giftRecipientUser ? `To: ${giftRecipientUser.displayName}` : "To Host 👑",
+				seatedRecipients: isMultiGuestStageActive ? liveStageRecipients : void 0,
+				selectedRecipientIds: isMultiGuestStageActive ? selectedGiftRecipientIds : void 0,
+				onToggleRecipient: isMultiGuestStageActive ? handleToggleGiftRecipient : void 0,
+				onToggleSelectAll: isMultiGuestStageActive ? handleToggleSelectAllGiftRecipients : void 0,
 				quantityMultiplier: giftQuantityMultiplier,
 				playbackMode: giftPlaybackMode,
 				onChangePlaybackMode: handleChangeGiftPlaybackMode,
@@ -4970,8 +7275,15 @@ var LiveStreamScreen = () => {
 				onKickUser: handleKickUser,
 				onBlockUser: handleBlockUser,
 				onSendGift: (target) => {
-					setGiftRecipientUser(target);
-					setShowGiftDrawer(true);
+					openGiftDrawerForParticipant({
+						id: target.id,
+						displayName: target.displayName,
+						avatar: target.avatar,
+						uniqueId: target.uniqueId,
+						level: target.level,
+						vipTier: target.vipTier,
+						isHost: target.id === activeStream.host.id
+					});
 				},
 				onDirectMessage: (target) => {
 					startDirectMessage(target);
@@ -4983,7 +7295,13 @@ var LiveStreamScreen = () => {
 				isFollowing: followingUserIds.includes(selectedUserForActionSheet.id),
 				followsMe: followerUserIds.includes(selectedUserForActionSheet.id),
 				onToggleFollow: handleToggleFollowUser,
-				currentUserId: currentUser.id
+				currentUserId: currentUser.id,
+				canInviteAsGuest: isHost && !isInCoHost1v1,
+				isAlreadyLiveGuest: liveGuests.some((g) => g.userId === selectedUserForActionSheet.id),
+				hasPendingGuestInvite: hostGuestInvites.some((inv) => inv.inviteeId === selectedUserForActionSheet.id && isInviteEffectivelyPending(inv)),
+				liveGuestSlotsFull: liveGuests.length >= 8,
+				liveGuestCount: liveGuests.length,
+				onInviteAsGuest: (target) => void handleSendMultiGuestInvite(target)
 			}),
 			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(RoomViewersModal, {
 				isOpen: showViewersModal,
@@ -5111,6 +7429,83 @@ var LiveStreamScreen = () => {
 				invite: incomingGuestInvite,
 				onAccept: handleAcceptGuestInvite,
 				onReject: handleRejectGuestInvite
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(ViewerIncomingGuestInvitePopup, {
+				invite: !isHost && !myGuestSeat ? myIncomingGuestInvite : null,
+				accepting: acceptingGuestInvite,
+				onAccept: handleAcceptMultiGuestInvite,
+				onReject: handleRejectMultiGuestInvite,
+				onExpire: handleExpireMultiGuestInvite
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(GuestSpotlightRequestPopup, {
+				isOpen: Boolean(!isHost && myGuestSeat && myGuestSeat.spotlightStatus === "requested"),
+				hostUser: activeStream.host,
+				responding: respondingSpotlight,
+				onAccept: () => void handleRespondToSpotlight(true),
+				onReject: () => void handleRespondToSpotlight(false)
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HostGuestControlModal, {
+				guest: selectedGuestForHostControl,
+				isOpen: Boolean(isHost && selectedGuestForHostControl),
+				busyAction: guestControlBusyAction,
+				onClose: () => setSelectedGuestForHostControl(null),
+				onGiveSpotlight: (g) => void handleHostGuestAction(g, "spotlight"),
+				onRemoveSpotlight: (g) => void handleHostGuestAction(g, "remove_spotlight"),
+				onToggleMicLock: (g) => void handleHostGuestAction(g, "toggle_mic"),
+				onToggleCameraLock: (g) => void handleHostGuestAction(g, "toggle_cam"),
+				onRemoveGuest: (g) => void handleHostGuestAction(g, "remove"),
+				onSendGift: (g) => openGiftDrawerForParticipant({
+					id: g.userId,
+					displayName: g.displayName,
+					avatar: g.avatar || "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png",
+					uniqueId: g.uniqueId,
+					level: g.level,
+					vipTier: g.vipTier,
+					isHost: false
+				}),
+				onOpenUserProfile: (g) => {
+					setSelectedUserForActionSheet({
+						id: g.userId,
+						uniqueId: g.uniqueId || g.userId,
+						username: g.username || g.displayName.toLowerCase().replace(/\s+/g, "") || "guest",
+						displayName: g.displayName,
+						avatar: g.avatar || "/assets/aistudio/lenzo_am_logo_transparent_70eb84b3.png",
+						bio: "",
+						followersCount: 0,
+						followingCount: 0,
+						likesCount: 0,
+						level: g.level ?? 1,
+						xp: 0,
+						nextLevelXp: 1e3,
+						vipTier: g.vipTier ?? 0,
+						coins: 0,
+						diamonds: 0,
+						isVerified: Boolean(g.isVerified),
+						isHost: false
+					});
+					setShowUserActionSheet(true);
+				}
+			}),
+			/* @__PURE__ */ (0, import_jsx_runtime.jsx)(HostMultiGuestPanelModal, {
+				isOpen: Boolean(isHost && showMultiGuestPanel),
+				targetSlotIndex: targetInviteSlotIndex,
+				guests: liveGuests,
+				invites: hostGuestInvites,
+				audienceViewers: realViewersList,
+				hostId: activeStream.host.id,
+				onClose: () => {
+					setShowMultiGuestPanel(false);
+					setTargetInviteSlotIndex(null);
+				},
+				onInviteViewer: (viewer, slotIdx) => void handleSendMultiGuestInvite(viewer, slotIdx),
+				onCancelInvite: (inviteeId) => void cancelSoloLiveGuestInvite(activeStream.id, inviteeId).then(() => showToast("Guest invitation cancelled.")),
+				onManageGuest: (g) => {
+					setShowMultiGuestPanel(false);
+					setSelectedGuestForHostControl(g);
+				},
+				onToggleMicLock: (g) => void handleHostGuestAction(g, "toggle_mic"),
+				onToggleCameraLock: (g) => void handleHostGuestAction(g, "toggle_cam"),
+				onRemoveGuest: (g) => void handleHostGuestAction(g, "remove")
 			})
 		]
 	});

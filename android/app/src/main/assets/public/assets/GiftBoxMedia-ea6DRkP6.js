@@ -1,9 +1,9 @@
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { En as Crown, N as Sparkles, _r as require_react, c as VolumeX, l as Volume2, ln as Flame } from "./vendor-icons-CXYAPVy5.js";
 import { F as toFirestoreGiftAssetUrl, P as isFirestoreGiftAssetUrl, T as normalizeDeployedAssetRuntimeUrl, i as getCachedGiftMediaUrlSync, r as downloadMediaUrlToCache } from "./giftMediaCache-85JlIBUC.js";
-import { Bt as virtualGiftDatabase, Vt as audioManager } from "./AppContext-D4R39dWY.js";
+import { Bt as virtualGiftDatabase, Vt as audioManager } from "./AppContext-BmOi_O-B.js";
 import { r as require_jsx_runtime } from "./vendor-motion-CJEgEZs5.js";
-import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-CeP8Jwzp.js";
+import { t as UniversalGiftPlayer } from "./UniversalGiftPlayer-5zqFYkh8.js";
 // src/components/live/GiftAnimationOverlay.tsx
 var import_react = /* @__PURE__ */ __toESM(require_react(), 1);
 var import_jsx_runtime = require_jsx_runtime();

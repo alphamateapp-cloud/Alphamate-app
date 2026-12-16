@@ -1129,6 +1129,64 @@
         "createdAtMs": { "type": "number" }
       },
       "required": ["id", "module", "action", "actorEmail", "createdAtMs"]
+    },
+    "LiveGuestInvite": {
+      "title": "LiveGuestInvite",
+      "description": "Real-time Solo Live Multi-Guest invitation from Host to a specific viewer with expiration and status tracking",
+      "type": "object",
+      "properties": {
+        "inviteId": { "type": "string", "maxLength": 128 },
+        "streamId": { "type": "string", "maxLength": 128 },
+        "hostId": { "type": "string", "maxLength": 128 },
+        "hostName": { "type": "string", "maxLength": 80 },
+        "hostUniqueId": { "type": "string", "maxLength": 80 },
+        "hostAvatar": { "type": "string", "maxLength": 2048 },
+        "roomTitle": { "type": "string", "maxLength": 120 },
+        "inviteeId": { "type": "string", "maxLength": 128 },
+        "inviteeName": { "type": "string", "maxLength": 80 },
+        "inviteeAvatar": { "type": "string", "maxLength": 2048 },
+        "status": { "type": "string", "enum": ["pending", "accepted", "rejected", "expired", "cancelled"] },
+        "slotIndex": { "type": "number" },
+        "createdAtMs": { "type": "number" },
+        "expiresAtMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["inviteId", "streamId", "hostId", "hostName", "inviteeId", "status", "createdAtMs", "expiresAtMs", "updatedAtMs"]
+    },
+    "LiveGuestSeat": {
+      "title": "LiveGuestSeat",
+      "description": "Seated Solo Live Guest video slot (slot_0 to slot_7) with RTC publish metadata, Host mic/cam locks, Spotlight status, and received gift coins counter",
+      "type": "object",
+      "properties": {
+        "slotIndex": { "type": "number" },
+        "streamId": { "type": "string", "maxLength": 128 },
+        "hostId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "uniqueId": { "type": "string", "maxLength": 128 },
+        "username": { "type": "string", "maxLength": 80 },
+        "displayName": { "type": "string", "maxLength": 80 },
+        "avatar": { "type": "string", "maxLength": 2048 },
+        "level": { "type": "number" },
+        "vipTier": { "type": "number" },
+        "countryFlag": { "type": "string", "maxLength": 16 },
+        "isVerified": { "type": "boolean" },
+        "publishStreamId": { "type": "string", "maxLength": 64 },
+        "rtcEngine": { "type": "string", "enum": ["agora", "cloudflare_sfu"] },
+        "sfuSessionId": { "type": "string", "maxLength": 256 },
+        "agoraChannelName": { "type": "string", "maxLength": 96 },
+        "isMicOn": { "type": "boolean" },
+        "isVideoOn": { "type": "boolean" },
+        "hostMicLocked": { "type": "boolean" },
+        "hostCameraLocked": { "type": "boolean" },
+        "spotlightStatus": { "type": "string", "enum": ["none", "requested", "active"] },
+        "spotlightRequestedAtMs": { "type": "number" },
+        "connectionStatus": { "type": "string", "enum": ["connecting", "connected", "reconnecting"] },
+        "giftCoinsReceived": { "type": "number" },
+        "joinedAtMs": { "type": "number" },
+        "lastHeartbeatMs": { "type": "number" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["slotIndex", "streamId", "hostId", "userId", "displayName", "publishStreamId", "isMicOn", "isVideoOn", "hostMicLocked", "hostCameraLocked", "spotlightStatus", "connectionStatus", "giftCoinsReceived", "joinedAtMs", "lastHeartbeatMs", "updatedAtMs"]
     }
   },
   "firestore": {
@@ -1295,6 +1353,14 @@
     "/liveStreams/{streamId}/viewers/{viewerId}": {
       "schema": "LiveViewer",
       "description": "Active viewers inside a Solo Live stream"
+    },
+    "/liveStreams/{streamId}/guestInvites/{inviteeId}": {
+      "schema": "LiveGuestInvite",
+      "description": "Per-viewer Solo Live Guest invitation status and expiration records"
+    },
+    "/liveStreams/{streamId}/guests/{slotId}": {
+      "schema": "LiveGuestSeat",
+      "description": "Occupied Solo Live Guest video slots (slot_0 to slot_7) with Host-locked permissions, Spotlight state, RTC metadata, and gift coin counters"
     },
     "/partyHostSettings/{hostId}": {
       "schema": "PartyHostSettings",

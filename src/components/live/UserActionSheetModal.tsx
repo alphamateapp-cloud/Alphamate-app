@@ -31,6 +31,8 @@ import {
   Check,
   Sparkles,
   AlertTriangle,
+  Video,
+  Clock,
 } from 'lucide-react';
 
 export interface UserActionSheetModalProps {
@@ -62,6 +64,13 @@ export interface UserActionSheetModalProps {
   followsMe?: boolean;
   onToggleFollow?: (targetUser: User) => void;
   currentUserId?: string;
+  // Solo Live Multi-Guest Invitation (Host only)
+  canInviteAsGuest?: boolean;
+  isAlreadyLiveGuest?: boolean;
+  hasPendingGuestInvite?: boolean;
+  liveGuestSlotsFull?: boolean;
+  liveGuestCount?: number;
+  onInviteAsGuest?: (targetUser: User) => void;
 }
 
 export const UserActionSheetModal: React.FC<UserActionSheetModalProps> = ({
@@ -88,6 +97,12 @@ export const UserActionSheetModal: React.FC<UserActionSheetModalProps> = ({
   followsMe = false,
   onToggleFollow,
   currentUserId,
+  canInviteAsGuest = false,
+  isAlreadyLiveGuest = false,
+  hasPendingGuestInvite = false,
+  liveGuestSlotsFull = false,
+  liveGuestCount = 0,
+  onInviteAsGuest,
 }) => {
   const [copiedId, setCopiedId] = useState(false);
   const [showConfirmKick, setShowConfirmKick] = useState(false);
@@ -440,6 +455,47 @@ export const UserActionSheetModal: React.FC<UserActionSheetModalProps> = ({
                   </div>
                   <span className="text-[9.5px] text-zinc-400">
                     {seatIndex === 100 ? 'VIP 1' : `Seat #${seatIndex + 1}`} → Audience
+                  </span>
+                </button>
+              )}
+
+              {/* A3. Host Only (Solo Live): Invite Viewer as Video Guest (up to 8 Guests) */}
+              {isViewerHost && canInviteAsGuest && onInviteAsGuest && (
+                <button
+                  type="button"
+                  disabled={isAlreadyLiveGuest || hasPendingGuestInvite || liveGuestSlotsFull}
+                  onClick={() => {
+                    onClose();
+                    onInviteAsGuest(displayUser);
+                  }}
+                  className={`w-full h-11 rounded-xl font-bold text-xs flex items-center justify-between px-3 transition-all ${
+                    isAlreadyLiveGuest
+                      ? 'bg-emerald-950/60 border border-emerald-500/40 text-emerald-300 cursor-not-allowed'
+                      : hasPendingGuestInvite
+                      ? 'bg-amber-950/60 border border-amber-500/40 text-amber-300 cursor-not-allowed'
+                      : liveGuestSlotsFull
+                      ? 'bg-zinc-800/60 border border-white/10 text-zinc-400 cursor-not-allowed'
+                      : 'bg-gradient-to-r from-fuchsia-600 via-purple-600 to-cyan-600 text-white shadow-lg shadow-purple-700/30 hover:brightness-110 active:scale-[0.98] cursor-pointer'
+                  }`}
+                >
+                  <div className="flex items-center gap-2">
+                    {hasPendingGuestInvite ? (
+                      <Clock className="w-4 h-4 text-amber-300" />
+                    ) : (
+                      <Video className="w-4 h-4 text-white" />
+                    )}
+                    <span>
+                      {isAlreadyLiveGuest
+                        ? 'Already on Guest Video'
+                        : hasPendingGuestInvite
+                        ? 'Guest Invitation Sent'
+                        : liveGuestSlotsFull
+                        ? 'Guest Stage Full'
+                        : 'Invite as Guest'}
+                    </span>
+                  </div>
+                  <span className="text-[10px] font-black px-2 py-0.5 rounded-full bg-black/30 border border-white/15">
+                    {liveGuestCount}/8
                   </span>
                 </button>
               )}

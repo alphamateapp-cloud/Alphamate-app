@@ -1646,13 +1646,103 @@ service cloud.firestore {
           && request.auth.uid in resource.data.moderatorIds
           && !request.resource.data.diff(resource.data).affectedKeys().hasAny(['lastHeartbeat', 'lastHeartbeatMs'])
         )
-        || request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewerCount', 'totalGiftCoins', 'updatedAt'])
+        || (
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['viewerCount', 'totalGiftCoins', 'hostGiftCoinsReceived', 'updatedAt'])
+          && (!('hostGiftCoinsReceived' in request.resource.data.diff(resource.data).affectedKeys())
+              || (
+                request.resource.data.hostGiftCoinsReceived is number
+                && request.resource.data.hostGiftCoinsReceived >= (('hostGiftCoinsReceived' in resource.data && resource.data.hostGiftCoinsReceived is number) ? resource.data.hostGiftCoinsReceived : 0)
+              ))
+        )
       );
       allow delete: if isSignedIn() && isValidId(streamId) && (
         isOfficialAdmin()
         || ('host' in resource.data && resource.data.host is map && 'id' in resource.data.host && resource.data.host.id == request.auth.uid)
         || streamId == ('live_host_' + request.auth.uid)
       );
+
+      function isLiveStreamHost(targetStreamId) {
+        return isSignedIn()
+          && exists(/databases/$(database)/documents/liveStreams/$(targetStreamId))
+          && get(/databases/$(database)/documents/liveStreams/$(targetStreamId)).data.host.id == request.auth.uid;
+      }
+
+      function isValidLiveGuestSlotId(slotId) {
+        return slotId in ['slot_0', 'slot_1', 'slot_2', 'slot_3', 'slot_4', 'slot_5', 'slot_6', 'slot_7'];
+      }
+
+      function isValidLiveGuestInvite(data, targetStreamId, targetInviteeId) {
+        return data.keys().hasAll([
+            'inviteId', 'streamId', 'hostId', 'hostName', 'inviteeId',
+            'status', 'createdAtMs', 'expiresAtMs', 'updatedAtMs'
+          ])
+          && data.keys().hasOnly([
+            'inviteId', 'streamId', 'hostId', 'hostName', 'hostUniqueId', 'hostAvatar',
+            'roomTitle', 'inviteeId', 'inviteeName', 'inviteeAvatar', 'status',
+            'slotIndex', 'createdAtMs', 'expiresAtMs', 'updatedAtMs'
+          ])
+          && isValidId(data.inviteId)
+          && data.streamId == targetStreamId
+          && isValidId(data.hostId)
+          && data.hostName is string && data.hostName.size() <= 80
+          && (!('hostUniqueId' in data) || (data.hostUniqueId is string && data.hostUniqueId.size() <= 80))
+          && (!('hostAvatar' in data) || (data.hostAvatar is string && data.hostAvatar.size() <= 2048))
+          && (!('roomTitle' in data) || (data.roomTitle is string && data.roomTitle.size() <= 120))
+          && data.inviteeId == targetInviteeId
+          && (!('inviteeName' in data) || (data.inviteeName is string && data.inviteeName.size() <= 80))
+          && (!('inviteeAvatar' in data) || (data.inviteeAvatar is string && data.inviteeAvatar.size() <= 2048))
+          && data.status in ['pending', 'accepted', 'rejected', 'expired', 'cancelled']
+          && (!('slotIndex' in data) || (data.slotIndex is int && data.slotIndex >= -1 && data.slotIndex <= 7))
+          && data.createdAtMs is number
+          && data.expiresAtMs is number
+          && data.updatedAtMs is number;
+      }
+
+      function isValidLiveGuestSeat(data, targetStreamId, targetSlotId) {
+        return data.keys().hasAll([
+            'slotIndex', 'streamId', 'hostId', 'userId', 'displayName', 'publishStreamId',
+            'isMicOn', 'isVideoOn', 'hostMicLocked', 'hostCameraLocked',
+            'spotlightStatus', 'connectionStatus', 'giftCoinsReceived',
+            'joinedAtMs', 'lastHeartbeatMs', 'updatedAtMs'
+          ])
+          && data.keys().hasOnly([
+            'slotIndex', 'streamId', 'hostId', 'userId', 'uniqueId', 'username',
+            'displayName', 'avatar', 'level', 'vipTier', 'countryFlag', 'isVerified',
+            'publishStreamId', 'rtcEngine', 'sfuSessionId', 'agoraChannelName',
+            'publishedTracks', 'isMicOn', 'isVideoOn', 'hostMicLocked', 'hostCameraLocked',
+            'spotlightStatus', 'spotlightRequestedAtMs', 'connectionStatus',
+            'giftCoinsReceived', 'joinedAtMs', 'lastHeartbeatMs', 'updatedAtMs'
+          ])
+          && data.slotIndex is int && data.slotIndex >= 0 && data.slotIndex <= 7
+          && targetSlotId == ('slot_' + string(data.slotIndex))
+          && data.streamId == targetStreamId
+          && isValidId(data.hostId)
+          && isValidId(data.userId)
+          && (!('uniqueId' in data) || (data.uniqueId is string && data.uniqueId.size() <= 128))
+          && (!('username' in data) || (data.username is string && data.username.size() <= 80))
+          && data.displayName is string && data.displayName.size() <= 80
+          && (!('avatar' in data) || (data.avatar is string && data.avatar.size() <= 2048))
+          && (!('level' in data) || (data.level is number && data.level >= 0 && data.level <= 200))
+          && (!('vipTier' in data) || (data.vipTier is number && data.vipTier >= 0 && data.vipTier <= 20))
+          && (!('countryFlag' in data) || (data.countryFlag is string && data.countryFlag.size() <= 16))
+          && (!('isVerified' in data) || data.isVerified is bool)
+          && data.publishStreamId is string && data.publishStreamId.size() <= 64 && data.publishStreamId.matches('^[a-zA-Z0-9_\\-]+$')
+          && (!('rtcEngine' in data) || data.rtcEngine in ['agora', 'cloudflare_sfu'])
+          && (!('sfuSessionId' in data) || (data.sfuSessionId is string && data.sfuSessionId.size() <= 256))
+          && (!('agoraChannelName' in data) || (data.agoraChannelName is string && data.agoraChannelName.size() <= 96))
+          && (!('publishedTracks' in data) || (data.publishedTracks is list && data.publishedTracks.size() <= 4))
+          && data.isMicOn is bool
+          && data.isVideoOn is bool
+          && data.hostMicLocked is bool
+          && data.hostCameraLocked is bool
+          && data.spotlightStatus in ['none', 'requested', 'active']
+          && (!('spotlightRequestedAtMs' in data) || data.spotlightRequestedAtMs is number)
+          && data.connectionStatus in ['connecting', 'connected', 'reconnecting']
+          && data.giftCoinsReceived is number && data.giftCoinsReceived >= 0
+          && data.joinedAtMs is number
+          && data.lastHeartbeatMs is number
+          && data.updatedAtMs is number;
+      }
 
       match /stats/{statId} {
         allow get: if isValidId(streamId) && isValidId(statId) && (isSignedIn() || isActiveLiveStream(streamId));
@@ -1683,6 +1773,119 @@ service cloud.firestore {
         allow get: if isValidId(streamId) && isValidId(viewerId) && (isSignedIn() || isActiveLiveStream(streamId));
         allow list: if isSignedIn() || isActiveLiveStream(streamId);
         allow create, update, delete: if isOwner(viewerId);
+      }
+
+      // Solo Live Multi-Guest Invitations (Host creates/cancels; Invitee accepts/rejects/expires)
+      match /guestInvites/{inviteeId} {
+        allow get: if isSignedIn() && isValidId(streamId) && isValidId(inviteeId) && (
+          isAdmin() || request.auth.uid == inviteeId || isLiveStreamHost(streamId)
+        );
+        allow list: if isSignedIn() && isValidId(streamId) && (
+          isAdmin() || resource.data.inviteeId == request.auth.uid || isLiveStreamHost(streamId)
+        );
+        allow create: if isSignedIn()
+          && isValidId(streamId)
+          && isValidId(inviteeId)
+          && isValidLiveGuestInvite(request.resource.data, streamId, inviteeId)
+          && request.resource.data.hostId == request.auth.uid
+          && request.resource.data.status == 'pending'
+          && isLiveStreamHost(streamId);
+        allow update: if isSignedIn()
+          && isValidId(streamId)
+          && isValidId(inviteeId)
+          && isValidLiveGuestInvite(request.resource.data, streamId, inviteeId)
+          && request.resource.data.streamId == resource.data.streamId
+          && request.resource.data.hostId == resource.data.hostId
+          && request.resource.data.inviteeId == resource.data.inviteeId
+          && (
+            isAdmin()
+            || (
+              isLiveStreamHost(streamId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'inviteId', 'status', 'slotIndex', 'createdAtMs', 'expiresAtMs', 'updatedAtMs',
+                'hostName', 'hostAvatar', 'roomTitle', 'inviteeName', 'inviteeAvatar'
+              ])
+            )
+            || (
+              request.auth.uid == inviteeId
+              && resource.data.status == 'pending'
+              && request.resource.data.status in ['accepted', 'rejected', 'expired']
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'updatedAtMs'])
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(streamId) && isValidId(inviteeId) && (
+          isAdmin() || isLiveStreamHost(streamId) || request.auth.uid == inviteeId
+        );
+      }
+
+      // Solo Live Multi-Guest Video Slots (slot_0 .. slot_7, server-enforced Host mic/cam locks & Spotlight)
+      match /guests/{slotId} {
+        allow get: if isValidId(streamId) && isValidLiveGuestSlotId(slotId) && (isSignedIn() || isActiveLiveStream(streamId));
+        allow list: if isSignedIn() || isActiveLiveStream(streamId);
+        allow create: if isSignedIn()
+          && isValidId(streamId)
+          && isValidLiveGuestSlotId(slotId)
+          && isValidLiveGuestSeat(request.resource.data, streamId, slotId)
+          && request.resource.data.hostMicLocked == false
+          && request.resource.data.hostCameraLocked == false
+          && request.resource.data.spotlightStatus == 'none'
+          && request.resource.data.giftCoinsReceived == 0
+          && (
+            isAdmin()
+            || isLiveStreamHost(streamId)
+            || (
+              request.resource.data.userId == request.auth.uid
+              && exists(/databases/$(database)/documents/liveStreams/$(streamId)/guestInvites/$(request.auth.uid))
+              && get(/databases/$(database)/documents/liveStreams/$(streamId)/guestInvites/$(request.auth.uid)).data.status in ['pending', 'accepted']
+              && request.resource.data.hostId == get(/databases/$(database)/documents/liveStreams/$(streamId)).data.host.id
+            )
+          );
+        allow update: if isSignedIn()
+          && isValidId(streamId)
+          && isValidLiveGuestSlotId(slotId)
+          && isValidLiveGuestSeat(request.resource.data, streamId, slotId)
+          && request.resource.data.slotIndex == resource.data.slotIndex
+          && request.resource.data.streamId == resource.data.streamId
+          && request.resource.data.hostId == resource.data.hostId
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.joinedAtMs == resource.data.joinedAtMs
+          && (
+            isAdmin()
+            // Tier 1: Host full moderation authority (lock/unlock mic/cam, request/remove spotlight)
+            || (
+              isLiveStreamHost(streamId)
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'hostMicLocked', 'hostCameraLocked', 'isMicOn', 'isVideoOn',
+                'spotlightStatus', 'spotlightRequestedAtMs', 'updatedAtMs'
+              ])
+              && !(request.resource.data.hostMicLocked == true && request.resource.data.isMicOn == true)
+              && !(request.resource.data.hostCameraLocked == true && request.resource.data.isVideoOn == true)
+            )
+            // Tier 2: Seated Guest own controls (strictly blocked from overriding Host mic/cam locks or self-spotlighting)
+            || (
+              resource.data.userId == request.auth.uid
+              && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+                'isMicOn', 'isVideoOn', 'publishStreamId', 'rtcEngine',
+                'sfuSessionId', 'agoraChannelName', 'publishedTracks',
+                'connectionStatus', 'lastHeartbeatMs', 'updatedAtMs', 'spotlightStatus'
+              ])
+              && !(resource.data.hostMicLocked == true && request.resource.data.isMicOn == true)
+              && !(resource.data.hostCameraLocked == true && request.resource.data.isVideoOn == true)
+              && (
+                request.resource.data.spotlightStatus == resource.data.spotlightStatus
+                || (resource.data.spotlightStatus == 'requested' && request.resource.data.spotlightStatus in ['active', 'none'])
+                || (resource.data.spotlightStatus == 'active' && request.resource.data.spotlightStatus == 'none')
+              )
+            )
+            // Tier 3: Any signed-in Gifter incrementing received gift coins monotonically
+            || (
+              request.resource.data.diff(resource.data).affectedKeys().hasOnly(['giftCoinsReceived', 'updatedAtMs'])
+              && request.resource.data.giftCoinsReceived >= resource.data.giftCoinsReceived
+            )
+          );
+        allow delete: if isSignedIn() && isValidId(streamId) && isValidLiveGuestSlotId(slotId) && (
+          isAdmin() || isLiveStreamHost(streamId) || resource.data.userId == request.auth.uid
+        );
       }
 
       match /signals/{signalId} {

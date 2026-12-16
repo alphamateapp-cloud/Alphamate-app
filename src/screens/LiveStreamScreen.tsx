@@ -64,6 +64,8 @@ import {
   Reply,
   Swords,
   UserPlus,
+  Lock,
+  LogOut,
 } from 'lucide-react';
 import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
 import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
@@ -71,7 +73,7 @@ import { User, LiveStream } from '../types';
 import { UserActionSheetModal } from '../components/live/UserActionSheetModal';
 import { RoomViewersModal } from '../components/live/RoomViewersModal';
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
-import { FastGiftDrawer, GiftPlaybackMode } from '../components/live/FastGiftDrawer';
+import { FastGiftDrawer, FastGiftRecipient, GiftPlaybackMode } from '../components/live/FastGiftDrawer';
 import { LiveGiftComboCounter, LiveGiftComboState } from '../components/live/LiveGiftComboCounter';
 import { TopGiversLeaderboard, SessionGiver } from '../components/live/TopGiversLeaderboard';
 import { LuckyDrawModal } from '../components/live/LuckyDrawModal';
@@ -101,6 +103,34 @@ import {
   IncomingPkRequestPopup,
   IncomingGuestInvitePopup,
 } from '../components/live/LiveCoHostPkModals';
+import {
+  MAX_LIVE_GUEST_SLOTS,
+  GUEST_HEARTBEAT_INTERVAL_MS,
+  LiveGuestInvite,
+  LiveGuestSeat,
+  isInviteEffectivelyPending,
+  subscribeToLiveGuests,
+  subscribeToHostGuestInvites,
+  subscribeToMyGuestInvite,
+  sendSoloLiveGuestInvite,
+  cancelSoloLiveGuestInvite,
+  declineOrExpireGuestInvite,
+  acceptSoloLiveGuestInvite,
+  updateOwnGuestSeatState,
+  hostControlLiveGuest,
+  respondToSpotlightRequest,
+  removeLiveGuestSlot,
+  cleanupLiveGuestsOnStreamEnd,
+  incrementLiveParticipantGiftCoins,
+} from '../services/liveGuestService';
+import { useMultiGuestRtc } from '../hooks/useMultiGuestRtc';
+import { SoloLiveGuestStage } from '../components/live/SoloLiveGuestStage';
+import {
+  ViewerIncomingGuestInvitePopup,
+  GuestSpotlightRequestPopup,
+  HostGuestControlModal,
+  HostMultiGuestPanelModal,
+} from '../components/live/SoloLiveGuestModals';
 import {
   GEMINI_ASSISTANT_AVATAR,
   GEMINI_ASSISTANT_NAME,
@@ -199,7 +229,26 @@ export const LiveStreamScreen: React.FC = () => {
   const [firestoreViewers, setFirestoreViewers] = useState<any[]>([]);
   const [wsViewers, setWsViewers] = useState<RealtimeViewerProfile[]>([]);
   const [remoteMediaStream, setRemoteMediaStream] = useState<MediaStream | null>(null);
+  const [localHostMediaStream, setLocalHostMediaStream] = useState<MediaStream | null>(null);
   const [remoteTrackTick, setRemoteTrackTick] = useState(0);
+  // Multi-Guest (Host + up to 8 Video Guests) core states
+  const [liveGuests, setLiveGuests] = useState<LiveGuestSeat[]>([]);
+  const liveGuestsRef = useRef<LiveGuestSeat[]>([]);
+  liveGuestsRef.current = liveGuests;
+  const [hostGuestInvites, setHostGuestInvites] = useState<LiveGuestInvite[]>([]);
+  const [myIncomingGuestInvite, setMyIncomingGuestInvite] = useState<LiveGuestInvite | null>(null);
+  const [hostGiftCoinsReceived, setHostGiftCoinsReceived] = useState<number>(0);
+  const [showMultiGuestPanel, setShowMultiGuestPanel] = useState(false);
+  const [targetInviteSlotIndex, setTargetInviteSlotIndex] = useState<number | null>(null);
+  const [selectedGuestForHostControl, setSelectedGuestForHostControl] = useState<LiveGuestSeat | null>(null);
+  const [guestControlBusyAction, setGuestControlBusyAction] = useState<string | null>(null);
+  const [acceptingGuestInvite, setAcceptingGuestInvite] = useState(false);
+  const [respondingSpotlight, setRespondingSpotlight] = useState(false);
+  const [myLocalGuestStream, setMyLocalGuestStream] = useState<MediaStream | null>(null);
+  const [myLocalGuestFacing, setMyLocalGuestFacing] = useState<'user' | 'environment'>('user');
+  const [myLocalGuestMicOn, setMyLocalGuestMicOn] = useState(true);
+  const [myLocalGuestVideoOn, setMyLocalGuestVideoOn] = useState(true);
+  const [selectedGiftRecipientIds, setSelectedGiftRecipientIds] = useState<string[]>([]);
   const [durationSecs, setDurationSecs] = useState(0);
   const [hearts, setHearts] = useState<FloatingHeart[]>([]);
   const [totalHeartCount, setTotalHeartCount] = useState(0);
@@ -555,6 +604,11 @@ export const LiveStreamScreen: React.FC = () => {
     const nextKicked = Array.from(new Set([...kickedUserIds, targetUserId]));
     setKickedUserIds(nextKicked);
     updateLiveStreamFields(activeStream.id, { kickedUserIds: nextKicked }).catch(() => {});
+    // Also remove from Multi-Guest Video Stage if seated
+    const seatedToKick = liveGuestsRef.current.find((g) => g.userId === targetUserId);
+    if (seatedToKick) {
+      void removeLiveGuestSlot(activeStream.id, seatedToKick.slotIndex);
+    }
     showToast(`Kicked ${targetDisplayName} from this live session! 🚫`);
     setComments((prev) => [
       ...prev,
@@ -580,6 +634,11 @@ export const LiveStreamScreen: React.FC = () => {
       blockedUserIds: nextBlocked,
       kickedUserIds: nextKicked,
     }).catch(() => {});
+    // Also remove from Multi-Guest Video Stage if seated
+    const seatedToBlock = liveGuestsRef.current.find((g) => g.userId === targetUserId);
+    if (seatedToBlock) {
+      void removeLiveGuestSlot(activeStream.id, seatedToBlock.slotIndex);
+    }
     showToast(`Permanently blocked ${targetDisplayName}! ⛔`);
     setComments((prev) => [
       ...prev,
@@ -732,6 +791,260 @@ export const LiveStreamScreen: React.FC = () => {
 
   const isInCoHost1v1 = Boolean(coHostState?.partnerStreamId);
   const isPkActive = Boolean(pkState?.status === 'active' && pkRemainingSec > 0);
+  const myEffectiveUid = auth.currentUser?.uid || currentUser.id;
+  const myGuestSeat = useMemo(
+    () => (!isHost ? liveGuests.find((g) => g.userId === myEffectiveUid) || null : null),
+    [isHost, liveGuests, myEffectiveUid]
+  );
+  const isMultiGuestStageActive = !isInCoHost1v1 && liveGuests.length > 0;
+
+  // Concurrent isolated RTC subscriptions for up to 8 Solo Live Guests
+  const {
+    remoteStreamsByUserId: remoteGuestStreamsByUserId,
+    connectionStatesByUserId: remoteGuestConnStates,
+    trackTick: multiGuestTrackTick,
+  } = useMultiGuestRtc({
+    enabled: isMultiGuestStageActive && Boolean(activeStream?.id),
+    guests: liveGuests,
+    currentUserId: myEffectiveUid,
+  });
+
+  // Party-style Multi-Recipient list (Host + all seated Guests) when Guest Stage is active
+  const liveStageRecipients = useMemo<FastGiftRecipient[]>(() => {
+    if (!isMultiGuestStageActive || !activeStream?.host?.id) return [];
+    const list: FastGiftRecipient[] = [
+      {
+        id: activeStream.host.id,
+        displayName: activeStream.host.displayName || 'Host',
+        avatar: activeStream.host.avatar || DEFAULT_AVATAR_URL,
+        seatLabel: 'Host',
+        isHost: true,
+        vipTier: activeStream.host.vipTier ?? 0,
+      },
+    ];
+    liveGuests.forEach((g) => {
+      list.push({
+        id: g.userId,
+        displayName: g.displayName || 'Guest',
+        avatar: g.avatar || DEFAULT_AVATAR_URL,
+        seatLabel: `Guest #${g.slotIndex + 1}`,
+        isHost: false,
+        vipTier: g.vipTier ?? 0,
+      });
+    });
+    return list;
+  }, [isMultiGuestStageActive, activeStream?.host, liveGuests]);
+
+  // Keep selectedGiftRecipientIds synchronized with active Host + Guest participants
+  useEffect(() => {
+    if (!isMultiGuestStageActive || liveStageRecipients.length === 0) {
+      setSelectedGiftRecipientIds([]);
+      return;
+    }
+    setSelectedGiftRecipientIds((prev) => {
+      const validIds = new Set(liveStageRecipients.map((r) => r.id));
+      const kept = prev.filter((id) => validIds.has(id));
+      if (kept.length > 0) return kept;
+      if (giftRecipientUser && validIds.has(giftRecipientUser.id)) {
+        return [giftRecipientUser.id];
+      }
+      return [liveStageRecipients[0].id];
+    });
+  }, [isMultiGuestStageActive, liveStageRecipients, giftRecipientUser]);
+
+  // Keep Host Guest Control modal synced with live Firestore updates (or close if guest left)
+  useEffect(() => {
+    if (!selectedGuestForHostControl) return;
+    const updated = liveGuests.find((g) => g.userId === selectedGuestForHostControl.userId) || null;
+    if (!updated) {
+      setSelectedGuestForHostControl(null);
+    } else if (updated.updatedAtMs !== selectedGuestForHostControl.updatedAtMs) {
+      setSelectedGuestForHostControl(updated);
+    }
+  }, [liveGuests, selectedGuestForHostControl]);
+
+  // Real-time Firestore subscription to Solo Live Guest slots (slot_0 .. slot_7)
+  useEffect(() => {
+    const streamId = activeStream?.id;
+    if (!streamId) {
+      setLiveGuests([]);
+      return;
+    }
+    const unsub = subscribeToLiveGuests(streamId, (guests) => {
+      setLiveGuests(guests);
+    });
+    return () => unsub();
+  }, [activeStream?.id]);
+
+  // Real-time Firestore subscription to Guest Invitations (Host tracks all; Viewer tracks own)
+  useEffect(() => {
+    const streamId = activeStream?.id;
+    if (!streamId) {
+      setHostGuestInvites([]);
+      setMyIncomingGuestInvite(null);
+      return;
+    }
+    if (isHost) {
+      setMyIncomingGuestInvite(null);
+      return subscribeToHostGuestInvites(streamId, setHostGuestInvites);
+    }
+    setHostGuestInvites([]);
+    return subscribeToMyGuestInvite(streamId, myEffectiveUid, setMyIncomingGuestInvite);
+  }, [activeStream?.id, isHost, myEffectiveUid]);
+
+  // Local Guest RTC Publisher Lifecycle (when Viewer accepts invite and occupies a Guest slot)
+  const myGuestPublishId = myGuestSeat?.publishStreamId || '';
+  const myGuestSlotIndex = typeof myGuestSeat?.slotIndex === 'number' ? myGuestSeat.slotIndex : -1;
+  useEffect(() => {
+    if (isHost || !activeStream?.id || !myGuestPublishId || myGuestSlotIndex < 0) {
+      setMyLocalGuestStream(null);
+      return;
+    }
+
+    let cancelled = false;
+    const streamId = activeStream.id;
+    const publishStreamId = myGuestPublishId;
+    const slotIdx = myGuestSlotIndex;
+
+    const pushSeatMediaState = (fields: Parameters<typeof updateOwnGuestSeatState>[2]) => {
+      if (cancelled) return;
+      void updateOwnGuestSeatState(streamId, slotIdx, fields).catch(() => {});
+    };
+
+    const startGuestPublisher = async () => {
+      try {
+        const result = await liveRtcRouter.startSoloLiveHost({
+          streamId: publishStreamId,
+          hostId: myEffectiveUid,
+          parentStreamId: streamId,
+          isGuestPublisher: true,
+          facing: 'user',
+          isVideoOn: true,
+          isMicOn: true,
+          preferredEngine: activeStream.rtcEngine,
+          onPublishedEarly: (early) => {
+            if (cancelled) return;
+            setMyLocalGuestStream(early.stream);
+            pushSeatMediaState({
+              rtcEngine: early.rtcEngine,
+              sfuSessionId: early.sfuSessionId,
+              agoraChannelName: early.agoraChannelName,
+              publishedTracks: early.publishedTracks,
+              connectionStatus: 'connected',
+              lastHeartbeatMs: Date.now(),
+            });
+          },
+          onConnectionStateChange: (connState) => {
+            if (cancelled) return;
+            pushSeatMediaState({
+              connectionStatus:
+                connState === 'connected'
+                  ? 'connected'
+                  : connState === 'reconnecting' || connState === 'disconnected'
+                  ? 'reconnecting'
+                  : 'connecting',
+              lastHeartbeatMs: Date.now(),
+            });
+          },
+          onReconnected: ({ stream }) => {
+            if (cancelled) return;
+            setMyLocalGuestStream(stream);
+            pushSeatMediaState({
+              connectionStatus: 'connected',
+              lastHeartbeatMs: Date.now(),
+            });
+          },
+        });
+
+        if (cancelled) {
+          void liveRtcRouter.stopHostBroadcast(publishStreamId).catch(() => {});
+          return;
+        }
+
+        setMyLocalGuestStream(result.stream);
+        setMyLocalGuestMicOn(result.isMicOn);
+        setMyLocalGuestVideoOn(result.isVideoOn);
+        pushSeatMediaState({
+          rtcEngine: result.rtcEngine,
+          sfuSessionId: result.sfuSessionId,
+          agoraChannelName: result.agoraChannelName,
+          publishedTracks: result.publishedTracks,
+          isMicOn: result.isMicOn,
+          isVideoOn: result.isVideoOn,
+          connectionStatus: 'connected',
+          lastHeartbeatMs: Date.now(),
+        });
+      } catch (err: any) {
+        if (cancelled) return;
+        console.warn('[Solo Live Guest] Could not publish camera/mic stream:', err);
+        const msg = String(err?.message || '');
+        const isPerm =
+          err?.code === 'MEDIA_PERMISSION_DENIED' ||
+          err?.name === 'NotAllowedError' ||
+          /permission/i.test(msg);
+        showToast(
+          isPerm
+            ? 'Camera/Mic permission denied. Please allow access to join as Video Guest.'
+            : 'Could not connect Guest video stream. Leaving seat cleanly.'
+        );
+        void removeLiveGuestSlot(streamId, slotIdx);
+      }
+    };
+
+    void startGuestPublisher();
+
+    // Heartbeat keeps Guest seat fresh across mobile network changes
+    const hbTimer = window.setInterval(() => {
+      if (cancelled) return;
+      pushSeatMediaState({ lastHeartbeatMs: Date.now() });
+    }, GUEST_HEARTBEAT_INTERVAL_MS);
+
+    const handleGuestPageHide = () => {
+      void liveRtcRouter.stopHostBroadcast(publishStreamId, true).catch(() => {});
+    };
+    window.addEventListener('pagehide', handleGuestPageHide);
+
+    return () => {
+      cancelled = true;
+      window.clearInterval(hbTimer);
+      window.removeEventListener('pagehide', handleGuestPageHide);
+      setMyLocalGuestStream(null);
+      void liveRtcRouter.stopHostBroadcast(publishStreamId).catch(() => {});
+    };
+  }, [isHost, activeStream?.id, activeStream?.rtcEngine, myGuestPublishId, myGuestSlotIndex, myEffectiveUid]);
+
+  // Enforce Server-Backed Host Mic & Camera Locks immediately on local Guest hardware tracks
+  const prevHostMicLockedRef = useRef<boolean>(false);
+  const prevHostCamLockedRef = useRef<boolean>(false);
+  useEffect(() => {
+    if (!myGuestSeat) {
+      prevHostMicLockedRef.current = false;
+      prevHostCamLockedRef.current = false;
+      return;
+    }
+
+    if (myGuestSeat.hostMicLocked) {
+      liveRtcRouter.setHostMicState(myGuestSeat.publishStreamId, false);
+      setMyLocalGuestMicOn(false);
+      if (!prevHostMicLockedRef.current) {
+        showToast('🔒 Host muted and locked your microphone.');
+      }
+    } else if (prevHostMicLockedRef.current) {
+      showToast('🔓 Host unlocked your microphone. You can unmute now.');
+    }
+    prevHostMicLockedRef.current = myGuestSeat.hostMicLocked;
+
+    if (myGuestSeat.hostCameraLocked) {
+      liveRtcRouter.setHostCameraState(myGuestSeat.publishStreamId, false);
+      setMyLocalGuestVideoOn(false);
+      if (!prevHostCamLockedRef.current) {
+        showToast('🔒 Host disabled and locked your camera.');
+      }
+    } else if (prevHostCamLockedRef.current) {
+      showToast('🔓 Host unlocked your camera. You can enable it now.');
+    }
+    prevHostCamLockedRef.current = myGuestSeat.hostCameraLocked;
+  }, [myGuestSeat?.hostMicLocked, myGuestSeat?.hostCameraLocked, myGuestSeat?.publishStreamId]);
 
   const freeSoloHosts = useMemo(
     () =>
@@ -747,6 +1060,224 @@ export const LiveStreamScreen: React.FC = () => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 2500);
   };
+
+  // Multi-Guest Handlers (Host Invite, Viewer Accept/Reject, Guest Controls, Host Moderation, Spotlight)
+  const handleSendMultiGuestInvite = async (targetUser: User, preferredSlot?: number) => {
+    if (!isHost || !activeStream) return;
+    if (isInCoHost1v1) {
+      showToast('End 1v1 Co-Host first before inviting Multi-Guests.');
+      return;
+    }
+    const res = await sendSoloLiveGuestInvite({
+      stream: activeStream,
+      hostUser: currentUser,
+      targetUser,
+      currentGuests: liveGuests,
+      preferredSlotIndex: preferredSlot,
+    });
+    if (!res.ok) {
+      showToast(res.reason || 'Could not send Guest invitation.');
+      return;
+    }
+    showToast(`Guest invitation sent to ${targetUser.displayName}! 🎥`);
+    setTargetInviteSlotIndex(null);
+  };
+
+  const handleAcceptMultiGuestInvite = async (invite: LiveGuestInvite) => {
+    if (!activeStream?.id || acceptingGuestInvite) return;
+    setAcceptingGuestInvite(true);
+    try {
+      const res = await acceptSoloLiveGuestInvite({
+        streamId: activeStream.id,
+        hostId: invite.hostId || activeStream.host.id,
+        inviteeUser: { ...currentUser, id: myEffectiveUid },
+        preferredSlotIndex: invite.slotIndex,
+        initialRtcEngine: activeStream.rtcEngine,
+      });
+      if (!res.ok) {
+        showToast(res.reason || 'Could not join Guest Stage.');
+      } else {
+        showToast('Joined Live Guest Video Stage! 🎥✨');
+      }
+    } finally {
+      setAcceptingGuestInvite(false);
+    }
+  };
+
+  const handleRejectMultiGuestInvite = async (invite: LiveGuestInvite) => {
+    if (!activeStream?.id) return;
+    await declineOrExpireGuestInvite(activeStream.id, myEffectiveUid, 'rejected');
+    showToast('Guest invitation declined.');
+  };
+
+  const handleExpireMultiGuestInvite = useCallback(
+    (invite: LiveGuestInvite) => {
+      if (!activeStream?.id || invite.status !== 'pending') return;
+      void declineOrExpireGuestInvite(activeStream.id, myEffectiveUid, 'expired');
+    },
+    [activeStream?.id, myEffectiveUid]
+  );
+
+  const handleGuestToggleMic = async () => {
+    if (!activeStream?.id || !myGuestSeat) return;
+    if (myGuestSeat.hostMicLocked) {
+      showToast('🔒 Your microphone is locked by the Host.');
+      return;
+    }
+    const nextMic = !myLocalGuestMicOn;
+    setMyLocalGuestMicOn(nextMic);
+    liveRtcRouter.setHostMicState(myGuestSeat.publishStreamId, nextMic);
+    await updateOwnGuestSeatState(activeStream.id, myGuestSeat.slotIndex, { isMicOn: nextMic }).catch(() => {});
+    showToast(nextMic ? 'Guest Mic On 🎙️' : 'Guest Mic Muted 🔇');
+  };
+
+  const handleGuestToggleCamera = async () => {
+    if (!activeStream?.id || !myGuestSeat) return;
+    if (myGuestSeat.hostCameraLocked) {
+      showToast('🔒 Your camera is disabled by the Host.');
+      return;
+    }
+    const nextCam = !myLocalGuestVideoOn;
+    setMyLocalGuestVideoOn(nextCam);
+    liveRtcRouter.setHostCameraState(myGuestSeat.publishStreamId, nextCam);
+    await updateOwnGuestSeatState(activeStream.id, myGuestSeat.slotIndex, { isVideoOn: nextCam }).catch(() => {});
+    showToast(nextCam ? 'Guest Camera On 📹' : 'Guest Camera Off 📷');
+  };
+
+  const handleGuestFlipCamera = async () => {
+    if (!myGuestSeat) return;
+    const nextFacing = myLocalGuestFacing === 'user' ? 'environment' : 'user';
+    try {
+      const flipped = await liveRtcRouter.flipCamera(myGuestSeat.publishStreamId);
+      setMyLocalGuestFacing(nextFacing);
+      if (flipped) setMyLocalGuestStream(flipped);
+      showToast(nextFacing === 'user' ? 'Front Camera 🤳' : 'Rear Camera 📷');
+    } catch {
+      showToast('Unable to switch camera on this device.');
+    }
+  };
+
+  const handleGuestLeaveSeat = async () => {
+    if (!activeStream?.id || !myGuestSeat) return;
+    const slotIdx = myGuestSeat.slotIndex;
+    const pubId = myGuestSeat.publishStreamId;
+    await removeLiveGuestSlot(activeStream.id, slotIdx);
+    await liveRtcRouter.stopHostBroadcast(pubId).catch(() => {});
+    setMyLocalGuestStream(null);
+    showToast('Left Guest Video Stage. Returned to audience.');
+  };
+
+  const handleRespondToSpotlight = async (accept: boolean) => {
+    if (!activeStream?.id || !myGuestSeat || respondingSpotlight) return;
+    setRespondingSpotlight(true);
+    try {
+      await respondToSpotlightRequest(activeStream.id, myGuestSeat.slotIndex, accept);
+      showToast(accept ? '✨ You are now on the Main Spotlight Screen!' : 'Spotlight request declined.');
+    } catch {
+      showToast('Could not update Spotlight status.');
+    } finally {
+      setRespondingSpotlight(false);
+    }
+  };
+
+  const handleHostGuestAction = async (
+    guest: LiveGuestSeat,
+    action: 'spotlight' | 'remove_spotlight' | 'toggle_mic' | 'toggle_cam' | 'remove'
+  ) => {
+    if (!isHost || !activeStream?.id) return;
+    setGuestControlBusyAction(action);
+    try {
+      if (action === 'spotlight') {
+        await hostControlLiveGuest(activeStream.id, guest.slotIndex, 'request_spotlight', liveGuests);
+        showToast(`Spotlight permission request sent to ${guest.displayName} ✨`);
+      } else if (action === 'remove_spotlight') {
+        await hostControlLiveGuest(activeStream.id, guest.slotIndex, 'remove_spotlight', liveGuests);
+        showToast(`${guest.displayName} returned to Guest Grid.`);
+      } else if (action === 'toggle_mic') {
+        const nextLock = !guest.hostMicLocked;
+        await hostControlLiveGuest(
+          activeStream.id,
+          guest.slotIndex,
+          nextLock ? 'lock_mute' : 'unlock_mute'
+        );
+        showToast(
+          nextLock
+            ? `🔒 Muted & locked ${guest.displayName}'s mic.`
+            : `🔓 Unlocked ${guest.displayName}'s mic.`
+        );
+      } else if (action === 'toggle_cam') {
+        const nextLock = !guest.hostCameraLocked;
+        await hostControlLiveGuest(
+          activeStream.id,
+          guest.slotIndex,
+          nextLock ? 'lock_camera_off' : 'unlock_camera'
+        );
+        showToast(
+          nextLock
+            ? `🔒 Disabled & locked ${guest.displayName}'s camera.`
+            : `🔓 Enabled ${guest.displayName}'s camera.`
+        );
+      } else if (action === 'remove') {
+        await removeLiveGuestSlot(activeStream.id, guest.slotIndex);
+        setSelectedGuestForHostControl(null);
+        showToast(`Removed ${guest.displayName} from Guest Stage.`);
+      }
+    } catch (err) {
+      console.warn('[HostGuestControl] Action failed:', err);
+      showToast('Action failed. Please try again.');
+    } finally {
+      setGuestControlBusyAction(null);
+    }
+  };
+
+  const openGiftDrawerForParticipant = (participant: {
+    id: string;
+    displayName: string;
+    avatar: string;
+    uniqueId?: string;
+    level?: number;
+    vipTier?: number;
+    isHost?: boolean;
+  }) => {
+    setGiftRecipientUser({
+      id: participant.id,
+      uniqueId: participant.uniqueId || participant.id,
+      username: participant.displayName.toLowerCase().replace(/\s+/g, '') || 'user',
+      displayName: participant.displayName,
+      avatar: participant.avatar || DEFAULT_AVATAR_URL,
+      bio: '',
+      followersCount: 0,
+      followingCount: 0,
+      likesCount: 0,
+      level: participant.level ?? 1,
+      xp: 0,
+      nextLevelXp: 1000,
+      vipTier: participant.vipTier ?? 0,
+      coins: 0,
+      diamonds: 0,
+      isVerified: false,
+      isHost: Boolean(participant.isHost),
+    });
+    if (isMultiGuestStageActive) {
+      setSelectedGiftRecipientIds([participant.id]);
+    }
+    setShowGiftDrawer(true);
+  };
+
+  const handleToggleGiftRecipient = useCallback((userId: string) => {
+    setSelectedGiftRecipientIds((prev) =>
+      prev.includes(userId) ? prev.filter((id) => id !== userId) : [...prev, userId]
+    );
+  }, []);
+
+  const handleToggleSelectAllGiftRecipients = useCallback(() => {
+    setSelectedGiftRecipientIds((prev) => {
+      const allIds = liveStageRecipients.map((r) => r.id);
+      if (allIds.length === 0) return [];
+      const allSelected = allIds.every((id) => prev.includes(id));
+      return allSelected ? [] : allIds;
+    });
+  }, [liveStageRecipients]);
 
   // Safe Android/WebView video surface helpers: wait for laid-out/connected DOM before attaching
   // srcObject and always detach/clear decoders before releasing MediaStreamTracks.
@@ -811,6 +1342,7 @@ export const LiveStreamScreen: React.FC = () => {
     isHostVideoOn,
     isRemoteVideoOn,
     isInCoHost1v1,
+    isMultiGuestStageActive,
     partnerIsVideoOn,
     remoteMediaStream,
     remoteTrackTick,
@@ -1388,6 +1920,10 @@ export const LiveStreamScreen: React.FC = () => {
       (snap) => {
         if (!snap.exists()) return;
         const data = snap.data() as any;
+
+        if (typeof data?.hostGiftCoinsReceived === 'number' && data.hostGiftCoinsReceived >= 0) {
+          setHostGiftCoinsReceived(Math.floor(data.hostGiftCoinsReceived));
+        }
 
         if (data?.liveGuest?.id) {
           setActiveLiveGuest(sanitizeCompactUser(data.liveGuest));
@@ -2161,6 +2697,7 @@ export const LiveStreamScreen: React.FC = () => {
         if (earlyPublishedKey === key || !isMounted) return;
         earlyPublishedKey = key;
         localHostStreamRef.current = stream;
+        setLocalHostMediaStream(stream);
         attachStreamToVideoSafely(hostVideoRef.current, stream, true);
         const streamPayload = {
           ...activeStream,
@@ -2227,6 +2764,7 @@ export const LiveStreamScreen: React.FC = () => {
             onReconnected: ({ stream }) => {
               if (!isMounted) return;
               localHostStreamRef.current = stream;
+              setLocalHostMediaStream(stream);
               attachStreamToVideoSafely(hostVideoRef.current, stream, true);
               setStreamStatus('live');
               setStreamError(null);
@@ -2288,6 +2826,7 @@ export const LiveStreamScreen: React.FC = () => {
         window.removeEventListener('beforeunload', handlePageHide);
         // Detach WebView camera preview surface cleanly before stopping camera tracks
         detachVideoElementSafely(hostVideoRef.current);
+        setLocalHostMediaStream(null);
         liveRtcRouter.stopHostBroadcast(activeStream.id).catch(() => {});
       };
     }
@@ -2302,6 +2841,7 @@ export const LiveStreamScreen: React.FC = () => {
       setFacingMode(nextFacing);
       if (newStream) {
         localHostStreamRef.current = newStream;
+        setLocalHostMediaStream(newStream);
         attachStreamToVideoSafely(hostVideoRef.current, newStream, true);
       }
       showToast(nextFacing === 'user' ? 'Front Camera 🤳' : 'Rear Camera 📷');
@@ -2776,32 +3316,79 @@ export const LiveStreamScreen: React.FC = () => {
     clearActiveGiftBanner();
   }, [activeGiftBanner, activeStream?.id, clearActiveGiftBanner, enqueueLiveGiftAnimation]);
 
-  // Enhanced Virtual Gift Sending Handler with Atomic Rapid Combos & Visual Animations
+  // Enhanced Virtual Gift Sending Handler with Multi-Recipient / Select All, Live Counters & Rapid Combos
   const handleSendSelectedGift = (customMultiplier?: number, overrideGift?: Gift) => {
     if (!activeStream?.id) return;
     const giftToSend = overrideGift || selectedGift;
     const qty = customMultiplier || giftQuantityMultiplier;
     const unitCost = giftToSend.costInCoins ?? giftToSend.coins;
-    const requiredCoins = unitCost * qty;
+
+    // Resolve single vs multi-recipient targets (Party-style Select All & individual participant gifting)
+    const multiTargets: Array<{ id: string; displayName: string }> =
+      isMultiGuestStageActive && liveStageRecipients.length > 0 && selectedGiftRecipientIds.length > 0
+        ? liveStageRecipients
+            .filter((r) => selectedGiftRecipientIds.includes(r.id))
+            .map((r) => ({ id: r.id, displayName: r.displayName }))
+        : [
+            {
+              id: giftRecipientUser ? giftRecipientUser.id : activeStream.host.id || 'host_01',
+              displayName: giftRecipientUser
+                ? giftRecipientUser.displayName
+                : activeStream.host.displayName || 'Host',
+            },
+          ];
+
+    if (multiTargets.length === 0) {
+      showToast('Please select at least one recipient.');
+      return;
+    }
+
+    const perTargetCoins = unitCost * qty;
+    const requiredCoins = perTargetCoins * multiTargets.length;
 
     if (coins < requiredCoins) {
       showToast(
-        `Insufficient coins! You need ${requiredCoins.toLocaleString()} coins for ${qty}x ${giftToSend.name}. Recharge in Wallet 💰`
+        `Insufficient coins! You need ${requiredCoins.toLocaleString()} coins for ${
+          multiTargets.length > 1 ? `${multiTargets.length} recipients × ` : ''
+        }${qty}x ${giftToSend.name}. Recharge in Wallet 💰`
       );
       return;
     }
 
-    const recipientId = giftRecipientUser ? giftRecipientUser.id : (activeStream.host.id || 'host_01');
-    const recipientName = giftRecipientUser
-      ? giftRecipientUser.displayName
-      : (activeStream.host.displayName || 'Host');
+    // Deduct coins & record 60% Diamonds / 40% App Share via AppContext for EACH selected recipient
+    const succeededTargets: Array<{ id: string; displayName: string }> = [];
+    for (const target of multiTargets) {
+      const ok = sendLiveGift(giftToSend, target.id, qty, target.displayName, {
+        context: 'live',
+        streamId: activeStream.id,
+      });
+      if (ok) {
+        succeededTargets.push(target);
+        // Atomically update live received gift coin counter on Host or Guest tile in real time
+        void incrementLiveParticipantGiftCoins({
+          streamId: activeStream.id,
+          hostId: activeStream.host.id,
+          recipientId: target.id,
+          guests: liveGuests,
+          deltaCoins: perTargetCoins,
+        });
+      }
+    }
+    if (succeededTargets.length === 0) return;
 
-    // Deduct coins & record 60% Host Diamonds / 40% App Share via AppContext
-    const giftSentOk = sendLiveGift(giftToSend, recipientId, qty, recipientName, {
-      context: 'live',
-      streamId: activeStream.id,
-    });
-    if (!giftSentOk) return;
+    const totalActualCoins = perTargetCoins * succeededTargets.length;
+    const recipientId = succeededTargets[0].id;
+    const allStageSelected =
+      isMultiGuestStageActive &&
+      liveStageRecipients.length > 1 &&
+      succeededTargets.length === liveStageRecipients.length;
+    const recipientName =
+      succeededTargets.length === 1
+        ? succeededTargets[0].displayName
+        : allStageSelected
+        ? `All Stage (${succeededTargets.length})`
+        : `${succeededTargets.length} participants`;
+
     // Clear global banner immediately since LiveStreamScreen drives the scoped gift overlay directly
     clearActiveGiftBanner();
 
@@ -2814,7 +3401,7 @@ export const LiveStreamScreen: React.FC = () => {
       now - prevCombo.lastTapAt < GIFT_COMBO_WINDOW_MS;
 
     const nextCombo = isSameComboChain ? prevCombo.count + 1 : 1;
-    const nextTotalCoins = (isSameComboChain ? prevCombo.totalCoins : 0) + requiredCoins;
+    const nextTotalCoins = (isSameComboChain ? prevCombo.totalCoins : 0) + totalActualCoins;
     const startedAt = isSameComboChain ? prevCombo.startedAt : now;
 
     comboTrackingRef.current = {
@@ -2830,7 +3417,7 @@ export const LiveStreamScreen: React.FC = () => {
       recipientId,
       recipientName,
       comboCount: nextCombo,
-      unitQuantity: qty,
+      unitQuantity: qty * succeededTargets.length,
       totalCoins: nextTotalCoins,
       startedAt,
       lastSentAt: now,
@@ -2846,7 +3433,7 @@ export const LiveStreamScreen: React.FC = () => {
       publishedCatalogGiftsRef.current
     );
 
-    // Broadcast live combo event over room WebSocket so Host & Viewers in THIS stream see it immediately
+    // Broadcast live combo event over room WebSocket so Host, Guests & Viewers in THIS stream see it immediately
     realtimeSocket.sendRoomSignal('live', activeStream.id, {
       type: 'gift_combo',
       eventId: giftEventId,
@@ -2857,7 +3444,7 @@ export const LiveStreamScreen: React.FC = () => {
       senderVipTier: currentUser.vipTier ?? 0,
       recipientName,
       comboCount: nextCombo,
-      quantity: qty,
+      quantity: qty * succeededTargets.length,
       timestamp: now,
     });
 
@@ -2871,14 +3458,14 @@ export const LiveStreamScreen: React.FC = () => {
         senderVipTier: currentUser.vipTier ?? 0,
         recipientName,
         comboCount: nextCombo,
-        quantity: qty,
+        quantity: qty * succeededTargets.length,
         timestamp: now,
         streamId: activeStream.id,
       },
       { immediate: true }
     );
 
-    const giftChatText = `sent ${giftToSend.name} ${qty > 1 ? `x${qty} ` : ''}to ${recipientName}! ${giftToSend.icon} (+${requiredCoins.toLocaleString()} 💰)${
+    const giftChatText = `sent ${giftToSend.name} ${qty > 1 ? `x${qty} ` : ''}to ${recipientName}! ${giftToSend.icon} (+${totalActualCoins.toLocaleString()} 💰)${
       nextCombo > 1 ? ` [Combo x${nextCombo} 🔥]` : ''
     }`;
 
@@ -2911,7 +3498,7 @@ export const LiveStreamScreen: React.FC = () => {
       giftIcon: giftToSend.icon,
       giftCoins: unitCost,
       recipientName,
-      quantity: qty,
+      quantity: qty * succeededTargets.length,
       comboCount: nextCombo,
       sentAtMs: now,
     }).catch(() => {});
@@ -2919,7 +3506,7 @@ export const LiveStreamScreen: React.FC = () => {
     // Spawn floating celebration hearts & count gift coins toward active 5-min PK Battle!
     spawnHeart();
     spawnHeart();
-    awardPkPoints(requiredCoins, 'gift', `pk_gift_${giftEventId}`);
+    awardPkPoints(totalActualCoins, 'gift', `pk_gift_${giftEventId}`);
 
     // Dynamically update Session Top Givers Leaderboard
     setSessionGivers((prev) => {
@@ -2930,8 +3517,8 @@ export const LiveStreamScreen: React.FC = () => {
           idx === existingIdx
             ? {
                 ...g,
-                totalCoins: g.totalCoins + requiredCoins,
-                giftCount: g.giftCount + qty,
+                totalCoins: g.totalCoins + totalActualCoins,
+                giftCount: g.giftCount + qty * succeededTargets.length,
                 lastGiftName: giftToSend.name,
                 lastGiftIcon: giftToSend.icon,
               }
@@ -2942,8 +3529,8 @@ export const LiveStreamScreen: React.FC = () => {
           ...prev,
           {
             user: currentUser,
-            totalCoins: requiredCoins,
-            giftCount: qty,
+            totalCoins: totalActualCoins,
+            giftCount: qty * succeededTargets.length,
             lastGiftName: giftToSend.name,
             lastGiftIcon: giftToSend.icon,
           },
@@ -2969,15 +3556,21 @@ export const LiveStreamScreen: React.FC = () => {
     setShowShareModal(true);
   };
 
-  // Clean close handler that notifies 1v1 partner before exiting broadcast
+  // Clean close handler that notifies 1v1 partner & cleans up Multi-Guest slots safely
   const handleExitLiveStream = () => {
     const active = coHostStateRef.current;
-    if (isHost && activeStream?.id && active?.partnerStreamId) {
-      void persistOwnLiveCoHostState(activeStream.id, null);
-      void sendLiveSignalToStream(active.partnerStreamId, 'cohost_end', {
-        sessionId: active.sessionId,
-        fromStreamId: activeStream.id,
-      });
+    if (isHost && activeStream?.id) {
+      if (active?.partnerStreamId) {
+        void persistOwnLiveCoHostState(activeStream.id, null);
+        void sendLiveSignalToStream(active.partnerStreamId, 'cohost_end', {
+          sessionId: active.sessionId,
+          fromStreamId: activeStream.id,
+        });
+      }
+      void cleanupLiveGuestsOnStreamEnd(activeStream.id);
+    } else if (!isHost && activeStream?.id && myGuestSeat) {
+      void removeLiveGuestSlot(activeStream.id, myGuestSeat.slotIndex);
+      void liveRtcRouter.stopHostBroadcast(myGuestSeat.publishStreamId, true).catch(() => {});
     }
     closeLiveStream();
   };
@@ -3091,7 +3684,7 @@ export const LiveStreamScreen: React.FC = () => {
           - 1v1 CO-HOST MODE: Deep ambient dark studio backdrop (videos live in upper 50% split box)
          ========================================================================= */}
       <div className="absolute inset-0 z-0 bg-[#0A0614] overflow-hidden">
-        {!isInCoHost1v1 ? (
+        {!isInCoHost1v1 && !isMultiGuestStageActive ? (
           <>
             {/* Single stable <video> surface per role — prevents Android WebView GPU texture thrashing
                 and SurfaceTexture corruption when camera toggles off/on or during initial stream load */}
@@ -3635,8 +4228,72 @@ export const LiveStreamScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Active Guest Floating Pill (when a viewer joined as Live Guest) */}
-      {activeLiveGuest && (
+      {/* =========================================================================
+          SOLO LIVE MULTI-GUEST DYNAMIC VIDEO STAGE (HOST + UP TO 8 GUESTS = 9)
+          Strictly confined to upper 50% (h-[50vh]) below top header so comments & bars stay clear
+         ========================================================================= */}
+      {isMultiGuestStageActive && (
+        <div className="relative z-20 w-full h-[50vh] shrink-0 mt-1 border-y border-purple-500/35 overflow-hidden shadow-2xl">
+          <SoloLiveGuestStage
+            hostUser={activeStream.host}
+            hostVideoStream={
+              activeRole === 'host'
+                ? localHostMediaStream || localHostStreamRef.current
+                : remoteMediaStream || remoteStreamRef.current
+            }
+            hostIsVideoOn={isCameraActive}
+            hostIsMicOn={isMicActive}
+            hostIsMirrored={activeRole === 'host' && facingMode === 'user'}
+            hostVideoFilterStyle={
+              activeRole === 'host' && currentPreset.id !== 'normal' && filterIntensity > 0
+                ? { filter: currentPreset.cssFilter(filterIntensity) }
+                : undefined
+            }
+            hostGiftCoinsReceived={hostGiftCoinsReceived}
+            guests={liveGuests}
+            currentUserId={myEffectiveUid}
+            isCurrentUserHost={isHost}
+            myLocalGuestStream={myLocalGuestStream}
+            myLocalGuestFacing={myLocalGuestFacing}
+            remoteGuestStreamsByUserId={remoteGuestStreamsByUserId}
+            remoteGuestConnStates={remoteGuestConnStates}
+            trackTick={remoteTrackTick + multiGuestTrackTick}
+            isRoomAudioMuted={activeRole === 'viewer' && isRemoteAudioMuted}
+            onTapGiftParticipant={openGiftDrawerForParticipant}
+            onTapParticipantProfile={(participant) => {
+              setSelectedUserForActionSheet({
+                id: participant.id,
+                uniqueId: participant.uniqueId || participant.id,
+                username: participant.displayName.toLowerCase().replace(/\s+/g, '') || 'user',
+                displayName: participant.displayName,
+                avatar: participant.avatar || DEFAULT_AVATAR_URL,
+                bio: '',
+                followersCount: 0,
+                followingCount: 0,
+                likesCount: 0,
+                level: participant.level ?? 1,
+                xp: 0,
+                nextLevelXp: 1000,
+                vipTier: participant.vipTier ?? 0,
+                coins: 0,
+                diamonds: 0,
+                isVerified: false,
+                isHost: Boolean(participant.isHost),
+              });
+              setShowUserActionSheet(true);
+            }}
+            onHostManageGuest={(guest) => setSelectedGuestForHostControl(guest)}
+            onHostRemoveSpotlight={(guest) => void handleHostGuestAction(guest, 'remove_spotlight')}
+            onHostTapEmptySlot={(slotIdx) => {
+              setTargetInviteSlotIndex(slotIdx);
+              setShowMultiGuestPanel(true);
+            }}
+          />
+        </div>
+      )}
+
+      {/* Active Legacy Guest Floating Pill (only if no Multi-Guest stage active) */}
+      {activeLiveGuest && !isMultiGuestStageActive && (
         <div className="relative z-30 px-3 pt-1 flex items-center justify-end pointer-events-none">
           <div className="pointer-events-auto inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-cyan-950/85 border border-cyan-400/45 text-[10px] font-bold text-cyan-100 shadow-lg">
             <img
@@ -3669,7 +4326,7 @@ export const LiveStreamScreen: React.FC = () => {
             - All Comments & Joinings stream underneath with Latest Comment always anchored at the bottom */}
         <div
           className={`${
-            isInCoHost1v1 ? 'h-[24vh]' : 'h-[35vh]'
+            isInCoHost1v1 || isMultiGuestStageActive ? 'h-[24vh]' : 'h-[35vh]'
           } flex flex-col mb-1.5 pointer-events-auto`}
         >
           {/* Welcome Banner pinned right at the start of the 35% area + Clear Chat control */}
@@ -3812,6 +4469,119 @@ export const LiveStreamScreen: React.FC = () => {
               }}
               onClose={() => setShowLiveEmojiPicker(false)}
             />
+          </div>
+        )}
+
+        {/* =========================================================================
+            SEATED GUEST MEDIA CONTROLS BAR (Mic, Cam, Flip, Gift, Share, Leave Seat)
+           ========================================================================= */}
+        {activeRole === 'viewer' && myGuestSeat && (
+          <div className="mb-1.5 grid grid-cols-6 gap-1 w-full">
+            {/* 1. Guest Mic ON/OFF (respects Host Lock) */}
+            <button
+              type="button"
+              onClick={handleGuestToggleMic}
+              className={`h-8.5 rounded-lg border flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer min-w-0 ${
+                myGuestSeat.hostMicLocked
+                  ? 'bg-rose-950/90 border-rose-400/60 text-rose-200'
+                  : myLocalGuestMicOn
+                  ? 'bg-emerald-950/75 border-emerald-400/45 text-emerald-200'
+                  : 'bg-black/70 border-white/15 text-zinc-300'
+              }`}
+              title={
+                myGuestSeat.hostMicLocked
+                  ? 'Microphone Locked by Host'
+                  : myLocalGuestMicOn
+                  ? 'Mute Microphone'
+                  : 'Unmute Microphone'
+              }
+            >
+              {myGuestSeat.hostMicLocked ? (
+                <Lock className="w-3 h-3 text-rose-400" />
+              ) : myLocalGuestMicOn ? (
+                <Mic className="w-3 h-3 text-emerald-400" />
+              ) : (
+                <MicOff className="w-3 h-3 text-rose-400" />
+              )}
+              <span className="text-[7.5px] font-bold truncate max-w-full">
+                {myGuestSeat.hostMicLocked ? 'Locked' : myLocalGuestMicOn ? 'Mic' : 'Muted'}
+              </span>
+            </button>
+
+            {/* 2. Guest Camera ON/OFF (respects Host Lock) */}
+            <button
+              type="button"
+              onClick={handleGuestToggleCamera}
+              className={`h-8.5 rounded-lg border flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer min-w-0 ${
+                myGuestSeat.hostCameraLocked
+                  ? 'bg-rose-950/90 border-rose-400/60 text-rose-200'
+                  : myLocalGuestVideoOn
+                  ? 'bg-emerald-950/75 border-emerald-400/45 text-emerald-200'
+                  : 'bg-black/70 border-white/15 text-zinc-300'
+              }`}
+              title={
+                myGuestSeat.hostCameraLocked
+                  ? 'Camera Disabled by Host'
+                  : myLocalGuestVideoOn
+                  ? 'Turn Off Camera'
+                  : 'Turn On Camera'
+              }
+            >
+              {myGuestSeat.hostCameraLocked ? (
+                <Lock className="w-3 h-3 text-rose-400" />
+              ) : myLocalGuestVideoOn ? (
+                <Video className="w-3 h-3 text-emerald-400" />
+              ) : (
+                <VideoOff className="w-3 h-3 text-rose-400" />
+              )}
+              <span className="text-[7.5px] font-bold truncate max-w-full">
+                {myGuestSeat.hostCameraLocked ? 'CamLock' : myLocalGuestVideoOn ? 'Cam' : 'Off'}
+              </span>
+            </button>
+
+            {/* 3. Flip Camera */}
+            <button
+              type="button"
+              onClick={handleGuestFlipCamera}
+              className="h-8.5 rounded-lg bg-black/70 border border-white/15 flex flex-col items-center justify-center p-0.5 text-zinc-200 hover:text-white active:scale-95 transition-all cursor-pointer min-w-0"
+              title="Flip Camera"
+            >
+              <RotateCcw className="w-3 h-3 text-[#C084FC]" />
+              <span className="text-[7.5px] font-bold truncate max-w-full">Flip</span>
+            </button>
+
+            {/* 4. Send Gift (Party-style Multi-Recipient Drawer) */}
+            <button
+              type="button"
+              onClick={() => setShowGiftDrawer(true)}
+              className="h-8.5 rounded-lg bg-gradient-to-tr from-[#7928CA]/85 to-[#EC4899]/85 border border-pink-400/50 flex flex-col items-center justify-center p-0.5 text-white active:scale-95 transition-all cursor-pointer min-w-0"
+              title="Send Gift"
+            >
+              <GiftIcon className="w-3 h-3 text-amber-300" />
+              <span className="text-[7.5px] font-bold truncate max-w-full">Gift</span>
+            </button>
+
+            {/* 5. Share Live */}
+            <button
+              type="button"
+              onClick={handleShareBroadcast}
+              className="h-8.5 rounded-lg bg-black/70 border border-white/15 flex flex-col items-center justify-center p-0.5 text-zinc-200 hover:text-white active:scale-95 transition-all cursor-pointer min-w-0"
+              title="Share Live"
+            >
+              <Share2 className="w-3 h-3 text-amber-300" />
+              <span className="text-[7.5px] font-bold truncate max-w-full">Share</span>
+            </button>
+
+            {/* 6. Leave Guest Seat */}
+            <button
+              type="button"
+              onClick={handleGuestLeaveSeat}
+              className="h-8.5 rounded-lg bg-rose-600/85 hover:bg-rose-500 border border-rose-300/50 flex flex-col items-center justify-center p-0.5 text-white active:scale-95 transition-all cursor-pointer min-w-0"
+              title="Leave Guest Seat"
+            >
+              <LogOut className="w-3 h-3 text-white" />
+              <span className="text-[7.5px] font-black truncate max-w-full">Leave</span>
+            </button>
           </div>
         )}
 
@@ -3991,20 +4761,38 @@ export const LiveStreamScreen: React.FC = () => {
                 )}
               </button>
 
-              {/* 2. Guest Invite Button (right beside Co-Host) */}
+              {/* 2. Multi-Guest Video Stage Button (Host + up to 8 Guests) */}
               <button
                 type="button"
-                onClick={() => setShowGuestModal(true)}
-                className={`h-8.5 px-2.5 rounded-full border flex items-center gap-1 text-[10px] font-black shrink-0 active:scale-95 transition-all cursor-pointer ${
-                  activeLiveGuest
-                    ? 'bg-cyan-600 border-cyan-300/60 text-white shadow-md'
+                disabled={isInCoHost1v1}
+                onClick={() => {
+                  setTargetInviteSlotIndex(null);
+                  setShowMultiGuestPanel(true);
+                }}
+                className={`h-8.5 px-2.5 rounded-full border flex items-center gap-1 text-[10px] font-black shrink-0 active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  liveGuests.length > 0
+                    ? 'bg-gradient-to-r from-cyan-600 to-purple-600 border-cyan-300/60 text-white shadow-md'
                     : 'bg-[#1A1030]/95 border-cyan-400/45 text-cyan-200 hover:text-white'
                 }`}
-                title="Invite Viewer as Guest"
+                title="Manage & Invite up to 8 Video Guests"
               >
                 <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                <span>Guest</span>
+                <span>{liveGuests.length > 0 ? `Guests ${liveGuests.length}/8` : 'Guests'}</span>
               </button>
+
+              {/* 3. Host Gift Button when Guests are on Stage */}
+              {isMultiGuestStageActive && (
+                <button
+                  type="button"
+                  onClick={() => setShowGiftDrawer(true)}
+                  className="w-8.5 h-8.5 rounded-full bg-gradient-to-tr from-[#7928CA] via-[#EC4899] to-amber-400 p-[1.5px] shadow-md active:scale-95 transition-transform cursor-pointer shrink-0"
+                  title="Send Gift to Guests or All"
+                >
+                  <div className="w-full h-full rounded-full bg-[#180E2B] flex items-center justify-center">
+                    <GiftIcon className="w-3.5 h-3.5 text-amber-300" />
+                  </div>
+                </button>
+              )}
             </div>
 
             {/* Bottom Row: 6 Direct Host Action Buttons — Compact & Mobile-fitting */}
@@ -4085,7 +4873,7 @@ export const LiveStreamScreen: React.FC = () => {
         )}
       </div>
 
-      {/* Ultra-Fast Isolated Virtual Gifts Drawer Modal (Play All / Play One by One + Continuous Combo) */}
+      {/* Ultra-Fast Isolated Virtual Gifts Drawer Modal (Party-Style Multi-Recipient + Select All in Guest Mode) */}
       <FastGiftDrawer
         isOpen={showGiftDrawer}
         mode="live"
@@ -4093,6 +4881,10 @@ export const LiveStreamScreen: React.FC = () => {
         selectedGift={selectedGift}
         coins={coins}
         recipientLabel={giftRecipientUser ? `To: ${giftRecipientUser.displayName}` : 'To Host 👑'}
+        seatedRecipients={isMultiGuestStageActive ? liveStageRecipients : undefined}
+        selectedRecipientIds={isMultiGuestStageActive ? selectedGiftRecipientIds : undefined}
+        onToggleRecipient={isMultiGuestStageActive ? handleToggleGiftRecipient : undefined}
+        onToggleSelectAll={isMultiGuestStageActive ? handleToggleSelectAllGiftRecipients : undefined}
         quantityMultiplier={giftQuantityMultiplier}
         playbackMode={giftPlaybackMode}
         onChangePlaybackMode={handleChangeGiftPlaybackMode}
@@ -4244,8 +5036,15 @@ export const LiveStreamScreen: React.FC = () => {
           onKickUser={handleKickUser}
           onBlockUser={handleBlockUser}
           onSendGift={(target) => {
-            setGiftRecipientUser(target);
-            setShowGiftDrawer(true);
+            openGiftDrawerForParticipant({
+              id: target.id,
+              displayName: target.displayName,
+              avatar: target.avatar,
+              uniqueId: target.uniqueId,
+              level: target.level,
+              vipTier: target.vipTier,
+              isHost: target.id === activeStream.host.id,
+            });
           }}
           onDirectMessage={(target) => {
             startDirectMessage(target);
@@ -4261,6 +5060,16 @@ export const LiveStreamScreen: React.FC = () => {
           followsMe={followerUserIds.includes(selectedUserForActionSheet.id)}
           onToggleFollow={handleToggleFollowUser}
           currentUserId={currentUser.id}
+          canInviteAsGuest={isHost && !isInCoHost1v1}
+          isAlreadyLiveGuest={liveGuests.some((g) => g.userId === selectedUserForActionSheet.id)}
+          hasPendingGuestInvite={hostGuestInvites.some(
+            (inv) =>
+              inv.inviteeId === selectedUserForActionSheet.id &&
+              isInviteEffectivelyPending(inv)
+          )}
+          liveGuestSlotsFull={liveGuests.length >= MAX_LIVE_GUEST_SLOTS}
+          liveGuestCount={liveGuests.length}
+          onInviteAsGuest={(target) => void handleSendMultiGuestInvite(target)}
         />
       )}
 
@@ -4393,6 +5202,94 @@ export const LiveStreamScreen: React.FC = () => {
         invite={incomingGuestInvite}
         onAccept={handleAcceptGuestInvite}
         onReject={handleRejectGuestInvite}
+      />
+
+      {/* Solo Live Multi-Guest (Host + 8 Guests) Interactive Modals */}
+      <ViewerIncomingGuestInvitePopup
+        invite={!isHost && !myGuestSeat ? myIncomingGuestInvite : null}
+        accepting={acceptingGuestInvite}
+        onAccept={handleAcceptMultiGuestInvite}
+        onReject={handleRejectMultiGuestInvite}
+        onExpire={handleExpireMultiGuestInvite}
+      />
+
+      <GuestSpotlightRequestPopup
+        isOpen={Boolean(!isHost && myGuestSeat && myGuestSeat.spotlightStatus === 'requested')}
+        hostUser={activeStream.host}
+        responding={respondingSpotlight}
+        onAccept={() => void handleRespondToSpotlight(true)}
+        onReject={() => void handleRespondToSpotlight(false)}
+      />
+
+      <HostGuestControlModal
+        guest={selectedGuestForHostControl}
+        isOpen={Boolean(isHost && selectedGuestForHostControl)}
+        busyAction={guestControlBusyAction}
+        onClose={() => setSelectedGuestForHostControl(null)}
+        onGiveSpotlight={(g) => void handleHostGuestAction(g, 'spotlight')}
+        onRemoveSpotlight={(g) => void handleHostGuestAction(g, 'remove_spotlight')}
+        onToggleMicLock={(g) => void handleHostGuestAction(g, 'toggle_mic')}
+        onToggleCameraLock={(g) => void handleHostGuestAction(g, 'toggle_cam')}
+        onRemoveGuest={(g) => void handleHostGuestAction(g, 'remove')}
+        onSendGift={(g) =>
+          openGiftDrawerForParticipant({
+            id: g.userId,
+            displayName: g.displayName,
+            avatar: g.avatar || DEFAULT_AVATAR_URL,
+            uniqueId: g.uniqueId,
+            level: g.level,
+            vipTier: g.vipTier,
+            isHost: false,
+          })
+        }
+        onOpenUserProfile={(g) => {
+          setSelectedUserForActionSheet({
+            id: g.userId,
+            uniqueId: g.uniqueId || g.userId,
+            username: g.username || g.displayName.toLowerCase().replace(/\s+/g, '') || 'guest',
+            displayName: g.displayName,
+            avatar: g.avatar || DEFAULT_AVATAR_URL,
+            bio: '',
+            followersCount: 0,
+            followingCount: 0,
+            likesCount: 0,
+            level: g.level ?? 1,
+            xp: 0,
+            nextLevelXp: 1000,
+            vipTier: g.vipTier ?? 0,
+            coins: 0,
+            diamonds: 0,
+            isVerified: Boolean(g.isVerified),
+            isHost: false,
+          });
+          setShowUserActionSheet(true);
+        }}
+      />
+
+      <HostMultiGuestPanelModal
+        isOpen={Boolean(isHost && showMultiGuestPanel)}
+        targetSlotIndex={targetInviteSlotIndex}
+        guests={liveGuests}
+        invites={hostGuestInvites}
+        audienceViewers={realViewersList}
+        hostId={activeStream.host.id}
+        onClose={() => {
+          setShowMultiGuestPanel(false);
+          setTargetInviteSlotIndex(null);
+        }}
+        onInviteViewer={(viewer, slotIdx) => void handleSendMultiGuestInvite(viewer, slotIdx)}
+        onCancelInvite={(inviteeId) =>
+          void cancelSoloLiveGuestInvite(activeStream.id, inviteeId).then(() =>
+            showToast('Guest invitation cancelled.')
+          )
+        }
+        onManageGuest={(g) => {
+          setShowMultiGuestPanel(false);
+          setSelectedGuestForHostControl(g);
+        }}
+        onToggleMicLock={(g) => void handleHostGuestAction(g, 'toggle_mic')}
+        onToggleCameraLock={(g) => void handleHostGuestAction(g, 'toggle_cam')}
+        onRemoveGuest={(g) => void handleHostGuestAction(g, 'remove')}
       />
     </div>
   );
