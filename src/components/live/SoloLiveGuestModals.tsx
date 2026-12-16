@@ -30,8 +30,10 @@ import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
 import { LevelBadgeIcon } from '../brand/LevelBadgeIcon';
 
 /* ============================================================================
- * 1. VIEWER INCOMING GUEST INVITATION POPUP (Accept / Reject + Auto-Expire)
+ * 1. VIEWER INCOMING GUEST INVITATION TOP-OF-SCREEN BANNER (Clock-Skew-Proof 45s)
  * ============================================================================ */
+const LOCAL_INVITE_COUNTDOWN_SECS = 45;
+
 export const ViewerIncomingGuestInvitePopup: React.FC<{
   invite: LiveGuestInvite | null;
   accepting: boolean;
@@ -39,92 +41,121 @@ export const ViewerIncomingGuestInvitePopup: React.FC<{
   onReject: (invite: LiveGuestInvite) => void;
   onExpire: (invite: LiveGuestInvite) => void;
 }> = ({ invite, accepting, onAccept, onReject, onExpire }) => {
-  const [secondsLeft, setSecondsLeft] = useState(0);
+  const [secondsLeft, setSecondsLeft] = useState(LOCAL_INVITE_COUNTDOWN_SECS);
+  const inviteRef = React.useRef<LiveGuestInvite | null>(invite);
+  inviteRef.current = invite;
+  const onExpireRef = React.useRef(onExpire);
+  onExpireRef.current = onExpire;
+
+  const activeInviteId = invite && invite.status === 'pending' ? invite.inviteId : '';
 
   useEffect(() => {
-    if (!invite || invite.status !== 'pending') {
+    if (!activeInviteId) {
       setSecondsLeft(0);
       return;
     }
 
-    const update = () => {
-      const remaining = Math.max(0, Math.ceil((invite.expiresAtMs - Date.now()) / 1000));
+    // Start a fresh 45-second local countdown on receipt so cross-device clock skew NEVER hides the invite!
+    const startedAt = Date.now();
+    setSecondsLeft(LOCAL_INVITE_COUNTDOWN_SECS);
+
+    const timer = window.setInterval(() => {
+      const elapsedSec = Math.floor((Date.now() - startedAt) / 1000);
+      const remaining = Math.max(0, LOCAL_INVITE_COUNTDOWN_SECS - elapsedSec);
       setSecondsLeft(remaining);
       if (remaining <= 0) {
-        onExpire(invite);
+        window.clearInterval(timer);
+        if (inviteRef.current && inviteRef.current.inviteId === activeInviteId) {
+          onExpireRef.current(inviteRef.current);
+        }
       }
-    };
+    }, 500);
 
-    update();
-    const timer = window.setInterval(update, 500);
     return () => window.clearInterval(timer);
-  }, [invite, onExpire]);
+  }, [activeInviteId]);
 
   if (!invite || invite.status !== 'pending' || secondsLeft <= 0) return null;
 
+  const progressPct = Math.max(0, Math.min(100, (secondsLeft / LOCAL_INVITE_COUNTDOWN_SECS) * 100));
+
   return (
-    <div className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-md flex items-center justify-center p-4 animate-in fade-in duration-200">
-      <div className="w-full max-w-sm rounded-3xl bg-gradient-to-b from-[#1E103B] to-[#120826] border border-pink-500/40 shadow-[0_0_40px_rgba(236,72,153,0.3)] overflow-hidden">
-        <div className="h-1.5 w-full bg-gradient-to-r from-[#7928CA] via-[#EC4899] to-cyan-400" />
-        <div className="p-5 flex flex-col items-center text-center">
-          <div className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-pink-500/20 border border-pink-400/40 text-pink-200 text-[10px] font-black tracking-wide mb-3">
-            <Video className="w-3.5 h-3.5 text-pink-400" />
-            <span>SOLO LIVE GUEST INVITATION</span>
-            <span className="ml-1 px-1.5 py-0.5 rounded-full bg-black/40 text-amber-300 tabular-nums">
+    <div className="fixed top-14 inset-x-3 z-[90] flex justify-center pointer-events-none animate-in fade-in slide-in-from-top-4 duration-200">
+      <div className="pointer-events-auto w-full max-w-sm rounded-2xl bg-gradient-to-b from-[#231047]/98 to-[#130829]/98 backdrop-blur-xl border border-pink-400/65 shadow-[0_12px_40px_rgba(236,72,153,0.45)] overflow-hidden">
+        {/* Live countdown bar */}
+        <div className="h-1 w-full bg-white/10 overflow-hidden">
+          <div
+            className="h-full bg-gradient-to-r from-[#7928CA] via-[#EC4899] to-cyan-400 transition-all duration-500"
+            style={{ width: `${progressPct}%` }}
+          />
+        </div>
+
+        <div className="p-3.5">
+          {/* Top badge row */}
+          <div className="flex items-center justify-between gap-2 mb-2.5">
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-0.5 rounded-full bg-pink-500/25 border border-pink-400/45 text-pink-100 text-[10px] font-black tracking-wide">
+              <Video className="w-3 h-3 text-pink-300 animate-pulse" />
+              <span>GUEST VIDEO INVITATION</span>
+            </div>
+            <span className="px-2 py-0.5 rounded-full bg-black/50 border border-amber-400/40 text-amber-300 text-[10px] font-black tabular-nums">
               {secondsLeft}s
             </span>
           </div>
 
-          {/* Host DP */}
-          <div className="relative mb-3">
-            <div className="w-20 h-20 rounded-full p-[2.5px] bg-gradient-to-tr from-amber-400 via-pink-500 to-cyan-400 shadow-lg">
-              <img
-                src={safeImageSrc(invite.hostAvatar, DEFAULT_AVATAR_URL)}
-                alt={invite.hostName}
-                referrerPolicy="no-referrer"
-                onError={(e) => {
-                  const img = e.currentTarget;
-                  if (img.dataset.fallbackApplied === '1') return;
-                  img.dataset.fallbackApplied = '1';
-                  img.src = DEFAULT_AVATAR_URL;
-                }}
-                className="w-full h-full rounded-full object-cover bg-[#120826]"
-              />
+          {/* Host profile + message */}
+          <div className="flex items-center gap-3">
+            <div className="relative shrink-0">
+              <div className="w-12 h-12 rounded-full p-[2px] bg-gradient-to-tr from-amber-400 via-pink-500 to-cyan-400 shadow">
+                <img
+                  src={safeImageSrc(invite.hostAvatar, DEFAULT_AVATAR_URL)}
+                  alt={invite.hostName}
+                  referrerPolicy="no-referrer"
+                  onError={(e) => {
+                    const img = e.currentTarget;
+                    if (img.dataset.fallbackApplied === '1') return;
+                    img.dataset.fallbackApplied = '1';
+                    img.src = DEFAULT_AVATAR_URL;
+                  }}
+                  className="w-full h-full rounded-full object-cover bg-[#120826]"
+                />
+              </div>
+              <span className="absolute -bottom-0.5 -right-0.5 w-4.5 h-4.5 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 text-black flex items-center justify-center border border-[#120826] shadow">
+                <Crown className="w-2.5 h-2.5 fill-current" />
+              </span>
             </div>
-            <span className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-gradient-to-r from-amber-400 to-orange-500 text-black flex items-center justify-center border-2 border-[#120826] shadow">
-              <Crown className="w-3.5 h-3.5 fill-current" />
-            </span>
+
+            <div className="min-w-0 flex-1">
+              <h3 className="text-[13px] font-black text-white leading-tight truncate">
+                {invite.hostName} invited you!
+              </h3>
+              <p className="text-[11px] text-purple-100/90 leading-snug mt-0.5">
+                Accept to join the Host on live video stage, or reject to stay in audience.
+              </p>
+              {(invite.hostUniqueId || invite.roomTitle) && (
+                <p className="text-[9.5px] text-zinc-400 truncate mt-0.5">
+                  {invite.roomTitle ? `Live: ${invite.roomTitle}` : ''}
+                  {invite.roomTitle && invite.hostUniqueId ? ' • ' : ''}
+                  {invite.hostUniqueId ? `ID: ${invite.hostUniqueId}` : ''}
+                </p>
+              )}
+            </div>
           </div>
 
-          <h3 className="text-base font-black text-white">{invite.hostName}</h3>
-          {invite.hostUniqueId && (
-            <p className="text-[11px] font-mono text-zinc-400 mt-0.5">ID: {invite.hostUniqueId}</p>
-          )}
-          {invite.roomTitle && (
-            <p className="mt-1.5 text-xs font-semibold text-purple-200 px-3 py-1 rounded-full bg-white/5 border border-white/10 max-w-full truncate">
-              Live: {invite.roomTitle}
-            </p>
-          )}
-
-          <p className="mt-3 text-xs text-zinc-300 leading-relaxed">
-            The Host invited you to join the live video stage! Your camera & microphone will start so everyone can see and hear you.
-          </p>
-
-          <div className="mt-5 grid grid-cols-2 gap-2.5 w-full">
+          {/* Action buttons */}
+          <div className="mt-3 grid grid-cols-2 gap-2">
             <button
               type="button"
               disabled={accepting}
               onClick={() => onReject(invite)}
-              className="h-11 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/15 text-zinc-200 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
+              className="h-9.5 rounded-xl bg-white/10 hover:bg-rose-500/25 border border-white/15 text-zinc-100 font-bold text-xs flex items-center justify-center gap-1.5 cursor-pointer disabled:opacity-50"
             >
-              <X className="w-4 h-4 text-rose-400" />
+              <X className="w-3.5 h-3.5 text-rose-400" />
               <span>Reject</span>
             </button>
             <button
               type="button"
               disabled={accepting}
               onClick={() => onAccept(invite)}
-              className="h-11 rounded-2xl bg-gradient-to-r from-emerald-500 via-teal-500 to-cyan-500 hover:brightness-110 active:scale-95 text-black font-black text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/30 cursor-pointer disabled:opacity-60"
+              className="h-9.5 rounded-xl bg-gradient-to-r from-emerald-500 via-teal-400 to-cyan-400 hover:brightness-110 active:scale-95 text-black font-black text-xs flex items-center justify-center gap-1.5 shadow-lg shadow-emerald-600/35 cursor-pointer disabled:opacity-60"
             >
               <Check className="w-4 h-4 stroke-[3]" />
               <span>{accepting ? 'Joining…' : 'Accept & Join'}</span>
@@ -573,7 +604,7 @@ export const HostMultiGuestPanelModal: React.FC<{
                     Pending Invitations
                   </div>
                   {Array.from(pendingInviteByUserId.values()).map((inv) => {
-                    const secs = Math.max(0, Math.ceil((inv.expiresAtMs - nowMs) / 1000));
+                    const secs = Math.max(0, Math.ceil((inv.createdAtMs + 45_000 - nowMs) / 1000));
                     return (
                       <div
                         key={inv.inviteId}

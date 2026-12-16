@@ -20,6 +20,9 @@ import {
   auth,
   subscribeToLiveStreamMessages,
   sendLiveStreamMessage,
+  updateLiveStreamMessageText,
+  deleteLiveStreamMessage,
+  clearLiveStreamMessages,
   updateLiveStreamFields,
   deleteLiveStreamFromFirestore,
   joinLiveStreamViewer,
@@ -66,6 +69,7 @@ import {
   UserPlus,
   Lock,
   LogOut,
+  Pencil,
 } from 'lucide-react';
 import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
 import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
@@ -237,6 +241,7 @@ export const LiveStreamScreen: React.FC = () => {
   liveGuestsRef.current = liveGuests;
   const [hostGuestInvites, setHostGuestInvites] = useState<LiveGuestInvite[]>([]);
   const [myIncomingGuestInvite, setMyIncomingGuestInvite] = useState<LiveGuestInvite | null>(null);
+  const [wsIncomingGuestInvite, setWsIncomingGuestInvite] = useState<LiveGuestInvite | null>(null);
   const [hostGiftCoinsReceived, setHostGiftCoinsReceived] = useState<number>(0);
   const [showMultiGuestPanel, setShowMultiGuestPanel] = useState(false);
   const [targetInviteSlotIndex, setTargetInviteSlotIndex] = useState<number | null>(null);
@@ -249,6 +254,8 @@ export const LiveStreamScreen: React.FC = () => {
   const [myLocalGuestMicOn, setMyLocalGuestMicOn] = useState(true);
   const [myLocalGuestVideoOn, setMyLocalGuestVideoOn] = useState(true);
   const [selectedGiftRecipientIds, setSelectedGiftRecipientIds] = useState<string[]>([]);
+  const [showOfficialWelcome, setShowOfficialWelcome] = useState<boolean>(true);
+  const [editingLiveComment, setEditingLiveComment] = useState<{ id: string; text: string } | null>(null);
   const [durationSecs, setDurationSecs] = useState(0);
   const [hearts, setHearts] = useState<FloatingHeart[]>([]);
   const [totalHeartCount, setTotalHeartCount] = useState(0);
@@ -264,6 +271,7 @@ export const LiveStreamScreen: React.FC = () => {
       isGiftHighlight?: boolean;
       isEntryNotice?: boolean;
       isAiBot?: boolean;
+      isEdited?: boolean;
       createdAtMs?: number;
     }>
   >([]);
@@ -650,17 +658,37 @@ export const LiveStreamScreen: React.FC = () => {
     ]);
   };
 
-  const handleClearChat = () => {
-    setComments([
-      {
-        id: `clear_${Date.now()}`,
-        user: 'System',
-        text: canModerate
-          ? `🧹 Comment history was cleared by ${isHost ? 'Host' : 'Moderator'}.`
-          : '🧹 Your chat feed was cleared.',
-      },
-    ]);
-    showToast('Chat cleared! 🧹');
+  const handleClearChat = async () => {
+    if (!canModerate || !activeStream?.id) return;
+    const byRole = isHost ? 'Host' : 'Moderator';
+    setComments([]);
+    realtimeSocket.sendRoomSignal('live', activeStream.id, {
+      type: 'chat_cleared',
+      byRole,
+    });
+    await clearLiveStreamMessages(activeStream.id);
+    showToast(`Chat history cleared by ${byRole}! 🧹`);
+  };
+
+  const handleStartEditOwnComment = (msg: { id: string; text: string }) => {
+    setReplyingToLiveComment(null);
+    setEditingLiveComment({ id: msg.id, text: msg.text });
+    setInputComment(msg.text);
+    setShowLiveEmojiPicker(false);
+    setTimeout(() => liveCommentInputRef.current?.focus(), 30);
+  };
+
+  const handleDeleteOwnComment = async (messageId: string) => {
+    if (!activeStream?.id || !messageId) return;
+    if (editingLiveComment?.id === messageId) {
+      setEditingLiveComment(null);
+      setInputComment('');
+    }
+    setComments((prev) => prev.filter((c) => c.id !== messageId));
+    const ok = await deleteLiveStreamMessage(activeStream.id, messageId);
+    if (ok) {
+      showToast('Comment deleted.');
+    }
   };
 
   const handleToggleFollowUser = async (targetUser: User) => {
@@ -876,21 +904,56 @@ export const LiveStreamScreen: React.FC = () => {
     return () => unsub();
   }, [activeStream?.id]);
 
+  // Show Official Welcome Banner for exactly 5 seconds for Host & every newly joined Viewer
+  useEffect(() => {
+    if (!activeStream?.id) {
+      setShowOfficialWelcome(false);
+      return;
+    }
+    setShowOfficialWelcome(true);
+    const welcomeTimer = window.setTimeout(() => {
+      setShowOfficialWelcome(false);
+    }, 5000);
+    return () => window.clearTimeout(welcomeTimer);
+  }, [activeStream?.id]);
+
   // Real-time Firestore subscription to Guest Invitations (Host tracks all; Viewer tracks own)
   useEffect(() => {
     const streamId = activeStream?.id;
     if (!streamId) {
       setHostGuestInvites([]);
       setMyIncomingGuestInvite(null);
+      setWsIncomingGuestInvite(null);
       return;
     }
     if (isHost) {
       setMyIncomingGuestInvite(null);
+      setWsIncomingGuestInvite(null);
       return subscribeToHostGuestInvites(streamId, setHostGuestInvites);
     }
     setHostGuestInvites([]);
-    return subscribeToMyGuestInvite(streamId, myEffectiveUid, setMyIncomingGuestInvite);
+    return subscribeToMyGuestInvite(streamId, myEffectiveUid, (inv) => {
+      setMyIncomingGuestInvite(inv);
+      if (inv && inv.status !== 'pending') {
+        setWsIncomingGuestInvite((prev) => (prev && prev.inviteId === inv.inviteId ? null : prev));
+      }
+    });
   }, [activeStream?.id, isHost, myEffectiveUid]);
+
+  // Effective incoming Guest Invite merges Firestore + instant WebSocket delivery
+  const effectiveIncomingGuestInvite = useMemo(() => {
+    if (myIncomingGuestInvite && myIncomingGuestInvite.status === 'pending') {
+      return myIncomingGuestInvite;
+    }
+    if (
+      wsIncomingGuestInvite &&
+      wsIncomingGuestInvite.status === 'pending' &&
+      (!myIncomingGuestInvite || myIncomingGuestInvite.inviteId !== wsIncomingGuestInvite.inviteId)
+    ) {
+      return wsIncomingGuestInvite;
+    }
+    return null;
+  }, [myIncomingGuestInvite, wsIncomingGuestInvite]);
 
   // Local Guest RTC Publisher Lifecycle (when Viewer accepts invite and occupies a Guest slot)
   const myGuestPublishId = myGuestSeat?.publishStreamId || '';
@@ -1068,10 +1131,16 @@ export const LiveStreamScreen: React.FC = () => {
       showToast('End 1v1 Co-Host first before inviting Multi-Guests.');
       return;
     }
+    // Resolve canonical Auth UID if a synthetic comment fallback ID was passed
+    const resolvedTarget: User =
+      String(targetUser.id || '').startsWith('user_')
+        ? realViewersList.find((v) => v.displayName === targetUser.displayName) || targetUser
+        : targetUser;
+
     const res = await sendSoloLiveGuestInvite({
       stream: activeStream,
-      hostUser: currentUser,
-      targetUser,
+      hostUser: { ...currentUser, id: myEffectiveUid },
+      targetUser: resolvedTarget,
       currentGuests: liveGuests,
       preferredSlotIndex: preferredSlot,
     });
@@ -1079,7 +1148,7 @@ export const LiveStreamScreen: React.FC = () => {
       showToast(res.reason || 'Could not send Guest invitation.');
       return;
     }
-    showToast(`Guest invitation sent to ${targetUser.displayName}! 🎥`);
+    showToast(`Guest invitation sent to ${resolvedTarget.displayName}! 🎥`);
     setTargetInviteSlotIndex(null);
   };
 
@@ -1094,6 +1163,7 @@ export const LiveStreamScreen: React.FC = () => {
         preferredSlotIndex: invite.slotIndex,
         initialRtcEngine: activeStream.rtcEngine,
       });
+      setWsIncomingGuestInvite(null);
       if (!res.ok) {
         showToast(res.reason || 'Could not join Guest Stage.');
       } else {
@@ -1106,6 +1176,7 @@ export const LiveStreamScreen: React.FC = () => {
 
   const handleRejectMultiGuestInvite = async (invite: LiveGuestInvite) => {
     if (!activeStream?.id) return;
+    setWsIncomingGuestInvite(null);
     await declineOrExpireGuestInvite(activeStream.id, myEffectiveUid, 'rejected');
     showToast('Guest invitation declined.');
   };
@@ -1113,6 +1184,7 @@ export const LiveStreamScreen: React.FC = () => {
   const handleExpireMultiGuestInvite = useCallback(
     (invite: LiveGuestInvite) => {
       if (!activeStream?.id || invite.status !== 'pending') return;
+      setWsIncomingGuestInvite((prev) => (prev?.inviteId === invite.inviteId ? null : prev));
       void declineOrExpireGuestInvite(activeStream.id, myEffectiveUid, 'expired');
     },
     [activeStream?.id, myEffectiveUid]
@@ -2396,6 +2468,35 @@ export const LiveStreamScreen: React.FC = () => {
           ev.signal.signalId ? String(ev.signal.signalId) : undefined,
           Date.now()
         );
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
+        ev.signal?.type === 'multi_guest_invite' &&
+        ev.signal.invite
+      ) {
+        const incoming = ev.signal.invite as LiveGuestInvite;
+        const myAuthUid = auth.currentUser?.uid || currentUser.id;
+        if (
+          !isHostRef.current &&
+          (incoming.inviteeId === myAuthUid || incoming.inviteeId === currentUser.id)
+        ) {
+          setWsIncomingGuestInvite({ ...incoming, status: 'pending' });
+        }
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
+        ev.signal?.type === 'multi_guest_invite_cancelled'
+      ) {
+        const myAuthUid = auth.currentUser?.uid || currentUser.id;
+        if (ev.signal.inviteeId === myAuthUid || ev.signal.inviteeId === currentUser.id) {
+          setWsIncomingGuestInvite(null);
+        }
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
+        ev.signal?.type === 'chat_cleared'
+      ) {
+        setComments([]);
       }
     });
 
@@ -3018,6 +3119,7 @@ export const LiveStreamScreen: React.FC = () => {
           level: rc.level ?? 0,
           isGiftHighlight: rc.isGiftHighlight,
           isEntryNotice: rc.isEntryNotice,
+          isEdited: Boolean(rc.isEdited),
           createdAtMs: Number(
             rc.sentAtMs || (rc.createdAt?.toMillis ? rc.createdAt.toMillis() : streamJoinedAtRef.current + idx)
           ),
@@ -3076,8 +3178,13 @@ export const LiveStreamScreen: React.FC = () => {
             });
           });
         }
-      } else if (!liveMessagesHydratedRef.current) {
-        liveMessagesHydratedRef.current = true;
+      } else {
+        if (!liveMessagesHydratedRef.current) {
+          liveMessagesHydratedRef.current = true;
+        } else {
+          // Reflect Host/Moderator chat clear cleanly when Firestore collection becomes empty
+          setComments((prev) => prev.filter((c) => c.isAiBot));
+        }
       }
     });
     return () => {
@@ -3091,6 +3198,22 @@ export const LiveStreamScreen: React.FC = () => {
     if (!trimmedInput || !activeStream?.id) return;
 
     const corrected = applyChatAutoCorrect(trimmedInput);
+
+    // Handle saving an edited own comment
+    if (editingLiveComment) {
+      const targetId = editingLiveComment.id;
+      setEditingLiveComment(null);
+      setInputComment('');
+      setShowLiveEmojiPicker(false);
+      setComments((prev) =>
+        prev.map((c) => (c.id === targetId ? { ...c, text: corrected, isEdited: true } : c))
+      );
+      void updateLiveStreamMessageText(activeStream.id, targetId, corrected).then((ok) => {
+        if (ok) showToast('Comment updated!');
+      });
+      return;
+    }
+
     const mentionTag = replyingToLiveComment ? `@${replyingToLiveComment.user.replace(/\s+/g, '')}` : '';
     const rawText =
       mentionTag && !corrected.toLowerCase().startsWith(mentionTag.toLowerCase())
@@ -4329,123 +4452,221 @@ export const LiveStreamScreen: React.FC = () => {
             isInCoHost1v1 || isMultiGuestStageActive ? 'h-[24vh]' : 'h-[35vh]'
           } flex flex-col mb-1.5 pointer-events-auto`}
         >
-          {/* Welcome Banner pinned right at the start of the 35% area + Clear Chat control */}
-          <div className="shrink-0 flex items-start justify-between gap-2 mb-1.5">
-            <div className="inline-block px-2.5 py-1 rounded-xl bg-purple-900/75 backdrop-blur-md border border-[#A855F7]/40 text-[10.5px] text-purple-100 font-semibold leading-snug shadow-md">
-              👋 Welcome to Alpha Mate Live! Tap any comment to view profile & actions! 💜
-            </div>
-            <button
-              type="button"
-              onClick={handleClearChat}
-              className="shrink-0 flex items-center gap-1 text-[8.5px] font-bold text-rose-200 hover:text-white px-2 py-1 rounded-full bg-rose-950/75 border border-rose-500/35 cursor-pointer transition-colors"
-              title="Clear Chat"
-            >
-              <Trash2 className="w-2.5 h-2.5 text-rose-400" />
-              <span>Clear</span>
-            </button>
-          </div>
-
-          {/* Scrollable Comments & Joinings Stream underneath Welcome — Latest always at the bottom */}
-          <div className="flex-1 min-h-0 overflow-y-auto pr-1.5 scrollbar-none flex flex-col pointer-events-auto">
-            <div className="mt-auto space-y-1 flex flex-col items-start">
-
-          {comments.map((msg) => (
-            <div
-              key={msg.id}
-              onClick={() => handleCommentClick(msg)}
-              className={`inline-flex items-center gap-1.5 max-w-[95%] px-2.5 py-1 rounded-xl backdrop-blur-md border text-[11px] text-white shadow-sm transition-all ${
-                msg.isAiBot
-                  ? 'bg-indigo-950/75 border-indigo-400/45 text-indigo-50 cursor-default'
-                  : msg.isGiftHighlight
-                  ? 'bg-gradient-to-r from-amber-500/25 via-pink-500/20 to-purple-600/30 border-amber-400/60 shadow-[0_0_12px_rgba(251,191,36,0.3)] animate-pulse cursor-pointer'
-                  : msg.isEntryNotice
-                  ? 'bg-gradient-to-r from-purple-950/70 to-pink-950/60 border-purple-400/40 text-amber-200 cursor-pointer'
-                  : 'bg-black/55 border-white/5 hover:border-[#A855F7]/40 hover:bg-black/75 cursor-pointer'
-              }`}
-              title={msg.isAiBot ? 'Alpha AI Live Assistant' : 'Tap to view user profile & controls'}
-            >
-              {msg.isAiBot ? (
-                <img
-                  src={GEMINI_ASSISTANT_AVATAR}
-                  alt={GEMINI_ASSISTANT_NAME}
-                  className="w-4 h-4 rounded-full shrink-0 border border-indigo-300/50"
-                />
+          {/* Official Welcome Banner (auto-hides after 5s for Host & new Viewers) + Clear Chat (Host/Moderator ONLY) */}
+          {(showOfficialWelcome || canModerate) && (
+            <div className="shrink-0 flex items-start justify-between gap-2 mb-1">
+              {showOfficialWelcome ? (
+                <div className="inline-block px-2.5 py-1 rounded-xl bg-purple-900/75 backdrop-blur-md border border-[#A855F7]/40 text-[10px] text-purple-100 font-semibold leading-snug shadow-md animate-in fade-in duration-200">
+                  👋 Welcome to Alpha Mate Live! Tap any comment to view profile & actions! 💜
+                </div>
               ) : (
-                <LevelBadgeIcon
-                  level={msg.level ?? 0}
-                  size="xs"
-                  className="shrink-0"
-                />
+                <div />
               )}
-
-              {msg.isGiftHighlight ? (
-                <span className="px-1 py-0.2 rounded bg-gradient-to-r from-amber-400 to-pink-500 text-black text-[8px] font-black uppercase shadow">
-                  🎁 GIFT
-                </span>
-              ) : msg.vipLevel && msg.vipLevel > 0 ? (
-                <span className="px-1 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[8px] font-bold uppercase border border-amber-500/40">
-                  VIP {msg.vipLevel}
-                </span>
-              ) : null}
-
-              <span
-                className={`font-black shrink-0 ${
-                  msg.isAiBot
-                    ? 'text-indigo-200'
-                    : msg.isGiftHighlight
-                    ? 'text-amber-300'
-                    : msg.isEntryNotice
-                    ? 'text-amber-200'
-                    : 'text-[#C084FC]'
-                }`}
-              >
-                {msg.user}:
-              </span>
-              <span
-                className={`break-words ${
-                  msg.isAiBot
-                    ? 'text-white'
-                    : msg.isGiftHighlight
-                    ? 'text-white font-semibold'
-                    : 'text-zinc-100'
-                }`}
-              >
-                {splitTextWithMentions(msg.text).map((seg, i) =>
-                  seg.isMention ? (
-                    <span key={i} className="text-cyan-300 font-bold">
-                      {seg.text}
-                    </span>
-                  ) : (
-                    <React.Fragment key={i}>{seg.text}</React.Fragment>
-                  )
-                )}
-              </span>
-              {!msg.isAiBot && msg.user !== 'System' && (
+              {canModerate && (
                 <button
                   type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    const handle = `@${msg.user.replace(/\s+/g, '')}`;
-                    setReplyingToLiveComment({ user: msg.user, text: msg.text });
-                    setInputComment((prev) =>
-                      prev.toLowerCase().startsWith(handle.toLowerCase()) ? prev : `${handle} ${prev}`.trimStart()
-                    );
-                    liveCommentInputRef.current?.focus();
-                  }}
-                  className="ml-1 px-1.5 py-0.5 rounded-full bg-white/10 hover:bg-purple-500/35 text-[9px] text-cyan-200 font-bold cursor-pointer shrink-0 flex items-center gap-0.5"
-                  title={`Mention & reply to ${msg.user}`}
+                  onClick={() => void handleClearChat()}
+                  className="shrink-0 flex items-center gap-1 text-[8.5px] font-bold text-rose-200 hover:text-white px-2 py-1 rounded-full bg-rose-950/75 border border-rose-500/35 cursor-pointer transition-colors"
+                  title="Clear Chat History (Host / Moderator)"
                 >
-                  <Reply className="w-2.5 h-2.5" />
+                  <Trash2 className="w-2.5 h-2.5 text-rose-400" />
+                  <span>Clear</span>
                 </button>
               )}
             </div>
-          ))}
-            <div ref={commentsEndRef} />
+          )}
+
+          {/* Scrollable Compact Comments & Joinings Stream — Latest always anchored at bottom */}
+          <div className="flex-1 min-h-0 overflow-y-auto pr-1 scrollbar-none flex flex-col pointer-events-auto">
+            <div className="mt-auto space-y-1 flex flex-col items-start">
+              {comments.map((msg) => {
+                const isOwnEditableComment = Boolean(
+                  msg.senderId &&
+                    (msg.senderId === myEffectiveUid || msg.senderId === currentUser.id) &&
+                    !msg.isGiftHighlight &&
+                    !msg.isEntryNotice &&
+                    !msg.isAiBot &&
+                    msg.user !== 'System' &&
+                    !String(msg.id).startsWith('join_') &&
+                    !String(msg.id).startsWith('sys_') &&
+                    !String(msg.id).startsWith('clear_')
+                );
+
+                // Compact small-font single-line Joining Entry Notice
+                if (msg.isEntryNotice) {
+                  return (
+                    <div
+                      key={msg.id}
+                      onClick={() => handleCommentClick(msg)}
+                      className="inline-flex items-center gap-1 max-w-[88%] px-2 py-0.5 rounded-lg backdrop-blur-md bg-gradient-to-r from-purple-950/70 to-pink-950/55 border border-purple-400/35 text-[9.5px] text-amber-200 shadow-sm cursor-pointer hover:border-pink-400/60 transition-all"
+                      title="Tap to view user profile & controls"
+                    >
+                      <LevelBadgeIcon level={msg.level ?? 0} size="xs" className="shrink-0 scale-90" />
+                      {msg.vipLevel && msg.vipLevel > 0 ? (
+                        <span className="px-1 rounded bg-amber-500/20 text-amber-300 text-[7px] font-black border border-amber-500/40 shrink-0">
+                          V{msg.vipLevel}
+                        </span>
+                      ) : null}
+                      <span className="font-bold text-amber-200 truncate max-w-[110px]">{msg.user}</span>
+                      <span className="text-purple-200/85 truncate">{msg.text}</span>
+                    </div>
+                  );
+                }
+
+                // Sleek 2-Line Stacked Comment Card: Name & Level/VIP Badges on Top, Comment Text Underneath
+                return (
+                  <div
+                    key={msg.id}
+                    onClick={() => handleCommentClick(msg)}
+                    className={`flex flex-col items-start gap-0.5 max-w-[90%] px-2.5 py-1 rounded-xl backdrop-blur-md border text-white shadow-sm transition-all ${
+                      msg.isAiBot
+                        ? 'bg-indigo-950/75 border-indigo-400/45 text-indigo-50 cursor-default'
+                        : msg.isGiftHighlight
+                        ? 'bg-gradient-to-r from-amber-500/25 via-pink-500/20 to-purple-600/30 border-amber-400/60 shadow-[0_0_12px_rgba(251,191,36,0.3)] cursor-pointer'
+                        : 'bg-black/55 border-white/10 hover:border-[#A855F7]/45 hover:bg-black/75 cursor-pointer'
+                    }`}
+                    title={msg.isAiBot ? 'Alpha AI Live Assistant' : 'Tap to view user profile & controls'}
+                  >
+                    {/* Top Line: Compact Badges + Username + Inline Actions (Edit/Delete for own, Reply for others) */}
+                    <div className="flex items-center gap-1 w-full">
+                      {msg.isAiBot ? (
+                        <img
+                          src={GEMINI_ASSISTANT_AVATAR}
+                          alt={GEMINI_ASSISTANT_NAME}
+                          className="w-3.5 h-3.5 rounded-full shrink-0 border border-indigo-300/50"
+                        />
+                      ) : (
+                        <LevelBadgeIcon
+                          level={msg.level ?? 0}
+                          size="xs"
+                          className="shrink-0 scale-90"
+                        />
+                      )}
+
+                      {msg.isGiftHighlight ? (
+                        <span className="px-1 rounded bg-gradient-to-r from-amber-400 to-pink-500 text-black text-[7px] font-black uppercase shadow shrink-0">
+                          🎁 GIFT
+                        </span>
+                      ) : msg.vipLevel && msg.vipLevel > 0 ? (
+                        <span className="px-1 rounded bg-amber-500/20 text-amber-300 text-[7px] font-bold uppercase border border-amber-500/40 shrink-0">
+                          VIP {msg.vipLevel}
+                        </span>
+                      ) : null}
+
+                      <span
+                        className={`text-[10px] font-extrabold leading-tight truncate ${
+                          msg.isAiBot
+                            ? 'text-indigo-200'
+                            : msg.isGiftHighlight
+                            ? 'text-amber-300'
+                            : 'text-[#C084FC]'
+                        }`}
+                      >
+                        {msg.user}
+                      </span>
+
+                      {msg.isEdited && (
+                        <span className="text-[8px] text-zinc-400 italic shrink-0">(edited)</span>
+                      )}
+
+                      <div className="ml-auto flex items-center gap-1 pl-1 shrink-0">
+                        {isOwnEditableComment && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleStartEditOwnComment({ id: msg.id, text: msg.text });
+                              }}
+                              className="w-4.5 h-4.5 rounded-full bg-white/10 hover:bg-purple-500/40 text-purple-200 flex items-center justify-center cursor-pointer"
+                              title="Edit your comment"
+                            >
+                              <Pencil className="w-2.5 h-2.5" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleDeleteOwnComment(msg.id);
+                              }}
+                              className="w-4.5 h-4.5 rounded-full bg-white/10 hover:bg-rose-500/45 text-rose-300 flex items-center justify-center cursor-pointer"
+                              title="Delete your comment"
+                            >
+                              <Trash2 className="w-2.5 h-2.5" />
+                            </button>
+                          </>
+                        )}
+
+                        {!msg.isAiBot && msg.user !== 'System' && !isOwnEditableComment && (
+                          <button
+                            type="button"
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              const handle = `@${msg.user.replace(/\s+/g, '')}`;
+                              setEditingLiveComment(null);
+                              setReplyingToLiveComment({ user: msg.user, text: msg.text });
+                              setInputComment((prev) =>
+                                prev.toLowerCase().startsWith(handle.toLowerCase()) ? prev : `${handle} ${prev}`.trimStart()
+                              );
+                              liveCommentInputRef.current?.focus();
+                            }}
+                            className="px-1.5 py-0.5 rounded-full bg-white/10 hover:bg-purple-500/35 text-[8.5px] text-cyan-200 font-bold cursor-pointer flex items-center gap-0.5"
+                            title={`Mention & reply to ${msg.user}`}
+                          >
+                            <Reply className="w-2.5 h-2.5" />
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Bottom Line: Comment Message Underneath Name & Badges */}
+                    <div
+                      className={`text-[11.5px] leading-snug break-words w-full ${
+                        msg.isAiBot
+                          ? 'text-white'
+                          : msg.isGiftHighlight
+                          ? 'text-white font-semibold'
+                          : 'text-zinc-100'
+                      }`}
+                    >
+                      {splitTextWithMentions(msg.text).map((seg, i) =>
+                        seg.isMention ? (
+                          <span key={i} className="text-cyan-300 font-bold">
+                            {seg.text}
+                          </span>
+                        ) : (
+                          <React.Fragment key={i}>{seg.text}</React.Fragment>
+                        )
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+              <div ref={commentsEndRef} />
             </div>
           </div>
         </div>
 
-        {replyingToLiveComment && (
+        {editingLiveComment && (
+          <div className="mb-1.5 flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-amber-950/90 border border-amber-400/45 text-[10px] text-amber-100">
+            <span className="truncate flex items-center gap-1">
+              <Pencil className="w-3 h-3 text-amber-300 shrink-0" />
+              <span>Editing your comment…</span>
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                setEditingLiveComment(null);
+                setInputComment('');
+              }}
+              className="text-zinc-200 hover:text-white font-bold cursor-pointer px-1.5 py-0.5 rounded bg-white/10"
+            >
+              Cancel
+            </button>
+          </div>
+        )}
+
+        {replyingToLiveComment && !editingLiveComment && (
           <div className="mb-1.5 flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-purple-950/85 border border-purple-400/35 text-[10px] text-purple-100">
             <span className="truncate">
               Replying to <b className="text-cyan-300">@{replyingToLiveComment.user.replace(/\s+/g, '')}</b>
@@ -5206,7 +5427,7 @@ export const LiveStreamScreen: React.FC = () => {
 
       {/* Solo Live Multi-Guest (Host + 8 Guests) Interactive Modals */}
       <ViewerIncomingGuestInvitePopup
-        invite={!isHost && !myGuestSeat ? myIncomingGuestInvite : null}
+        invite={!isHost && !myGuestSeat ? effectiveIncomingGuestInvite : null}
         accepting={acceptingGuestInvite}
         onAccept={handleAcceptMultiGuestInvite}
         onReject={handleRejectMultiGuestInvite}

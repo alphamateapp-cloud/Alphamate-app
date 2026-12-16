@@ -11,13 +11,15 @@ import {
   updateDoc,
   writeBatch,
 } from 'firebase/firestore';
-import { db } from './firebase';
+import { auth, db } from './firebase';
+import { realtimeSocket } from './realtimeSocket';
 import { LiveStream, RtcEngineId, User } from '../types';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
 import type { LiveRouterPublishedTrack } from './liveRtcRouter';
 
 export const MAX_LIVE_GUEST_SLOTS = 8;
-export const GUEST_INVITE_TTL_MS = 45_000;
+export const GUEST_INVITE_TTL_MS = 45_000; // UI countdown duration (45s)
+const GUEST_INVITE_STORAGE_TTL_MS = 5 * 60_000; // 5-minute clock-skew-safe buffer in Firestore
 export const GUEST_HEARTBEAT_INTERVAL_MS = 18_000;
 
 export type LiveGuestInviteStatus =
@@ -118,7 +120,9 @@ export function getGuestSlotDocId(slotIndex: number): string {
 
 export function isInviteEffectivelyPending(invite: LiveGuestInvite | null | undefined, nowMs = Date.now()): boolean {
   if (!invite) return false;
-  return invite.status === 'pending' && Number(invite.expiresAtMs || 0) > nowMs;
+  if (invite.status !== 'pending') return false;
+  // Allow generous 5-minute window so cross-device clock skew never falsely hides a fresh pending invite
+  return Number(invite.expiresAtMs || 0) > nowMs - 60_000;
 }
 
 /**
@@ -300,9 +304,10 @@ export async function sendSoloLiveGuestInvite(params: {
   preferredSlotIndex?: number;
 }): Promise<{ ok: boolean; reason?: string; invite?: LiveGuestInvite }> {
   const { stream, hostUser, targetUser, currentGuests, preferredSlotIndex } = params;
-  const streamId = stream.id;
+  const streamId = String(stream.id || '').trim();
   const targetId = String(targetUser.id || '').trim();
-  const hostId = String(hostUser.id || stream.host?.id || '').trim();
+  // Always use authenticated Firebase UID first so Firestore security rules match request.auth.uid
+  const hostId = String(auth.currentUser?.uid || stream.host?.id || hostUser.id || '').trim();
 
   if (!streamId || !targetId || !hostId) {
     return { ok: false, reason: 'Invalid stream or user.' };
@@ -317,65 +322,82 @@ export async function sendSoloLiveGuestInvite(params: {
     return { ok: false, reason: 'All 8 Guest video slots are currently full.' };
   }
 
-  const nowMs = Date.now();
-  const inviteRef = doc(db, 'liveStreams', streamId, 'guestInvites', targetId);
-  const existingSnap = await getDoc(inviteRef);
-  if (existingSnap.exists()) {
-    const existing = existingSnap.data() as Partial<LiveGuestInvite>;
-    if (existing.status === 'pending' && Number(existing.expiresAtMs || 0) > nowMs) {
-      return {
-        ok: false,
-        reason: `${targetUser.displayName} already has a pending invitation.`,
-      };
+  try {
+    const nowMs = Date.now();
+    const inviteRef = doc(db, 'liveStreams', streamId, 'guestInvites', targetId);
+    const existingSnap = await getDoc(inviteRef);
+    if (existingSnap.exists()) {
+      const existing = existingSnap.data() as Partial<LiveGuestInvite>;
+      // Only block duplicate invite if created within the last 45s and still pending
+      const createdAt = Number(existing.createdAtMs || 0);
+      if (existing.status === 'pending' && nowMs - createdAt < GUEST_INVITE_TTL_MS) {
+        return {
+          ok: false,
+          reason: `${targetUser.displayName} already has a pending invitation.`,
+        };
+      }
     }
-  }
 
-  const inviteId = `ginv_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
-  const slotIdx =
-    typeof preferredSlotIndex === 'number' &&
-    preferredSlotIndex >= 0 &&
-    preferredSlotIndex < MAX_LIVE_GUEST_SLOTS
-      ? Math.floor(preferredSlotIndex)
-      : -1;
+    const inviteId = `ginv_${nowMs}_${Math.random().toString(36).slice(2, 8)}`;
+    const slotIdx =
+      typeof preferredSlotIndex === 'number' &&
+      preferredSlotIndex >= 0 &&
+      preferredSlotIndex < MAX_LIVE_GUEST_SLOTS
+        ? Math.floor(preferredSlotIndex)
+        : -1;
 
-  const invitePayload: LiveGuestInvite = {
-    inviteId,
-    streamId,
-    hostId,
-    hostName: sanitizeShortString(hostUser.displayName || stream.host?.displayName, 80, 'Host'),
-    hostUniqueId: sanitizeShortString(hostUser.uniqueId || stream.host?.uniqueId || hostId, 80, hostId),
-    hostAvatar: sanitizeSafeAvatar(hostUser.avatar || stream.host?.avatar),
-    roomTitle: sanitizeShortString(stream.title, 120, 'Solo Live'),
-    inviteeId: targetId,
-    inviteeName: sanitizeShortString(targetUser.displayName, 80, 'Viewer'),
-    inviteeAvatar: sanitizeSafeAvatar(targetUser.avatar),
-    status: 'pending',
-    slotIndex: slotIdx,
-    createdAtMs: nowMs,
-    expiresAtMs: nowMs + GUEST_INVITE_TTL_MS,
-    updatedAtMs: nowMs,
-  };
-
-  if (existingSnap.exists()) {
-    // Respect Firestore rule update affectedKeys allowlist (exclude immutable hostUniqueId/streamId/hostId/inviteeId)
-    await updateDoc(inviteRef, {
-      inviteId: invitePayload.inviteId,
+    const invitePayload: LiveGuestInvite = {
+      inviteId,
+      streamId,
+      hostId,
+      hostName: sanitizeShortString(hostUser.displayName || stream.host?.displayName, 80, 'Host'),
+      hostUniqueId: sanitizeShortString(hostUser.uniqueId || stream.host?.uniqueId || hostId, 80, hostId),
+      hostAvatar: sanitizeSafeAvatar(hostUser.avatar || stream.host?.avatar),
+      roomTitle: sanitizeShortString(stream.title, 120, 'Solo Live'),
+      inviteeId: targetId,
+      inviteeName: sanitizeShortString(targetUser.displayName, 80, 'Viewer'),
+      inviteeAvatar: sanitizeSafeAvatar(targetUser.avatar),
       status: 'pending',
-      slotIndex: invitePayload.slotIndex,
-      createdAtMs: invitePayload.createdAtMs,
-      expiresAtMs: invitePayload.expiresAtMs,
-      updatedAtMs: invitePayload.updatedAtMs,
-      hostName: invitePayload.hostName,
-      hostAvatar: invitePayload.hostAvatar,
-      roomTitle: invitePayload.roomTitle,
-      inviteeName: invitePayload.inviteeName,
-      inviteeAvatar: invitePayload.inviteeAvatar,
-    });
-  } else {
-    await setDoc(inviteRef, invitePayload);
-  }
+      slotIndex: slotIdx,
+      createdAtMs: nowMs,
+      expiresAtMs: nowMs + GUEST_INVITE_STORAGE_TTL_MS,
+      updatedAtMs: nowMs,
+    };
 
-  return { ok: true, invite: invitePayload };
+    if (existingSnap.exists()) {
+      await updateDoc(inviteRef, {
+        inviteId: invitePayload.inviteId,
+        status: 'pending',
+        slotIndex: invitePayload.slotIndex,
+        createdAtMs: invitePayload.createdAtMs,
+        expiresAtMs: invitePayload.expiresAtMs,
+        updatedAtMs: invitePayload.updatedAtMs,
+        hostName: invitePayload.hostName,
+        hostAvatar: invitePayload.hostAvatar,
+        roomTitle: invitePayload.roomTitle,
+        inviteeName: invitePayload.inviteeName,
+        inviteeAvatar: invitePayload.inviteeAvatar,
+      });
+    } else {
+      await setDoc(inviteRef, invitePayload);
+    }
+
+    // Instant dual-channel delivery over live room WebSocket so Viewer sees the top invite card immediately (<50ms)
+    realtimeSocket.sendRoomSignal('live', streamId, {
+      type: 'multi_guest_invite',
+      invite: invitePayload,
+    });
+
+    return { ok: true, invite: invitePayload };
+  } catch (err: any) {
+    console.error('[LiveGuestService] sendSoloLiveGuestInvite failed:', err);
+    return {
+      ok: false,
+      reason: err?.code === 'permission-denied'
+        ? 'Permission denied while sending Guest invite. Please refresh and retry.'
+        : 'Failed to send Guest invitation. Please try again.',
+    };
+  }
 }
 
 /**
@@ -388,6 +410,10 @@ export async function cancelSoloLiveGuestInvite(streamId: string, inviteeId: str
     status: 'cancelled',
     updatedAtMs: Date.now(),
   }).catch(() => {});
+  realtimeSocket.sendRoomSignal('live', streamId, {
+    type: 'multi_guest_invite_cancelled',
+    inviteeId,
+  });
 }
 
 /**
@@ -442,7 +468,8 @@ export async function acceptSoloLiveGuestInvite(params: {
       if (inviteData.status !== 'pending') {
         throw new Error('INVITE_NO_LONGER_PENDING');
       }
-      if (Number(inviteData.expiresAtMs || 0) <= nowMs) {
+      // Allow 2-minute clock-skew tolerance so a viewer whose phone clock is slightly fast can always accept
+      if (Number(inviteData.expiresAtMs || 0) + 120_000 <= nowMs) {
         tx.update(inviteRef, { status: 'expired', updatedAtMs: nowMs });
         throw new Error('INVITE_EXPIRED');
       }

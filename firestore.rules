@@ -1663,8 +1663,23 @@ service cloud.firestore {
 
       function isLiveStreamHost(targetStreamId) {
         return isSignedIn()
+          && (
+            targetStreamId == ('live_host_' + request.auth.uid)
+            || (
+              exists(/databases/$(database)/documents/liveStreams/$(targetStreamId))
+              && 'host' in get(/databases/$(database)/documents/liveStreams/$(targetStreamId)).data
+              && get(/databases/$(database)/documents/liveStreams/$(targetStreamId)).data.host is map
+              && get(/databases/$(database)/documents/liveStreams/$(targetStreamId)).data.host.id == request.auth.uid
+            )
+          );
+      }
+
+      function isLiveStreamModerator(targetStreamId) {
+        return isSignedIn()
           && exists(/databases/$(database)/documents/liveStreams/$(targetStreamId))
-          && get(/databases/$(database)/documents/liveStreams/$(targetStreamId)).data.host.id == request.auth.uid;
+          && 'moderatorIds' in get(/databases/$(database)/documents/liveStreams/$(targetStreamId)).data
+          && get(/databases/$(database)/documents/liveStreams/$(targetStreamId)).data.moderatorIds is list
+          && request.auth.uid in get(/databases/$(database)/documents/liveStreams/$(targetStreamId)).data.moderatorIds;
       }
 
       function isValidLiveGuestSlotId(slotId) {
@@ -1766,7 +1781,27 @@ service cloud.firestore {
           && request.resource.data.senderId == request.auth.uid
           && request.resource.data.text is string
           && request.resource.data.text.size() <= 2000;
-        allow update, delete: if false;
+        allow update: if isSignedIn()
+          && isValidId(streamId)
+          && isValidId(messageId)
+          && resource.data.senderId == request.auth.uid
+          && !('isGiftHighlight' in resource.data && resource.data.isGiftHighlight == true)
+          && !('isSystemSignal' in resource.data && resource.data.isSystemSignal == true)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['text', 'isEdited', 'editedAtMs'])
+          && request.resource.data.text is string
+          && request.resource.data.text.size() >= 1
+          && request.resource.data.text.size() <= 2000
+          && request.resource.data.isEdited == true
+          && request.resource.data.editedAtMs is number;
+        allow delete: if isSignedIn()
+          && isValidId(streamId)
+          && isValidId(messageId)
+          && (
+            isAdmin()
+            || resource.data.senderId == request.auth.uid
+            || isLiveStreamHost(streamId)
+            || isLiveStreamModerator(streamId)
+          );
       }
 
       match /viewers/{viewerId} {

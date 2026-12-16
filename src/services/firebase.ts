@@ -3152,6 +3152,69 @@ export async function sendLiveStreamMessage(streamId: string, message: any) {
   }
 }
 
+/**
+ * Edit own live stream comment text in Firestore
+ */
+export async function updateLiveStreamMessageText(
+  streamId: string,
+  messageId: string,
+  newText: string
+): Promise<boolean> {
+  const uid = auth.currentUser?.uid;
+  const trimmed = String(newText || '').trim().slice(0, 2000);
+  if (!streamId || !messageId || !uid || !trimmed || isFirestoreQuotaExceeded()) return false;
+  try {
+    await updateDoc(doc(db, 'liveStreams', streamId, 'messages', messageId), {
+      text: trimmed,
+      isEdited: true,
+      editedAtMs: Date.now(),
+    });
+    return true;
+  } catch (error) {
+    console.warn('[LiveStream] Failed to edit message:', error);
+    return false;
+  }
+}
+
+/**
+ * Delete a live stream comment (Author, Host, or Moderator)
+ */
+export async function deleteLiveStreamMessage(
+  streamId: string,
+  messageId: string
+): Promise<boolean> {
+  const uid = auth.currentUser?.uid;
+  if (!streamId || !messageId || !uid || isFirestoreQuotaExceeded()) return false;
+  try {
+    await deleteDoc(doc(db, 'liveStreams', streamId, 'messages', messageId));
+    return true;
+  } catch (error) {
+    console.warn('[LiveStream] Failed to delete message:', error);
+    return false;
+  }
+}
+
+/**
+ * Host or Moderator clears all visible chat messages in a Solo Live stream
+ */
+export async function clearLiveStreamMessages(streamId: string): Promise<boolean> {
+  const uid = auth.currentUser?.uid;
+  if (!streamId || !uid || isFirestoreQuotaExceeded()) return false;
+  try {
+    const snap = await getDocs(collection(db, 'liveStreams', streamId, 'messages'));
+    if (snap.empty) return true;
+    const docsToDelete = snap.docs.filter((d) => !d.data()?.isSystemSignal);
+    if (docsToDelete.length === 0) return true;
+    const batch = writeBatch(db);
+    docsToDelete.forEach((d) => batch.delete(d.ref));
+    await batch.commit();
+    return true;
+  } catch (error) {
+    console.warn('[LiveStream] Failed to clear chat messages:', error);
+    return false;
+  }
+}
+
 export async function joinLiveStreamViewer(streamId: string, viewer: any) {
   if (!streamId || !auth.currentUser?.uid || isFirestoreQuotaExceeded()) return;
   const uid = auth.currentUser.uid;
