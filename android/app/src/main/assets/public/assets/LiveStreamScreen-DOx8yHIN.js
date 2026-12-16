@@ -2,14 +2,14 @@ const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/giftMediaCache-
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $ as Send, A as Sun, Bt as LockOpen, C as TrendingUp, Ct as Move, Dt as Mic, F as Smile, In as Clock, Kn as ChevronRight, Kt as LayoutGrid, L as SlidersHorizontal, Lt as LogOut, Ot as MicOff, P as Sparkles, R as SlidersVertical, X as Share2, Yn as Check, Z as Settings, _ as UserPlus, a as WifiOff, an as Gift, at as Reply, ct as Radio, d as Video, dt as Plus, en as Heart, f as VideoOff, fn as Flame, gt as Pencil, h as UserX, it as RotateCcw, k as Swords, kn as Crown, l as VolumeX, n as Zap, p as Users, r as X, s as WandSparkles, t as ZoomIn, tt as ScanFace, u as Volume2, un as FlipHorizontal, w as Trash2, x as Trophy, xn as ExternalLink, xr as require_react, yn as Eye, yr as Aperture, zt as Lock } from "./vendor-icons-BTdpsz-M.js";
 import { a as __vitePreload, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
-import { $ as DEFAULT_LIVE_BEAUTY_CONFIG, Gt as audioManager, H as liveRtcRouter, Kt as DEFAULT_AVATAR_URL, Q as p2pStreamingEngine, U as partyRtcRouter, Xt as safeImageSrc, at as realtimeSocket, et as LIVE_BEAUTY_PRESETS, n as useApp, nt as isBeautyConfigActive, qt as getHdImageUrl, tt as LiveBeautyPipeline, vt as VIRTUAL_GIFTS } from "./AppContext-CxY9cpvf.js";
-import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-BiKxiW8Q.js";
+import { $ as DEFAULT_LIVE_BEAUTY_CONFIG, Gt as audioManager, H as liveRtcRouter, Kt as DEFAULT_AVATAR_URL, Q as p2pStreamingEngine, U as partyRtcRouter, Xt as safeImageSrc, at as realtimeSocket, et as LIVE_BEAUTY_PRESETS, n as useApp, nt as isBeautyConfigActive, qt as getHdImageUrl, tt as LiveBeautyPipeline, vt as VIRTUAL_GIFTS } from "./AppContext-CGAt1Rjp.js";
+import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-DgVRkD7a.js";
 import { r as require_jsx_runtime } from "./vendor-motion-7MnpM6yq.js";
 import { At as subscribeToLiveStreamMessages, H as joinLiveStreamViewer, Jt as updateLiveStreamMessageText, U as leaveLiveStreamViewer, _ as deleteLiveStreamMessage, ct as sendLiveStreamMessage, g as deleteLiveStreamFromFirestore, h as db, jt as subscribeToLiveStreamViewers, l as auth, p as clearLiveStreamMessages, qt as updateLiveStreamFields } from "./firebase-C7XFEa4G.js";
 import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, N as getDoc, Q as collection, Y as writeBatch, q as updateDoc, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-Ck3S7qY7.js";
-import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-lQbyh-M7.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-C63oZNRH.js";
+import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-BlxNqwdF.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-BsU0Awws.js";
 import { D as resolveGiftWithOfficialCatalog, c as hydrateGiftMediaCacheIndex, p as syncAdminGiftsCache } from "./giftMediaCache-D22dT7EQ.js";
 import { i as GEMINI_ASSISTANT_NAME, t as GEMINI_ASSISTANT_AVATAR } from "./geminiChatService-7okxSZpW.js";
 // src/components/common/NetworkLatencyMonitor.tsx
@@ -2509,7 +2509,8 @@ async function incrementLiveParticipantGiftCoins(params) {
 * - Never subscribes to the local user's own `publishStreamId` (prevents audio echo/feedback).
 * - Automatically cleans up stale subscriptions when a Guest leaves, is removed, or reconnects
 *   with a new SFU session ID.
-* - One Guest's network failure stays completely isolated to that Guest's tile.
+* - Automatically retries transient subscribe failures (e.g., Guest ICE handshake still completing)
+*   and listens for late-arriving audio/video tracks so Host, Guests, and Audience always hear each other.
 */
 function useMultiGuestRtc(params) {
 	const { enabled, guests, currentUserId } = params;
@@ -2518,11 +2519,32 @@ function useMultiGuestRtc(params) {
 	const [trackTick, setTrackTick] = (0, import_react.useState)(0);
 	const activeSubsRef = (0, import_react.useRef)(/* @__PURE__ */ new Map());
 	(0, import_react.useEffect)(() => {
+		if (!enabled) return;
+		const handleRemoteTrack = (e) => {
+			const detail = e.detail;
+			if (!detail || !detail.streamId || !detail.stream) return;
+			for (const [userId, entry] of activeSubsRef.current.entries()) if (!entry.cancelled && entry.publishStreamId === detail.streamId) {
+				setRemoteStreamsByUserId((prev) => ({
+					...prev,
+					[userId]: detail.stream
+				}));
+				setTrackTick((t) => t + 1);
+				break;
+			}
+		};
+		window.addEventListener("alphamate-live-remote-track", handleRemoteTrack);
+		return () => window.removeEventListener("alphamate-live-remote-track", handleRemoteTrack);
+	}, [enabled]);
+	(0, import_react.useEffect)(() => {
 		if (!enabled) {
 			const entries = Array.from(activeSubsRef.current.values());
 			activeSubsRef.current.clear();
 			entries.forEach((entry) => {
 				entry.cancelled = true;
+				if (entry.retryTimer) {
+					clearTimeout(entry.retryTimer);
+					entry.retryTimer = null;
+				}
 				liveRtcRouter.unsubscribeFromRemoteBroadcast(entry.publishStreamId).catch(() => {});
 			});
 			setRemoteStreamsByUserId({});
@@ -2536,7 +2558,8 @@ function useMultiGuestRtc(params) {
 			const hasAgora = guest.rtcEngine === "agora" || typeof guest.sfuSessionId === "string" && guest.sfuSessionId.startsWith("agora:");
 			const hasSfu = Boolean(guest.sfuSessionId && guest.publishedTracks && guest.publishedTracks.length > 0);
 			if (!hasAgora && !hasSfu) return;
-			const sessionKey = `${guest.publishStreamId}|${guest.rtcEngine || ""}|${guest.sfuSessionId || ""}|${guest.publishedTracks?.length || 0}`;
+			const trackSig = (guest.publishedTracks || []).map((t) => `${t.kind}:${t.trackName}`).join(",");
+			const sessionKey = `${guest.publishStreamId}|${guest.rtcEngine || ""}|${guest.sfuSessionId || ""}|${trackSig}`;
 			desiredByUserId.set(guest.userId, {
 				guest,
 				sessionKey
@@ -2547,6 +2570,10 @@ function useMultiGuestRtc(params) {
 			const desired = desiredByUserId.get(userId);
 			if (!desired || desired.sessionKey !== entry.sessionKey) {
 				entry.cancelled = true;
+				if (entry.retryTimer) {
+					clearTimeout(entry.retryTimer);
+					entry.retryTimer = null;
+				}
 				toRemove.push(userId);
 				liveRtcRouter.unsubscribeFromRemoteBroadcast(entry.publishStreamId).catch(() => {});
 			}
@@ -2576,15 +2603,9 @@ function useMultiGuestRtc(params) {
 				return changed ? next : prev;
 			});
 		}
-		desiredByUserId.forEach(({ guest, sessionKey }, userId) => {
-			if (activeSubsRef.current.has(userId)) return;
-			const entry = {
-				publishStreamId: guest.publishStreamId,
-				sessionKey,
-				userId,
-				cancelled: false
-			};
-			activeSubsRef.current.set(userId, entry);
+		const startGuestSubscribe = (guest, entry) => {
+			if (entry.cancelled) return;
+			const userId = guest.userId;
 			setConnectionStatesByUserId((prev) => ({
 				...prev,
 				[userId]: "connecting"
@@ -2602,6 +2623,7 @@ function useMultiGuestRtc(params) {
 				preserveLocalHostStream: true,
 				onConnectionStateChange: (state) => {
 					if (entry.cancelled) return;
+					if (state === "connected") entry.retryCount = 0;
 					setConnectionStatesByUserId((prev) => prev[userId] === state ? prev : {
 						...prev,
 						[userId]: state
@@ -2628,6 +2650,7 @@ function useMultiGuestRtc(params) {
 					liveRtcRouter.unsubscribeFromRemoteBroadcast(guest.publishStreamId).catch(() => {});
 					return;
 				}
+				entry.retryCount = 0;
 				setRemoteStreamsByUserId((prev) => ({
 					...prev,
 					[userId]: res.stream
@@ -2640,12 +2663,39 @@ function useMultiGuestRtc(params) {
 			}).catch((err) => {
 				if (entry.cancelled) return;
 				console.warn(`[MultiGuestRTC] Failed to subscribe to guest ${guest.displayName}:`, err);
-				setConnectionStatesByUserId((prev) => ({
-					...prev,
-					[userId]: "failed"
-				}));
-				activeSubsRef.current.delete(userId);
+				if (entry.retryCount < 6) {
+					entry.retryCount += 1;
+					const delayMs = Math.min(4500, 1200 * entry.retryCount);
+					setConnectionStatesByUserId((prev) => ({
+						...prev,
+						[userId]: "reconnecting"
+					}));
+					entry.retryTimer = setTimeout(() => {
+						entry.retryTimer = null;
+						if (entry.cancelled || activeSubsRef.current.get(userId) !== entry) return;
+						startGuestSubscribe(guest, entry);
+					}, delayMs);
+				} else {
+					setConnectionStatesByUserId((prev) => ({
+						...prev,
+						[userId]: "failed"
+					}));
+					if (activeSubsRef.current.get(userId) === entry) activeSubsRef.current.delete(userId);
+				}
 			});
+		};
+		desiredByUserId.forEach(({ guest, sessionKey }, userId) => {
+			if (activeSubsRef.current.has(userId)) return;
+			const entry = {
+				publishStreamId: guest.publishStreamId,
+				sessionKey,
+				userId,
+				cancelled: false,
+				retryTimer: null,
+				retryCount: 0
+			};
+			activeSubsRef.current.set(userId, entry);
+			startGuestSubscribe(guest, entry);
 		});
 	}, [
 		enabled,
@@ -2658,6 +2708,10 @@ function useMultiGuestRtc(params) {
 			activeSubsRef.current.clear();
 			entries.forEach((entry) => {
 				entry.cancelled = true;
+				if (entry.retryTimer) {
+					clearTimeout(entry.retryTimer);
+					entry.retryTimer = null;
+				}
 				liveRtcRouter.unsubscribeFromRemoteBroadcast(entry.publishStreamId).catch(() => {});
 			});
 		};
@@ -2675,7 +2729,7 @@ function formatCompactCoins(val) {
 	if (n >= 1e4) return `${(n / 1e3).toFixed(1)}K`;
 	return n.toLocaleString();
 }
-var ParticipantVideoTile = import_react.memo(({ tile, variant, trackTick, isRoomAudioMuted, isCurrentUserHost, onTapGift, onTapTile, onHostRemoveSpotlight }) => {
+var ParticipantVideoTile = import_react.memo(({ tile, variant, trackTick, isRoomAudioMuted, isCurrentUserHost, onTapGift, onTapTile, onHostRemoveSpotlight, onGuestAudioAutoplayBlocked }) => {
 	const videoRef = (0, import_react.useRef)(null);
 	const audioRef = (0, import_react.useRef)(null);
 	const hasLiveVideoTrack = Boolean(tile.mediaStream && tile.mediaStream.getVideoTracks().some((t) => t.readyState === "live" && t.enabled !== false));
@@ -2714,23 +2768,85 @@ var ParticipantVideoTile = import_react.memo(({ tile, variant, trackTick, isRoom
 	const shouldPlayRemoteGuestAudio = !tile.isHost && !tile.isLocalSelf && Boolean(tile.mediaStream) && tile.isMicOn && !tile.hostMicLocked;
 	(0, import_react.useEffect)(() => {
 		const audioEl = audioRef.current;
+		const source = tile.mediaStream;
 		if (!audioEl) return;
-		if (shouldPlayRemoteGuestAudio && tile.mediaStream) {
-			if (audioEl.srcObject !== tile.mediaStream) audioEl.srcObject = tile.mediaStream;
+		if (!shouldPlayRemoteGuestAudio || !source) {
+			audioEl.muted = true;
+			audioEl.pause();
+			audioEl.srcObject = null;
+			audioEl.dataset.attachedAudioSig = "";
+			return;
+		}
+		const syncAudioTracks = () => {
+			const liveAudioTracks = source.getAudioTracks().filter((t) => t.readyState === "live");
+			liveAudioTracks.forEach((t) => {
+				t.enabled = true;
+			});
+			const audioSig = liveAudioTracks.map((t) => t.id).join(",");
+			const prevSig = audioEl.dataset.attachedAudioSig || "";
+			if (liveAudioTracks.length > 0 && (prevSig !== audioSig || !audioEl.srcObject)) {
+				audioEl.srcObject = new MediaStream(liveAudioTracks);
+				audioEl.dataset.attachedAudioSig = audioSig;
+			}
+			audioEl.autoplay = true;
 			audioEl.muted = isRoomAudioMuted;
 			audioEl.volume = 1;
+			return liveAudioTracks.length > 0;
+		};
+		const attemptPlay = () => {
+			if (isRoomAudioMuted) return;
+			if (!syncAudioTracks()) return;
+			audioEl.muted = false;
+			audioEl.volume = 1;
 			const p = audioEl.play();
-			if (p && typeof p.catch === "function") p.catch(() => {});
-		} else {
-			audioEl.muted = true;
-			audioEl.srcObject = null;
-		}
+			if (p && typeof p.catch === "function") p.catch(() => {
+				onGuestAudioAutoplayBlocked?.();
+			});
+		};
+		const onAddTrack = () => {
+			syncAudioTracks();
+			attemptPlay();
+		};
+		const onUnlockGesture = () => {
+			if (isRoomAudioMuted) return;
+			if (audioEl.paused || !audioEl.srcObject) attemptPlay();
+		};
+		syncAudioTracks();
+		const tracks = source.getAudioTracks();
+		tracks.forEach((t) => t.addEventListener("unmute", attemptPlay));
+		source.addEventListener("addtrack", onAddTrack);
+		audioEl.addEventListener("canplay", attemptPlay);
+		window.addEventListener("alphamate-unlock-live-audio", onUnlockGesture);
+		window.addEventListener("pointerdown", onUnlockGesture, { passive: true });
+		window.addEventListener("touchstart", onUnlockGesture, { passive: true });
+		window.addEventListener("click", onUnlockGesture, { passive: true });
+		attemptPlay();
+		return () => {
+			source.removeEventListener("addtrack", onAddTrack);
+			tracks.forEach((t) => t.removeEventListener("unmute", attemptPlay));
+			audioEl.removeEventListener("canplay", attemptPlay);
+			window.removeEventListener("alphamate-unlock-live-audio", onUnlockGesture);
+			window.removeEventListener("pointerdown", onUnlockGesture);
+			window.removeEventListener("touchstart", onUnlockGesture);
+			window.removeEventListener("click", onUnlockGesture);
+		};
 	}, [
 		shouldPlayRemoteGuestAudio,
 		tile.mediaStream,
 		isRoomAudioMuted,
-		trackTick
+		trackTick,
+		onGuestAudioAutoplayBlocked
 	]);
+	(0, import_react.useEffect)(() => {
+		return () => {
+			const audioEl = audioRef.current;
+			if (audioEl) {
+				audioEl.pause();
+				audioEl.srcObject = null;
+				audioEl.dataset.attachedAudioSig = "";
+			}
+		};
+	}, []);
 	const isCompact = variant === "compact";
 	const isMain = variant === "main";
 	const safeAvatar = getHdImageUrl(safeImageSrc(tile.avatar, DEFAULT_AVATAR_URL), DEFAULT_AVATAR_URL);
@@ -2742,7 +2858,9 @@ var ParticipantVideoTile = import_react.memo(({ tile, variant, trackTick, isRoom
 				ref: audioRef,
 				autoPlay: true,
 				playsInline: true,
-				className: "hidden"
+				preload: "auto",
+				className: "fixed w-px h-px opacity-0 pointer-events-none",
+				"aria-hidden": "true"
 			}),
 			showVideo ? /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 				ref: videoRef,
@@ -2907,7 +3025,7 @@ var ParticipantVideoTile = import_react.memo(({ tile, variant, trackTick, isRoom
 * - Layout C (1 Host + 3 Guests = 4): Clean 2x2 equal grid
 * - Layout D (1 Host + 4..8 Guests = 5..9): Prominent Main section + 8-slot (4x2) compact Guest Grid with empty slot placeholders
 */
-var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicOn, hostIsMirrored, hostVideoFilterStyle, hostGiftCoinsReceived, guests, currentUserId, isCurrentUserHost, myLocalGuestStream, myLocalGuestFacing, remoteGuestStreamsByUserId, remoteGuestConnStates, trackTick, isRoomAudioMuted, onTapGiftParticipant, onTapParticipantProfile, onHostManageGuest, onHostRemoveSpotlight, onHostTapEmptySlot }) => {
+var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicOn, hostIsMirrored, hostVideoFilterStyle, hostGiftCoinsReceived, guests, currentUserId, isCurrentUserHost, myLocalGuestStream, myLocalGuestFacing, remoteGuestStreamsByUserId, remoteGuestConnStates, trackTick, isRoomAudioMuted, onTapGiftParticipant, onTapParticipantProfile, onHostManageGuest, onHostRemoveSpotlight, onHostTapEmptySlot, onGuestAudioAutoplayBlocked }) => {
 	const hostTile = {
 		id: hostUser.id,
 		uniqueId: hostUser.uniqueId || hostUser.id,
@@ -3007,7 +3125,8 @@ var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicO
 					isCurrentUserHost,
 					onTapGift: () => handleGiftTap(mainTile),
 					onTapTile: () => handleTileTap(mainTile),
-					onHostRemoveSpotlight: mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat) : void 0
+					onHostRemoveSpotlight: mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat) : void 0,
+					onGuestAudioAutoplayBlocked
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)(ParticipantVideoTile, {
 					tile: secondaryTiles[0],
 					variant: "split",
@@ -3015,7 +3134,8 @@ var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicO
 					isRoomAudioMuted,
 					isCurrentUserHost,
 					onTapGift: () => handleGiftTap(secondaryTiles[0]),
-					onTapTile: () => handleTileTap(secondaryTiles[0])
+					onTapTile: () => handleTileTap(secondaryTiles[0]),
+					onGuestAudioAutoplayBlocked
 				})]
 			}),
 			guestCount === 2 && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
@@ -3030,7 +3150,8 @@ var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicO
 						isCurrentUserHost,
 						onTapGift: () => handleGiftTap(mainTile),
 						onTapTile: () => handleTileTap(mainTile),
-						onHostRemoveSpotlight: mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat) : void 0
+						onHostRemoveSpotlight: mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat) : void 0,
+						onGuestAudioAutoplayBlocked
 					})
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 					className: "col-span-5 h-full min-h-0 grid grid-rows-2 gap-1.5",
@@ -3043,7 +3164,8 @@ var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicO
 							isRoomAudioMuted,
 							isCurrentUserHost,
 							onTapGift: () => handleGiftTap(tile),
-							onTapTile: () => handleTileTap(tile)
+							onTapTile: () => handleTileTap(tile),
+							onGuestAudioAutoplayBlocked
 						})
 					}, tile.id))
 				})]
@@ -3060,7 +3182,8 @@ var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicO
 						isCurrentUserHost,
 						onTapGift: () => handleGiftTap(tile),
 						onTapTile: () => handleTileTap(tile),
-						onHostRemoveSpotlight: tile.isSpotlight && tile.guestSeat ? () => onHostRemoveSpotlight(tile.guestSeat) : void 0
+						onHostRemoveSpotlight: tile.isSpotlight && tile.guestSeat ? () => onHostRemoveSpotlight(tile.guestSeat) : void 0,
+						onGuestAudioAutoplayBlocked
 					})
 				}, tile.id))
 			}),
@@ -3076,7 +3199,8 @@ var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicO
 						isCurrentUserHost,
 						onTapGift: () => handleGiftTap(mainTile),
 						onTapTile: () => handleTileTap(mainTile),
-						onHostRemoveSpotlight: mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat) : void 0
+						onHostRemoveSpotlight: mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat) : void 0,
+						onGuestAudioAutoplayBlocked
 					})
 				}), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 					className: "flex-1 min-h-0 grid grid-cols-4 grid-rows-2 gap-1",
@@ -3091,7 +3215,8 @@ var SoloLiveGuestStage = ({ hostUser, hostVideoStream, hostIsVideoOn, hostIsMicO
 								isRoomAudioMuted,
 								isCurrentUserHost,
 								onTapGift: () => handleGiftTap(occupiedTile),
-								onTapTile: () => handleTileTap(occupiedTile)
+								onTapTile: () => handleTileTap(occupiedTile),
+								onGuestAudioAutoplayBlocked
 							})
 						}, `slot-${slotIdx}-${occupiedTile.id}`);
 						return /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
@@ -4242,7 +4367,12 @@ var LiveStreamScreen = () => {
 		liveGuests,
 		myEffectiveUid
 	]);
+	const myGuestSeatRef = (0, import_react.useRef)(myGuestSeat);
+	myGuestSeatRef.current = myGuestSeat;
 	const isMultiGuestStageActive = !isInCoHost1v1 && liveGuests.length > 0;
+	const handleGuestAudioAutoplayBlocked = (0, import_react.useCallback)(() => {
+		setAutoplayBlocked(true);
+	}, []);
 	const { remoteStreamsByUserId: remoteGuestStreamsByUserId, connectionStatesByUserId: remoteGuestConnStates, trackTick: multiGuestTrackTick } = useMultiGuestRtc({
 		enabled: isMultiGuestStageActive && Boolean(activeStream?.id),
 		guests: liveGuests,
@@ -4373,6 +4503,14 @@ var LiveStreamScreen = () => {
 					isVideoOn: true,
 					isMicOn: true,
 					preferredEngine: activeStream.rtcEngine,
+					onLocalStreamReady: (localStream) => {
+						if (cancelled) return;
+						setMyLocalGuestStream(localStream);
+						if (remoteAudioRef.current && !isRemoteAudioMuted) {
+							remoteAudioRef.current.muted = false;
+							remoteAudioRef.current.play().catch(() => {});
+						}
+					},
 					onPublishedEarly: (early) => {
 						if (cancelled) return;
 						setMyLocalGuestStream(early.stream);
@@ -4392,10 +4530,12 @@ var LiveStreamScreen = () => {
 							lastHeartbeatMs: Date.now()
 						});
 					},
-					onReconnected: ({ stream }) => {
+					onReconnected: ({ stream, sfuSessionId, publishedTracks }) => {
 						if (cancelled) return;
 						setMyLocalGuestStream(stream);
 						pushSeatMediaState({
+							...sfuSessionId ? { sfuSessionId } : {},
+							...publishedTracks && publishedTracks.length > 0 ? { publishedTracks } : {},
 							connectionStatus: "connected",
 							lastHeartbeatMs: Date.now()
 						});
@@ -5826,6 +5966,7 @@ var LiveStreamScreen = () => {
 						publishedTracks,
 						isVideoOn: meta?.isVideoOn,
 						isMicOn: meta?.isMicOn,
+						preserveLocalHostStream: Boolean(myGuestSeatRef.current),
 						onConnectionStateChange: (connState) => {
 							if (!isMounted) return;
 							if (connState === "disconnected" || connState === "connecting" || connState === "reconnecting") {
@@ -6120,6 +6261,10 @@ var LiveStreamScreen = () => {
 		setAutoplayBlocked(false);
 		audioManager.unlock();
 		if (activeStream?.id) liveRtcRouter.resumeViewerAudio(activeStream.id);
+		liveGuests.forEach((g) => {
+			if (g.userId !== myEffectiveUid && g.publishStreamId) liveRtcRouter.resumeViewerAudio(g.publishStreamId);
+		});
+		window.dispatchEvent(new CustomEvent("alphamate-unlock-live-audio"));
 		if (remoteVideoRef.current) {
 			remoteVideoRef.current.muted = true;
 			remoteVideoRef.current.play().catch(() => {});
@@ -6132,7 +6277,7 @@ var LiveStreamScreen = () => {
 			partnerAudioRef.current.muted = false;
 			partnerAudioRef.current.play().catch(() => {});
 		}
-		showToast("Host Audio Playing 🔊");
+		showToast(isMultiGuestStageActive ? "Live Audio Playing 🔊" : "Host Audio Playing 🔊");
 	};
 	(0, import_react.useEffect)(() => {
 		if (liveRefreshTick <= 0 || liveRefreshTick === lastHandledRefreshTickRef.current) return;
@@ -6188,7 +6333,14 @@ var LiveStreamScreen = () => {
 	};
 	const handleScreenTouchOrClick = (e) => {
 		if (activeRole === "viewer" && remoteVideoRef.current) remoteVideoRef.current.play().catch(() => {});
-		if (activeRole === "viewer" && remoteAudioRef.current && !isRemoteAudioMuted) remoteAudioRef.current.play().catch(() => setAutoplayBlocked(true));
+		if (activeRole === "viewer" && remoteAudioRef.current && !isRemoteAudioMuted) remoteAudioRef.current.play().then(() => setAutoplayBlocked(false)).catch(() => setAutoplayBlocked(true));
+		if (activeRole === "host" || !isRemoteAudioMuted) {
+			window.dispatchEvent(new CustomEvent("alphamate-unlock-live-audio"));
+			if (isMultiGuestStageActive) liveGuests.forEach((g) => {
+				if (g.userId !== myEffectiveUid && g.publishStreamId) liveRtcRouter.resumeViewerAudio(g.publishStreamId);
+			});
+			if (activeRole === "host" && autoplayBlocked) setAutoplayBlocked(false);
+		}
 		const now = Date.now();
 		if (now - lastTapRef.current < 320) {
 			const clientX = "touches" in e && e.touches[0] ? e.touches[0].clientX : e.clientX;
@@ -6660,6 +6812,7 @@ var LiveStreamScreen = () => {
 		onDoubleClick: (e) => {
 			if (activeRole === "viewer" && remoteVideoRef.current) remoteVideoRef.current.play().catch(() => {});
 			if (activeRole === "viewer" && remoteAudioRef.current && !isRemoteAudioMuted) remoteAudioRef.current.play().then(() => setAutoplayBlocked(false)).catch(() => {});
+			if (activeRole === "host" || !isRemoteAudioMuted) window.dispatchEvent(new CustomEvent("alphamate-unlock-live-audio"));
 			spawnHeart(e.clientX, e.clientY);
 			spawnHeart(e.clientX + 10, e.clientY - 20);
 			if (Date.now() - lastHeartSentAtRef.current > 180) {
@@ -6748,10 +6901,10 @@ var LiveStreamScreen = () => {
 				className: "absolute top-20 right-4 z-30 px-3 py-1 rounded-full bg-rose-600/90 text-white text-[11px] font-black flex items-center gap-1.5 shadow-lg border border-rose-400/40 animate-pulse",
 				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(MicOff, { className: "w-3.5 h-3.5" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: activeRole === "host" ? "Microphone Muted 🔇" : "Host is Muted 🔇" })]
 			}),
-			activeRole === "viewer" && streamStatus === "live" && autoplayBlocked && !isBroadcastEnded && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
+			(activeRole === "viewer" || isMultiGuestStageActive) && streamStatus === "live" && autoplayBlocked && !isBroadcastEnded && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("button", {
 				onClick: handleUnmuteRemoteAudio,
 				className: "absolute top-24 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] border border-white/30 text-white text-xs font-black shadow-2xl flex items-center gap-2 cursor-pointer animate-bounce",
-				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: "Tap to Unmute Host Audio" })]
+				children: [/* @__PURE__ */ (0, import_jsx_runtime.jsx)(Volume2, { className: "w-4 h-4" }), /* @__PURE__ */ (0, import_jsx_runtime.jsx)("span", { children: isMultiGuestStageActive ? "Tap to Enable Live Audio" : "Tap to Unmute Host Audio" })]
 			}),
 			streamStatus === "connecting" && !isBroadcastEnded && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
 				className: "absolute top-20 left-1/2 -translate-x-1/2 z-30 px-3.5 py-1.5 rounded-full bg-black/75 border border-[#A855F7]/40 text-purple-200 text-[11px] font-bold backdrop-blur-md flex items-center gap-2 pointer-events-none",
@@ -7142,7 +7295,8 @@ var LiveStreamScreen = () => {
 					onHostTapEmptySlot: (slotIdx) => {
 						setTargetInviteSlotIndex(slotIdx);
 						setShowMultiGuestPanel(true);
-					}
+					},
+					onGuestAudioAutoplayBlocked: handleGuestAudioAutoplayBlocked
 				})
 			}),
 			activeLiveGuest && !isMultiGuestStageActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {

@@ -137,7 +137,11 @@ class LiveRtcRouter {
         agoraChannelName?: string;
       }) => void;
       onConnectionStateChange?: (state: ConnectionState) => void;
-      onReconnected?: (result: { stream: MediaStream }) => void;
+      onReconnected?: (result: {
+        stream: MediaStream;
+        sfuSessionId?: string;
+        publishedTracks?: LiveRouterPublishedTrack[];
+      }) => void;
     }
   ): Promise<LiveRouterHostResult> {
     const { streamId } = params;
@@ -229,19 +233,26 @@ class LiveRtcRouter {
           event: 'reconnect_success',
           roomId: streamId,
         });
-        params.onReconnected?.({ stream: r.stream });
+        params.onReconnected?.({
+          stream: r.stream,
+          sfuSessionId: r.sfuSessionId,
+          publishedTracks: r.publishedTracks,
+        });
       },
     });
 
     this.startSfuHostStatsTelemetry(streamId);
+
+    const hasLiveVideo = res.stream.getVideoTracks().some((t) => t.readyState === 'live');
+    const hasLiveAudio = res.stream.getAudioTracks().some((t) => t.readyState === 'live');
 
     return {
       stream: res.stream,
       sfuSessionId: res.sfuSessionId,
       publishedTracks: res.publishedTracks,
       rtcEngine: 'cloudflare_sfu',
-      isVideoOn: params.isVideoOn !== false,
-      isMicOn: params.isMicOn !== false,
+      isVideoOn: params.isVideoOn !== false && hasLiveVideo,
+      isMicOn: params.isMicOn !== false && hasLiveAudio,
     };
   }
 
@@ -263,7 +274,11 @@ class LiveRtcRouter {
       agoraChannelName?: string;
     }) => void;
     onConnectionStateChange?: (state: ConnectionState) => void;
-    onReconnected?: (result: { stream: MediaStream }) => void;
+    onReconnected?: (result: {
+      stream: MediaStream;
+      sfuSessionId?: string;
+      publishedTracks?: LiveRouterPublishedTrack[];
+    }) => void;
   }): Promise<LiveRouterHostResult> {
     const targetEngine =
       params.preferredEngine || rtcEngineManager.resolveEngineForNewSession('live');

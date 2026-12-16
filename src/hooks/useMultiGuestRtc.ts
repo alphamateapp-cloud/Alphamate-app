@@ -8,6 +8,8 @@ interface SubscribedEntry {
   sessionKey: string;
   userId: string;
   cancelled: boolean;
+  retryTimer: ReturnType<typeof setTimeout> | null;
+  retryCount: number;
 }
 
 export interface MultiGuestRtcResult {
@@ -25,7 +27,8 @@ export interface MultiGuestRtcResult {
  * - Never subscribes to the local user's own `publishStreamId` (prevents audio echo/feedback).
  * - Automatically cleans up stale subscriptions when a Guest leaves, is removed, or reconnects
  *   with a new SFU session ID.
- * - One Guest's network failure stays completely isolated to that Guest's tile.
+ * - Automatically retries transient subscribe failures (e.g., Guest ICE handshake still completing)
+ *   and listens for late-arriving audio/video tracks so Host, Guests, and Audience always hear each other.
  */
 export function useMultiGuestRtc(params: {
   enabled: boolean;
@@ -41,6 +44,24 @@ export function useMultiGuestRtc(params: {
 
   const activeSubsRef = useRef<Map<string, SubscribedEntry>>(new Map());
 
+  // Listen for late-arriving WebRTC tracks (e.g., Guest audio arriving right after video or after SFU reconnect)
+  useEffect(() => {
+    if (!enabled) return;
+    const handleRemoteTrack = (e: Event) => {
+      const detail = (e as CustomEvent).detail;
+      if (!detail || !detail.streamId || !detail.stream) return;
+      for (const [userId, entry] of activeSubsRef.current.entries()) {
+        if (!entry.cancelled && entry.publishStreamId === detail.streamId) {
+          setRemoteStreamsByUserId((prev) => ({ ...prev, [userId]: detail.stream }));
+          setTrackTick((t) => t + 1);
+          break;
+        }
+      }
+    };
+    window.addEventListener('alphamate-live-remote-track', handleRemoteTrack);
+    return () => window.removeEventListener('alphamate-live-remote-track', handleRemoteTrack);
+  }, [enabled]);
+
   useEffect(() => {
     if (!enabled) {
       // Tear down all active guest subscriptions cleanly
@@ -48,6 +69,10 @@ export function useMultiGuestRtc(params: {
       activeSubsRef.current.clear();
       entries.forEach((entry) => {
         entry.cancelled = true;
+        if (entry.retryTimer) {
+          clearTimeout(entry.retryTimer);
+          entry.retryTimer = null;
+        }
         void liveRtcRouter.unsubscribeFromRemoteBroadcast(entry.publishStreamId).catch(() => {});
       });
       setRemoteStreamsByUserId({});
@@ -68,9 +93,10 @@ export function useMultiGuestRtc(params: {
       const hasSfu = Boolean(guest.sfuSessionId && guest.publishedTracks && guest.publishedTracks.length > 0);
       if (!hasAgora && !hasSfu) return;
 
-      const sessionKey = `${guest.publishStreamId}|${guest.rtcEngine || ''}|${guest.sfuSessionId || ''}|${
-        guest.publishedTracks?.length || 0
-      }`;
+      const trackSig = (guest.publishedTracks || [])
+        .map((t) => `${t.kind}:${t.trackName}`)
+        .join(',');
+      const sessionKey = `${guest.publishStreamId}|${guest.rtcEngine || ''}|${guest.sfuSessionId || ''}|${trackSig}`;
       desiredByUserId.set(guest.userId, { guest, sessionKey });
     });
 
@@ -80,6 +106,10 @@ export function useMultiGuestRtc(params: {
       const desired = desiredByUserId.get(userId);
       if (!desired || desired.sessionKey !== entry.sessionKey) {
         entry.cancelled = true;
+        if (entry.retryTimer) {
+          clearTimeout(entry.retryTimer);
+          entry.retryTimer = null;
+        }
         toRemove.push(userId);
         void liveRtcRouter.unsubscribeFromRemoteBroadcast(entry.publishStreamId).catch(() => {});
       }
@@ -111,18 +141,10 @@ export function useMultiGuestRtc(params: {
       });
     }
 
-    // 2. Subscribe to newly ready guests
-    desiredByUserId.forEach(({ guest, sessionKey }, userId) => {
-      if (activeSubsRef.current.has(userId)) return;
-
-      const entry: SubscribedEntry = {
-        publishStreamId: guest.publishStreamId,
-        sessionKey,
-        userId,
-        cancelled: false,
-      };
-      activeSubsRef.current.set(userId, entry);
-
+    // 2. Subscribe to newly ready guests (with automatic retry if Guest ICE handshake is still finishing)
+    const startGuestSubscribe = (guest: LiveGuestSeat, entry: SubscribedEntry) => {
+      if (entry.cancelled) return;
+      const userId = guest.userId;
       setConnectionStatesByUserId((prev) => ({ ...prev, [userId]: 'connecting' }));
 
       liveRtcRouter
@@ -142,6 +164,9 @@ export function useMultiGuestRtc(params: {
             preserveLocalHostStream: true,
             onConnectionStateChange: (state) => {
               if (entry.cancelled) return;
+              if (state === 'connected') {
+                entry.retryCount = 0;
+              }
               setConnectionStatesByUserId((prev) =>
                 prev[userId] === state ? prev : { ...prev, [userId]: state }
               );
@@ -163,6 +188,7 @@ export function useMultiGuestRtc(params: {
             void liveRtcRouter.unsubscribeFromRemoteBroadcast(guest.publishStreamId).catch(() => {});
             return;
           }
+          entry.retryCount = 0;
           setRemoteStreamsByUserId((prev) => ({ ...prev, [userId]: res.stream }));
           setConnectionStatesByUserId((prev) => ({ ...prev, [userId]: 'connected' }));
           setTrackTick((t) => t + 1);
@@ -170,10 +196,37 @@ export function useMultiGuestRtc(params: {
         .catch((err) => {
           if (entry.cancelled) return;
           console.warn(`[MultiGuestRTC] Failed to subscribe to guest ${guest.displayName}:`, err);
-          setConnectionStatesByUserId((prev) => ({ ...prev, [userId]: 'failed' }));
-          // Allow clean retry if guest refreshes session metadata
-          activeSubsRef.current.delete(userId);
+          if (entry.retryCount < 6) {
+            entry.retryCount += 1;
+            const delayMs = Math.min(4500, 1200 * entry.retryCount);
+            setConnectionStatesByUserId((prev) => ({ ...prev, [userId]: 'reconnecting' }));
+            entry.retryTimer = setTimeout(() => {
+              entry.retryTimer = null;
+              if (entry.cancelled || activeSubsRef.current.get(userId) !== entry) return;
+              startGuestSubscribe(guest, entry);
+            }, delayMs);
+          } else {
+            setConnectionStatesByUserId((prev) => ({ ...prev, [userId]: 'failed' }));
+            if (activeSubsRef.current.get(userId) === entry) {
+              activeSubsRef.current.delete(userId);
+            }
+          }
         });
+    };
+
+    desiredByUserId.forEach(({ guest, sessionKey }, userId) => {
+      if (activeSubsRef.current.has(userId)) return;
+
+      const entry: SubscribedEntry = {
+        publishStreamId: guest.publishStreamId,
+        sessionKey,
+        userId,
+        cancelled: false,
+        retryTimer: null,
+        retryCount: 0,
+      };
+      activeSubsRef.current.set(userId, entry);
+      startGuestSubscribe(guest, entry);
     });
   }, [enabled, guests, currentUserId]);
 
@@ -184,6 +237,10 @@ export function useMultiGuestRtc(params: {
       activeSubsRef.current.clear();
       entries.forEach((entry) => {
         entry.cancelled = true;
+        if (entry.retryTimer) {
+          clearTimeout(entry.retryTimer);
+          entry.retryTimer = null;
+        }
         void liveRtcRouter.unsubscribeFromRemoteBroadcast(entry.publishStreamId).catch(() => {});
       });
     };

@@ -93,6 +93,7 @@ interface ViewerSfuSession {
   isClosed?: boolean;
   onConnectionStateChange?: (state: ConnectionState) => void;
   onStreamReconnected?: (stream: MediaStream) => void;
+  onTrackAdded?: (track: MediaStreamTrack, stream: MediaStream) => void;
 }
 
 export interface PartyParticipantProfile {
@@ -1872,8 +1873,8 @@ class RealtimeSfuStreamingEngine {
 
       const suffix = Date.now().toString(36);
       const tracksToPublish: Array<{ track: MediaStreamTrack; trackName: string }> = [];
-      if (videoTrack) tracksToPublish.push({ track: videoTrack, trackName: `${streamId}-video-${suffix}` });
       if (audioTrack) tracksToPublish.push({ track: audioTrack, trackName: `${streamId}-audio-${suffix}` });
+      if (videoTrack) tracksToPublish.push({ track: videoTrack, trackName: `${streamId}-video-${suffix}` });
 
       const publishedTracks = await this.publishTracksOnSession(newSfuSessionId, newPc, tracksToPublish, stream);
       await this.waitForPeerConnected(newPc, 15000);
@@ -2001,7 +2002,9 @@ class RealtimeSfuStreamingEngine {
       newPc = new RTCPeerConnection(this.getRtcConfiguration());
 
       let tracksReceived = 0;
+      const expectedTrackCount = Math.min(2, publishedTracks.length);
       let resolveTrackWaiter: (() => void) | null = null;
+      let firstTrackSettleTimer: ReturnType<typeof setTimeout> | null = null;
       const firstTrackPromise = new Promise<void>((resolve) => {
         resolveTrackWaiter = resolve;
       });
@@ -2009,11 +2012,42 @@ class RealtimeSfuStreamingEngine {
       newPc.ontrack = (event) => {
         const track = event.track;
         if (!track) return;
+        track.enabled = true;
+        try {
+          const receiver = event.receiver as any;
+          if (receiver && 'playoutDelayHint' in receiver) {
+            receiver.playoutDelayHint = 0.05;
+          }
+          if (receiver && 'jitterBufferTarget' in receiver) {
+            receiver.jitterBufferTarget = 50;
+          }
+        } catch {
+          // ignore unsupported browser hint
+        }
         if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
           remoteStream.addTrack(track);
         }
         tracksReceived += 1;
-        resolveTrackWaiter?.();
+        existing.onTrackAdded?.(track, remoteStream);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('alphamate-live-remote-track', {
+              detail: { streamId, stream: remoteStream, track },
+            })
+          );
+        }
+        if (remoteStream.getTracks().length >= expectedTrackCount) {
+          if (firstTrackSettleTimer) {
+            clearTimeout(firstTrackSettleTimer);
+            firstTrackSettleTimer = null;
+          }
+          resolveTrackWaiter?.();
+        } else if (!firstTrackSettleTimer) {
+          firstTrackSettleTimer = setTimeout(() => {
+            firstTrackSettleTimer = null;
+            resolveTrackWaiter?.();
+          }, 1200);
+        }
       };
 
       const assigned = await this.subscribeTracksOnSession(
@@ -2041,6 +2075,11 @@ class RealtimeSfuStreamingEngine {
           ),
         ]),
       ]);
+
+      if (firstTrackSettleTimer) {
+        clearTimeout(firstTrackSettleTimer);
+        firstTrackSettleTimer = null;
+      }
 
       if (existing.isClosed || this.viewerSfuSessions.get(streamId) !== existing) {
         newPc.close();
@@ -2467,8 +2506,8 @@ class RealtimeSfuStreamingEngine {
 
           const suffix = `${Date.now().toString(36)}${publishAttempt > 0 ? 'r' : ''}`;
           const tracksToPublish: Array<{ track: MediaStreamTrack; trackName: string }> = [];
-          if (videoTrack) tracksToPublish.push({ track: videoTrack, trackName: `${streamId}-video-${suffix}` });
           if (audioTrack) tracksToPublish.push({ track: audioTrack, trackName: `${streamId}-audio-${suffix}` });
+          if (videoTrack) tracksToPublish.push({ track: videoTrack, trackName: `${streamId}-video-${suffix}` });
 
           publishedTracks = await this.publishTracksOnSession(sfuSessionId, pc, tracksToPublish, stream);
           if (onPublishedEarly) {
@@ -2810,7 +2849,7 @@ class RealtimeSfuStreamingEngine {
     onStateUpdate?: (state: BroadcastState) => void
   ): Promise<{ stream: MediaStream; isVideoOn: boolean; isMicOn: boolean; viewerSessionId: string }> {
     return this.enqueueSessionOp(`viewer-lifecycle:${streamId}`, async () => {
-    if (!options?.preserveLocalHostStream) {
+    if (!options?.preserveLocalHostStream && this.hostSfuSessions.size === 0) {
       this.stopLocalMediaStream();
     }
     await this.unsubscribeFromRemoteBroadcast(streamId);
@@ -2941,6 +2980,7 @@ class RealtimeSfuStreamingEngine {
         isClosed: false,
         onConnectionStateChange: options.onConnectionStateChange,
         onStreamReconnected: options.onStreamReconnected,
+        onTrackAdded: options.onTrackAdded,
       };
       this.viewerSfuSessions.set(streamId, viewerSessionObj);
       this.monitorPeerConnection(`viewer:${streamId}`, pc, {

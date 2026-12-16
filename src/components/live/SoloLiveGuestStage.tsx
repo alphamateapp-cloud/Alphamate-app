@@ -56,6 +56,7 @@ export interface SoloLiveGuestStageProps {
   onHostManageGuest: (guest: LiveGuestSeat) => void;
   onHostRemoveSpotlight: (guest: LiveGuestSeat) => void;
   onHostTapEmptySlot: (slotIndex: number) => void;
+  onGuestAudioAutoplayBlocked?: () => void;
 }
 
 interface ParticipantTileData {
@@ -98,6 +99,7 @@ const ParticipantVideoTile: React.FC<{
   onTapGift: () => void;
   onTapTile: () => void;
   onHostRemoveSpotlight?: () => void;
+  onGuestAudioAutoplayBlocked?: () => void;
 }> = React.memo(
   ({
     tile,
@@ -108,6 +110,7 @@ const ParticipantVideoTile: React.FC<{
     onTapGift,
     onTapTile,
     onHostRemoveSpotlight,
+    onGuestAudioAutoplayBlocked,
   }) => {
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
@@ -155,26 +158,103 @@ const ParticipantVideoTile: React.FC<{
       }
     }, [tile.mediaStream, tile.isLocalSelf, showVideo, trackTick]);
 
-    // Dedicated remote audio element for remote Guests (never plays local self or Host, since Host audio is handled by Solo Live viewer engine)
+    // Dedicated remote audio element for remote Guests (never plays local self or Host, since Host audio is handled by Solo Live viewer engine).
+    // Always uses a dedicated audio-only MediaStream keyed by live audio track IDs so Chrome Android / WebView
+    // never stays silent when an audio track arrives after the video track on the same mutated WebRTC MediaStream.
     const shouldPlayRemoteGuestAudio =
       !tile.isHost && !tile.isLocalSelf && Boolean(tile.mediaStream) && tile.isMicOn && !tile.hostMicLocked;
 
     useEffect(() => {
       const audioEl = audioRef.current;
+      const source = tile.mediaStream;
       if (!audioEl) return;
-      if (shouldPlayRemoteGuestAudio && tile.mediaStream) {
-        if (audioEl.srcObject !== tile.mediaStream) {
-          audioEl.srcObject = tile.mediaStream;
+
+      if (!shouldPlayRemoteGuestAudio || !source) {
+        audioEl.muted = true;
+        audioEl.pause();
+        audioEl.srcObject = null;
+        audioEl.dataset.attachedAudioSig = '';
+        return;
+      }
+
+      const syncAudioTracks = () => {
+        const liveAudioTracks = source
+          .getAudioTracks()
+          .filter((t) => t.readyState === 'live');
+        liveAudioTracks.forEach((t) => {
+          t.enabled = true;
+        });
+        const audioSig = liveAudioTracks.map((t) => t.id).join(',');
+        const prevSig = audioEl.dataset.attachedAudioSig || '';
+        if (liveAudioTracks.length > 0 && (prevSig !== audioSig || !audioEl.srcObject)) {
+          audioEl.srcObject = new MediaStream(liveAudioTracks);
+          audioEl.dataset.attachedAudioSig = audioSig;
         }
+        audioEl.autoplay = true;
         audioEl.muted = isRoomAudioMuted;
         audioEl.volume = 1.0;
+        return liveAudioTracks.length > 0;
+      };
+
+      const attemptPlay = () => {
+        if (isRoomAudioMuted) return;
+        const hasAudio = syncAudioTracks();
+        if (!hasAudio) return;
+        audioEl.muted = false;
+        audioEl.volume = 1.0;
         const p = audioEl.play();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
-      } else {
-        audioEl.muted = true;
-        audioEl.srcObject = null;
-      }
-    }, [shouldPlayRemoteGuestAudio, tile.mediaStream, isRoomAudioMuted, trackTick]);
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            onGuestAudioAutoplayBlocked?.();
+          });
+        }
+      };
+
+      const onAddTrack = () => {
+        syncAudioTracks();
+        attemptPlay();
+      };
+
+      const onUnlockGesture = () => {
+        if (isRoomAudioMuted) return;
+        if (audioEl.paused || !audioEl.srcObject) {
+          attemptPlay();
+        }
+      };
+
+      syncAudioTracks();
+      const tracks = source.getAudioTracks();
+      tracks.forEach((t) => t.addEventListener('unmute', attemptPlay));
+      source.addEventListener('addtrack', onAddTrack);
+      audioEl.addEventListener('canplay', attemptPlay);
+      window.addEventListener('alphamate-unlock-live-audio', onUnlockGesture);
+      window.addEventListener('pointerdown', onUnlockGesture, { passive: true });
+      window.addEventListener('touchstart', onUnlockGesture, { passive: true });
+      window.addEventListener('click', onUnlockGesture, { passive: true });
+      attemptPlay();
+
+      return () => {
+        source.removeEventListener('addtrack', onAddTrack);
+        tracks.forEach((t) => t.removeEventListener('unmute', attemptPlay));
+        audioEl.removeEventListener('canplay', attemptPlay);
+        window.removeEventListener('alphamate-unlock-live-audio', onUnlockGesture);
+        window.removeEventListener('pointerdown', onUnlockGesture);
+        window.removeEventListener('touchstart', onUnlockGesture);
+        window.removeEventListener('click', onUnlockGesture);
+      };
+    }, [shouldPlayRemoteGuestAudio, tile.mediaStream, isRoomAudioMuted, trackTick, onGuestAudioAutoplayBlocked]);
+
+    // Ensure audio element is stopped cleanly on tile unmount
+    useEffect(() => {
+      return () => {
+        const audioEl = audioRef.current;
+        if (audioEl) {
+          audioEl.pause();
+          audioEl.srcObject = null;
+          audioEl.dataset.attachedAudioSig = '';
+        }
+      };
+    }, []);
 
     const isCompact = variant === 'compact';
     const isMain = variant === 'main';
@@ -193,9 +273,16 @@ const ParticipantVideoTile: React.FC<{
             : 'ring-1 ring-white/15'
         }`}
       >
-        {/* Remote Guest Audio Channel (hidden) */}
+        {/* Remote Guest Audio Channel (1x1 invisible element instead of display:none so Android WebView never suppresses audio) */}
         {!tile.isHost && !tile.isLocalSelf && (
-          <audio ref={audioRef} autoPlay playsInline className="hidden" />
+          <audio
+            ref={audioRef}
+            autoPlay
+            playsInline
+            preload="auto"
+            className="fixed w-px h-px opacity-0 pointer-events-none"
+            aria-hidden="true"
+          />
         )}
 
         {/* Live Video Stream OR Camera-OFF HD Avatar Fallback */}
@@ -467,6 +554,7 @@ export const SoloLiveGuestStage: React.FC<SoloLiveGuestStageProps> = ({
   onHostManageGuest,
   onHostRemoveSpotlight,
   onHostTapEmptySlot,
+  onGuestAudioAutoplayBlocked,
 }) => {
   const hostTile: ParticipantTileData = {
     id: hostUser.id,
@@ -589,6 +677,7 @@ export const SoloLiveGuestStage: React.FC<SoloLiveGuestStageProps> = ({
             onHostRemoveSpotlight={
               mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat!) : undefined
             }
+            onGuestAudioAutoplayBlocked={onGuestAudioAutoplayBlocked}
           />
           <ParticipantVideoTile
             tile={secondaryTiles[0]}
@@ -598,6 +687,7 @@ export const SoloLiveGuestStage: React.FC<SoloLiveGuestStageProps> = ({
             isCurrentUserHost={isCurrentUserHost}
             onTapGift={() => handleGiftTap(secondaryTiles[0])}
             onTapTile={() => handleTileTap(secondaryTiles[0])}
+            onGuestAudioAutoplayBlocked={onGuestAudioAutoplayBlocked}
           />
         </div>
       )}
@@ -617,6 +707,7 @@ export const SoloLiveGuestStage: React.FC<SoloLiveGuestStageProps> = ({
               onHostRemoveSpotlight={
                 mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat!) : undefined
               }
+              onGuestAudioAutoplayBlocked={onGuestAudioAutoplayBlocked}
             />
           </div>
           <div className="col-span-5 h-full min-h-0 grid grid-rows-2 gap-1.5">
@@ -630,6 +721,7 @@ export const SoloLiveGuestStage: React.FC<SoloLiveGuestStageProps> = ({
                   isCurrentUserHost={isCurrentUserHost}
                   onTapGift={() => handleGiftTap(tile)}
                   onTapTile={() => handleTileTap(tile)}
+                  onGuestAudioAutoplayBlocked={onGuestAudioAutoplayBlocked}
                 />
               </div>
             ))}
@@ -655,6 +747,7 @@ export const SoloLiveGuestStage: React.FC<SoloLiveGuestStageProps> = ({
                     ? () => onHostRemoveSpotlight(tile.guestSeat!)
                     : undefined
                 }
+                onGuestAudioAutoplayBlocked={onGuestAudioAutoplayBlocked}
               />
             </div>
           ))}
@@ -677,6 +770,7 @@ export const SoloLiveGuestStage: React.FC<SoloLiveGuestStageProps> = ({
               onHostRemoveSpotlight={
                 mainTile.guestSeat ? () => onHostRemoveSpotlight(mainTile.guestSeat!) : undefined
               }
+              onGuestAudioAutoplayBlocked={onGuestAudioAutoplayBlocked}
             />
           </div>
 
@@ -695,6 +789,7 @@ export const SoloLiveGuestStage: React.FC<SoloLiveGuestStageProps> = ({
                       isCurrentUserHost={isCurrentUserHost}
                       onTapGift={() => handleGiftTap(occupiedTile)}
                       onTapTile={() => handleTileTap(occupiedTile)}
+                      onGuestAudioAutoplayBlocked={onGuestAudioAutoplayBlocked}
                     />
                   </div>
                 );

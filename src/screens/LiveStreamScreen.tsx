@@ -830,7 +830,12 @@ export const LiveStreamScreen: React.FC = () => {
     () => (!isHost ? liveGuests.find((g) => g.userId === myEffectiveUid) || null : null),
     [isHost, liveGuests, myEffectiveUid]
   );
+  const myGuestSeatRef = useRef(myGuestSeat);
+  myGuestSeatRef.current = myGuestSeat;
   const isMultiGuestStageActive = !isInCoHost1v1 && liveGuests.length > 0;
+  const handleGuestAudioAutoplayBlocked = useCallback(() => {
+    setAutoplayBlocked(true);
+  }, []);
 
   // Concurrent isolated RTC subscriptions for up to 8 Solo Live Guests
   const {
@@ -991,6 +996,15 @@ export const LiveStreamScreen: React.FC = () => {
           isVideoOn: true,
           isMicOn: true,
           preferredEngine: activeStream.rtcEngine,
+          onLocalStreamReady: (localStream) => {
+            if (cancelled) return;
+            setMyLocalGuestStream(localStream);
+            // Acquiring mic on Android switches audio hardware to voice-call mode; ensure Host voice stays playing
+            if (remoteAudioRef.current && !isRemoteAudioMuted) {
+              remoteAudioRef.current.muted = false;
+              remoteAudioRef.current.play().catch(() => {});
+            }
+          },
           onPublishedEarly: (early) => {
             if (cancelled) return;
             setMyLocalGuestStream(early.stream);
@@ -1015,10 +1029,12 @@ export const LiveStreamScreen: React.FC = () => {
               lastHeartbeatMs: Date.now(),
             });
           },
-          onReconnected: ({ stream }) => {
+          onReconnected: ({ stream, sfuSessionId, publishedTracks }) => {
             if (cancelled) return;
             setMyLocalGuestStream(stream);
             pushSeatMediaState({
+              ...(sfuSessionId ? { sfuSessionId } : {}),
+              ...(publishedTracks && publishedTracks.length > 0 ? { publishedTracks } : {}),
               connectionStatus: 'connected',
               lastHeartbeatMs: Date.now(),
             });
@@ -2814,6 +2830,7 @@ export const LiveStreamScreen: React.FC = () => {
               publishedTracks,
               isVideoOn: meta?.isVideoOn,
               isMicOn: meta?.isMicOn,
+              preserveLocalHostStream: Boolean(myGuestSeatRef.current),
               onConnectionStateChange: (connState) => {
                 if (!isMounted) return;
                 if (connState === 'disconnected' || connState === 'connecting' || connState === 'reconnecting') {
@@ -3204,13 +3221,19 @@ export const LiveStreamScreen: React.FC = () => {
     if (activeStream?.id) {
       liveRtcRouter.resumeViewerAudio(activeStream.id);
     }
+    liveGuests.forEach((g) => {
+      if (g.userId !== myEffectiveUid && g.publishStreamId) {
+        liveRtcRouter.resumeViewerAudio(g.publishStreamId);
+      }
+    });
+    window.dispatchEvent(new CustomEvent('alphamate-unlock-live-audio'));
     if (remoteVideoRef.current) {
       remoteVideoRef.current.muted = true; // audio is rendered by the dedicated audio element
       remoteVideoRef.current.play().catch(() => {});
     }
     if (remoteAudioRef.current) { remoteAudioRef.current.muted = false; remoteAudioRef.current.play().catch(() => setAutoplayBlocked(true)); }
     if (partnerAudioRef.current) { partnerAudioRef.current.muted = false; partnerAudioRef.current.play().catch(() => {}); }
-    showToast('Host Audio Playing 🔊');
+    showToast(isMultiGuestStageActive ? 'Live Audio Playing 🔊' : 'Host Audio Playing 🔊');
   };
 
   // Trigger scoped SFU & media recovery when user refreshes the active Live Broadcast
@@ -3270,12 +3293,25 @@ export const LiveStreamScreen: React.FC = () => {
 
   // Double tap handler on entire screen (allowed for both host and viewers)
   const handleScreenTouchOrClick = (e: React.MouseEvent | React.TouchEvent) => {
-    // Resume viewer audio playback on user touch if paused by browser autoplay policy
+    // Resume Host + Guest audio playback on user touch if paused by browser autoplay policy
     if (activeRole === 'viewer' && remoteVideoRef.current) {
       remoteVideoRef.current.play().catch(() => {});
     }
     if (activeRole === 'viewer' && remoteAudioRef.current && !isRemoteAudioMuted) {
-      remoteAudioRef.current.play().catch(() => setAutoplayBlocked(true));
+      remoteAudioRef.current.play().then(() => setAutoplayBlocked(false)).catch(() => setAutoplayBlocked(true));
+    }
+    if (activeRole === 'host' || !isRemoteAudioMuted) {
+      window.dispatchEvent(new CustomEvent('alphamate-unlock-live-audio'));
+      if (isMultiGuestStageActive) {
+        liveGuests.forEach((g) => {
+          if (g.userId !== myEffectiveUid && g.publishStreamId) {
+            liveRtcRouter.resumeViewerAudio(g.publishStreamId);
+          }
+        });
+      }
+      if (activeRole === 'host' && autoplayBlocked) {
+        setAutoplayBlocked(false);
+      }
     }
 
     const now = Date.now();
@@ -3966,6 +4002,9 @@ export const LiveStreamScreen: React.FC = () => {
         if (activeRole === 'viewer' && remoteAudioRef.current && !isRemoteAudioMuted) {
           remoteAudioRef.current.play().then(() => setAutoplayBlocked(false)).catch(() => {});
         }
+        if (activeRole === 'host' || !isRemoteAudioMuted) {
+          window.dispatchEvent(new CustomEvent('alphamate-unlock-live-audio'));
+        }
         spawnHeart(e.clientX, e.clientY);
         spawnHeart(e.clientX + 10, e.clientY - 20);
         if (Date.now() - lastHeartSentAtRef.current > 180) {
@@ -4119,14 +4158,14 @@ export const LiveStreamScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Viewer Autoplay Unmute Prompt */}
-      {activeRole === 'viewer' && streamStatus === 'live' && autoplayBlocked && !isBroadcastEnded && (
+      {/* Live Audio Autoplay Unmute Prompt (Audience + Host listening to Guests) */}
+      {(activeRole === 'viewer' || isMultiGuestStageActive) && streamStatus === 'live' && autoplayBlocked && !isBroadcastEnded && (
         <button
           onClick={handleUnmuteRemoteAudio}
           className="absolute top-24 left-1/2 -translate-x-1/2 z-40 px-4 py-2 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] border border-white/30 text-white text-xs font-black shadow-2xl flex items-center gap-2 cursor-pointer animate-bounce"
         >
           <Volume2 className="w-4 h-4" />
-          <span>Tap to Unmute Host Audio</span>
+          <span>{isMultiGuestStageActive ? 'Tap to Enable Live Audio' : 'Tap to Unmute Host Audio'}</span>
         </button>
       )}
 
@@ -4607,6 +4646,7 @@ export const LiveStreamScreen: React.FC = () => {
               setTargetInviteSlotIndex(slotIdx);
               setShowMultiGuestPanel(true);
             }}
+            onGuestAudioAutoplayBlocked={handleGuestAudioAutoplayBlocked}
           />
         </div>
       )}
