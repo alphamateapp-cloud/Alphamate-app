@@ -9,7 +9,6 @@ import { CameraFilterOverlay } from '../components/stream/CameraFilterOverlay';
 import {
   DEFAULT_LIVE_BEAUTY_CONFIG,
   LiveBeautyPipeline,
-  ensurePortraitCameraTrack,
   isBeautyConfigActive,
   type LiveBeautyConfig,
 } from '../services/liveBeautyEngine';
@@ -1381,20 +1380,53 @@ export const LiveStreamScreen: React.FC = () => {
   }, [liveStageRecipients]);
 
   // Safe Android/WebView video surface helpers: wait for laid-out/connected DOM before attaching
-  // srcObject and always detach/clear decoders before releasing MediaStreamTracks.
+  // srcObject, refresh whenever a new live video track arrives on an existing MediaStream (fixes
+  // Chrome Android black-video bug when remote video arrives after audio), and skip redundant
+  // play() calls on already-playing streams to keep Host preview 100% zero-lag.
   const attachStreamToVideoSafely = useCallback(
-    (videoEl: HTMLVideoElement | null, stream: MediaStream | null, muted: boolean = true) => {
+    (
+      videoEl: HTMLVideoElement | null,
+      stream: MediaStream | null,
+      muted: boolean = true,
+      videoOnly: boolean = false
+    ) => {
       if (!videoEl || !stream || !videoEl.isConnected) return;
       const apply = () => {
         if (!videoEl.isConnected) return;
         try {
-          if (videoEl.srcObject !== stream) {
-            videoEl.srcObject = stream;
+          const liveVideoTracks = stream
+            .getVideoTracks()
+            .filter((t) => t.readyState === 'live');
+          const videoSig = liveVideoTracks.map((t) => t.id).join(',');
+          const prevSig = videoEl.dataset.attachedVideoSig || '';
+
+          if (videoOnly && liveVideoTracks.length > 0) {
+            if (prevSig !== videoSig || !videoEl.srcObject) {
+              videoEl.srcObject = new MediaStream(liveVideoTracks);
+              videoEl.dataset.attachedVideoSig = videoSig;
+            }
+            liveVideoTracks.forEach((track) => {
+              if (!track.onunmute) {
+                track.onunmute = () => {
+                  if (videoEl.isConnected && videoEl.paused) {
+                    videoEl.play().catch(() => {});
+                  }
+                };
+              }
+            });
+          } else {
+            if (videoEl.srcObject !== stream || (videoSig && prevSig !== videoSig)) {
+              videoEl.srcObject = stream;
+              videoEl.dataset.attachedVideoSig = videoSig;
+            }
           }
+
           videoEl.muted = muted;
-          const playPromise = videoEl.play();
-          if (playPromise && typeof playPromise.catch === 'function') {
-            playPromise.catch(() => {});
+          if (videoEl.paused || videoEl.readyState < 2) {
+            const playPromise = videoEl.play();
+            if (playPromise && typeof playPromise.catch === 'function') {
+              playPromise.catch(() => {});
+            }
           }
         } catch {
           // Ignore transient WebView media attach race
@@ -1416,6 +1448,7 @@ export const LiveStreamScreen: React.FC = () => {
       if (videoEl.srcObject !== null) {
         videoEl.srcObject = null;
       }
+      videoEl.dataset.attachedVideoSig = '';
       videoEl.removeAttribute('src');
       videoEl.load();
     } catch {
@@ -1427,35 +1460,16 @@ export const LiveStreamScreen: React.FC = () => {
   const isCameraActive = activeRole === 'host' ? isHostVideoOn : isRemoteVideoOn;
   const isMicActive = activeRole === 'host' ? isHostMicOn : isRemoteMicOn;
 
-  const portraitCheckedTrackIdRef = useRef<string | null>(null);
-
   // Reset beauty & zoom whenever a new Solo Live session opens so camera always starts in straight Normal full-screen mode
   useEffect(() => {
     setBeautyConfig({ ...DEFAULT_LIVE_BEAUTY_CONFIG });
     setIsComparingOriginal(false);
     setBeautyMediaStream(null);
     beautyPublishedTrackIdRef.current = null;
-    portraitCheckedTrackIdRef.current = null;
     if (beautyPipelineRef.current) {
       beautyPipelineRef.current.stop();
     }
   }, [activeStream?.id]);
-
-  // Post-decode portrait check: if a portrait phone actually decoded a landscape camera frame
-  // (e.g. 960x720 instead of 720x960), enforce strictly-portrait constraints once per track.
-  const handleHostVideoMetadata = useCallback((el: HTMLVideoElement | null) => {
-    if (!el || !el.videoWidth || !el.videoHeight) return;
-    const isPortraitViewport =
-      Capacitor.isNativePlatform() ||
-      (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
-    if (!isPortraitViewport || el.videoWidth <= el.videoHeight) return;
-    const rawStream = localHostStreamRef.current;
-    const rawTrack = rawStream?.getVideoTracks()?.[0];
-    if (!rawTrack || rawTrack.readyState !== 'live') return;
-    if (portraitCheckedTrackIdRef.current === rawTrack.id) return;
-    portraitCheckedTrackIdRef.current = rawTrack.id;
-    void ensurePortraitCameraTrack(rawTrack).catch(() => {});
-  }, []);
 
   // Real-time GPU Beauty & Camera Zoom Pipeline (zero overhead when Normal + 1.0x; publishes live to viewers when active)
   useEffect(() => {
@@ -1540,14 +1554,14 @@ export const LiveStreamScreen: React.FC = () => {
   useEffect(() => {
     const activeViewerStream = remoteMediaStream || remoteStreamRef.current;
     if (activeRole === 'viewer' && isRemoteVideoOn && remoteVideoRef.current && activeViewerStream) {
-      attachStreamToVideoSafely(remoteVideoRef.current, activeViewerStream, true);
+      attachStreamToVideoSafely(remoteVideoRef.current, activeViewerStream, true, true);
     }
     const hostDisplayStream = beautyMediaStream || localHostStreamRef.current;
     if (activeRole === 'host' && isHostVideoOn && hostVideoRef.current && hostDisplayStream) {
-      attachStreamToVideoSafely(hostVideoRef.current, hostDisplayStream, true);
+      attachStreamToVideoSafely(hostVideoRef.current, hostDisplayStream, true, false);
     }
     if (isInCoHost1v1 && partnerIsVideoOn && partnerVideoRef.current && (partnerMediaStream || partnerStreamRef.current)) {
-      attachStreamToVideoSafely(partnerVideoRef.current, partnerMediaStream || partnerStreamRef.current, true);
+      attachStreamToVideoSafely(partnerVideoRef.current, partnerMediaStream || partnerStreamRef.current, true, true);
     }
   }, [
     activeRole,
@@ -1636,7 +1650,7 @@ export const LiveStreamScreen: React.FC = () => {
       audioEl.pause();
       audioEl.srcObject = null;
     };
-  }, [activeRole, activeStream?.id, isRemoteAudioMuted, remoteMediaStream, remoteTrackTick, streamStatus]);
+  }, [activeRole, activeStream?.id, isRemoteAudioMuted, remoteMediaStream, remoteTrackTick]);
 
   // =========================================================================
   // 1v1 CO-HOST & PK REAL-TIME ENGINE (DUAL VIDEO + DUAL AUDIO FOR HOSTS & VIEWERS)
@@ -2768,6 +2782,9 @@ export const LiveStreamScreen: React.FC = () => {
       subscribedSfuKeyRef.current = null;
       remoteStreamRef.current = null;
 
+      let viewerAutoRetryTimer: ReturnType<typeof setTimeout> | null = null;
+      let viewerRetryCount = 0;
+
       const attemptViewerSubscribe = async (sfuSessionId: string, publishedTracks: any[], meta?: any) => {
         const inferredEngine =
           meta?.rtcEngine === 'agora' ||
@@ -2780,6 +2797,10 @@ export const LiveStreamScreen: React.FC = () => {
         const trackKey = `${inferredEngine}:${effectiveSessionKey}:${(publishedTracks || []).map((t) => t.trackName).join(',')}`;
         if (subscribedSfuKeyRef.current === trackKey) return;
         subscribedSfuKeyRef.current = trackKey;
+        if (viewerAutoRetryTimer) {
+          clearTimeout(viewerAutoRetryTimer);
+          viewerAutoRetryTimer = null;
+        }
         setStreamStatus('connecting');
         setStreamError(null);
 
@@ -2799,6 +2820,7 @@ export const LiveStreamScreen: React.FC = () => {
                   setStreamStatus('connecting');
                   setStreamError(null);
                 } else if (connState === 'connected') {
+                  viewerRetryCount = 0;
                   setStreamStatus('live');
                   setStreamError(null);
                 } else if (connState === 'failed') {
@@ -2813,13 +2835,14 @@ export const LiveStreamScreen: React.FC = () => {
                 setRemoteTrackTick((t) => t + 1);
                 setStreamStatus('live');
                 setStreamError(null);
-                attachStreamToVideoSafely(remoteVideoRef.current, reconnectedStream, true);
+                attachStreamToVideoSafely(remoteVideoRef.current, reconnectedStream, true, true);
               },
               onTrackAdded: (_track, updatedStream) => {
                 if (!isMounted) return;
                 remoteStreamRef.current = updatedStream;
                 setRemoteMediaStream(updatedStream);
                 setRemoteTrackTick((t) => t + 1);
+                attachStreamToVideoSafely(remoteVideoRef.current, updatedStream, true, true);
               },
             },
             (state) => {
@@ -2831,6 +2854,7 @@ export const LiveStreamScreen: React.FC = () => {
           );
 
           if (!isMounted) return;
+          viewerRetryCount = 0;
           remoteStreamRef.current = stream;
           setRemoteMediaStream(stream);
           setRemoteTrackTick((t) => t + 1);
@@ -2838,12 +2862,23 @@ export const LiveStreamScreen: React.FC = () => {
           setIsRemoteMicOn(isMicOn);
           setStreamStatus('live');
 
-          attachStreamToVideoSafely(remoteVideoRef.current, stream, true);
-        } catch (err) {
+          attachStreamToVideoSafely(remoteVideoRef.current, stream, true, true);
+        } catch {
           if (!isMounted) return;
           subscribedSfuKeyRef.current = null;
-          setStreamStatus('error');
-          setStreamError('Alpha Mate is reconnecting your Live connection…');
+          if (viewerRetryCount < 6) {
+            viewerRetryCount += 1;
+            setStreamStatus('connecting');
+            setStreamError(null);
+            const delay = Math.min(4500, 1400 * viewerRetryCount);
+            viewerAutoRetryTimer = setTimeout(() => {
+              if (!isMounted) return;
+              void attemptViewerSubscribe(sfuSessionId, publishedTracks, meta);
+            }, delay);
+          } else {
+            setStreamStatus('error');
+            setStreamError('Live video connection timed out. Tap Retry.');
+          }
         }
       };
 
@@ -2897,8 +2932,8 @@ export const LiveStreamScreen: React.FC = () => {
             data
           );
         } else if (!subscribedSfuKeyRef.current) {
-          setStreamStatus('error');
-          setStreamError('Host media stream is not active yet.');
+          setStreamStatus('connecting');
+          setStreamError(null);
         }
       });
 
@@ -2927,6 +2962,10 @@ export const LiveStreamScreen: React.FC = () => {
 
       return () => {
         isMounted = false;
+        if (viewerAutoRetryTimer) {
+          clearTimeout(viewerAutoRetryTimer);
+          viewerAutoRetryTimer = null;
+        }
         unsubDoc();
         unsubWsLiveMeta();
         window.removeEventListener('pagehide', handlePageHide);
@@ -2999,6 +3038,13 @@ export const LiveStreamScreen: React.FC = () => {
             isVideoOn: isHostVideoOn,
             isMicOn: isHostMicOn,
             preferredEngine: activeStream.rtcEngine,
+            onLocalStreamReady: (localStream) => {
+              if (!isMounted) return;
+              localHostStreamRef.current = localStream;
+              setLocalHostMediaStream(localStream);
+              setHostRawCameraTick((t) => t + 1);
+              attachStreamToVideoSafely(hostVideoRef.current, localStream, true, false);
+            },
             onPublishedEarly: (early) => {
               announceStreamReady(
                 early.sfuSessionId,
@@ -3026,7 +3072,7 @@ export const LiveStreamScreen: React.FC = () => {
               localHostStreamRef.current = stream;
               setLocalHostMediaStream(stream);
               setHostRawCameraTick((t) => t + 1);
-              attachStreamToVideoSafely(hostVideoRef.current, stream, true);
+              attachStreamToVideoSafely(hostVideoRef.current, stream, true, false);
               setStreamStatus('live');
               setStreamError(null);
               showToast('Live stream reconnected!');
@@ -3045,6 +3091,15 @@ export const LiveStreamScreen: React.FC = () => {
             result.rtcEngine,
             result.agoraChannelName
           );
+
+          // Re-announce over WebSocket once SFU peer is fully connected so waiting viewers lock on immediately
+          if (latestPublishedPayload) {
+            realtimeSocket.announceLiveStream({
+              ...latestPublishedPayload,
+              isHostPresent: true,
+              lastSeenAtMs: Date.now(),
+            });
+          }
 
           if (!isMounted) return;
           setStreamStatus('live');
@@ -3980,11 +4035,9 @@ export const LiveStreamScreen: React.FC = () => {
                   autoPlay
                   playsInline
                   muted
-                  onLoadedMetadata={(e) => handleHostVideoMetadata(e.currentTarget)}
-                  onResize={(e) => handleHostVideoMetadata(e.currentTarget)}
                   className={`w-full h-full ${
                     beautyConfig.fitMode === 'wide' ? 'object-contain' : 'object-cover'
-                  } transition-transform duration-200 ${
+                  } ${
                     facingMode === 'user' ? 'scale-x-[-1]' : 'scale-x-100'
                   } ${isCameraActive ? 'opacity-100' : 'opacity-0 pointer-events-none'}`}
                 />
@@ -4356,11 +4409,11 @@ export const LiveStreamScreen: React.FC = () => {
       </div>
 
       {/* =========================================================================
-          1v1 CO-HOST UPPER 50% SPLIT-SCREEN (DIRECTLY BELOW UPPER NAVIGATION BAR)
+          1v1 CO-HOST & PK UPPER 43% SPLIT-SCREEN (DIRECTLY BELOW UPPER NAVIGATION BAR)
           Left 50% = Host A | Right 50% = Host B | Video + Audio for Both Hosts & Viewers
          ========================================================================= */}
       {isInCoHost1v1 && coHostState && (
-        <div className="relative z-20 w-full h-[50vh] shrink-0 mt-1 bg-[#140926] border-y border-purple-500/40 overflow-hidden shadow-2xl">
+        <div className="relative z-20 w-full h-[43vh] shrink-0 mt-1 bg-[#140926] border-y border-purple-500/40 overflow-hidden shadow-2xl">
           {/* Active 5-Minute PK Top Progress Bar & Countdown Overlay */}
           {isPkActive && (
             <div className="absolute top-0 inset-x-0 z-30 pointer-events-none">
@@ -4500,10 +4553,10 @@ export const LiveStreamScreen: React.FC = () => {
 
       {/* =========================================================================
           SOLO LIVE MULTI-GUEST DYNAMIC VIDEO STAGE (HOST + UP TO 8 GUESTS = 9)
-          Strictly confined to upper 50% (h-[50vh]) below top header so comments & bars stay clear
+          Strictly confined to upper 43% (h-[43vh]) below top header so comments & bars stay clear
          ========================================================================= */}
       {isMultiGuestStageActive && (
-        <div className="relative z-20 w-full h-[50vh] shrink-0 mt-1 border-y border-purple-500/35 overflow-hidden shadow-2xl">
+        <div className="relative z-20 w-full h-[43vh] shrink-0 mt-1 border-y border-purple-500/35 overflow-hidden shadow-2xl">
           <SoloLiveGuestStage
             hostUser={activeStream.host}
             hostVideoStream={

@@ -970,6 +970,10 @@ class RealtimeSfuStreamingEngine {
           }
         } else if (item.track.kind === 'video') {
           try {
+            // Prioritize smooth real-time motion with low latency over heavy buffering
+            if ('contentHint' in item.track) {
+              (item.track as any).contentHint = 'motion';
+            }
             const policy = smartNetworkService.getPolicy();
             const params = transceiver.sender.getParameters();
             params.encodings = params.encodings?.length ? params.encodings : [{}];
@@ -1280,11 +1284,8 @@ class RealtimeSfuStreamingEngine {
       video: adaptiveGuestProfile
         ? isPortraitViewport
           ? {
-              // Full-sensor 3:4 vertical portrait with max: 0.85 so Chrome Android cannot silently return 4:3 landscape
+              // Pure native device camera on mobile portrait — zero forced crop-and-scale zoom or ISP lag
               facingMode: { ideal: facing },
-              aspectRatio: { ideal: 3 / 4, max: 0.85 },
-              width: { ideal: 480 },
-              height: { ideal: 640 },
               frameRate: { ideal: 20, max: 24 },
             }
           : {
@@ -1295,12 +1296,10 @@ class RealtimeSfuStreamingEngine {
             }
         : isPortraitViewport
         ? {
-            // Full-sensor 3:4 vertical portrait (720x960) with max: 0.85 so Chrome Android rejects landscape 4:3/16:9
+            // Pure native device camera on mobile portrait (Android Chrome natively maps 4:3 sensor to 480x640 portrait)
+            // Zero forced aspectRatio.max / high-res CPU crop-and-scale that causes 2.9x zoom and MediaTek frame lag!
             facingMode: { ideal: facing },
-            aspectRatio: { ideal: 3 / 4, max: 0.85 },
-            width: { ideal: 720 },
-            height: { ideal: 960 },
-            frameRate: { ideal: isAndroidNative ? 24 : 30, max: 30 },
+            frameRate: { ideal: 24, max: 24 },
           }
         : {
             facingMode: { ideal: facing },
@@ -1331,39 +1330,7 @@ class RealtimeSfuStreamingEngine {
     } catch (err) {
       const primaryWasPermissionDenied = this.isMediaPermissionError(err);
 
-      // If strict portrait max-aspectRatio failed on a specific device HAL (e.g. OverconstrainedError),
-      // try soft 3:4 portrait constraints before dropping to generic device-default video.
-      if (!primaryWasPermissionDenied && isPortraitViewport) {
-        try {
-          const softPortraitStream = await this.requestMediaWithTimeout(
-            {
-              video: {
-                facingMode: { ideal: facing },
-                aspectRatio: { ideal: 3 / 4 },
-                width: { ideal: adaptiveGuestProfile ? 480 : 720 },
-                height: { ideal: adaptiveGuestProfile ? 640 : 960 },
-              },
-              audio: constraints.audio,
-            },
-            10000,
-            'Camera and microphone'
-          );
-          await resetCameraTrackToWidestFov(softPortraitStream, {
-            isPortraitViewport,
-            isGuest: adaptiveGuestProfile,
-          });
-          this.localStream = softPortraitStream;
-          if (this.isVideoPaused) softPortraitStream.getVideoTracks().forEach((t) => (t.enabled = false));
-          if (this.isMuted) softPortraitStream.getAudioTracks().forEach((t) => (t.enabled = false));
-          if (withAudio) this.initAudioAnalyser(softPortraitStream);
-          return softPortraitStream;
-        } catch {
-          // Continue to basic device-default fallback below
-        }
-      }
-
-      // If preferred HD constraints failed for a non-permission reason (e.g. OverconstrainedError),
-      // try basic device-default video + audio before dropping camera.
+      // If frameRate or preferred constraints failed for a non-permission reason, fall back cleanly to raw facingMode
       if (!primaryWasPermissionDenied) {
         try {
           const basicStream = await this.requestMediaWithTimeout(
@@ -1456,12 +1423,9 @@ class RealtimeSfuStreamingEngine {
         (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
       const videoConstraints: MediaTrackConstraints = isPortraitViewport
         ? {
-            // Full-sensor 3:4 vertical portrait with max: 0.85 so Chrome Android cannot silently return 4:3 landscape
+            // Pure native device camera on mobile portrait — zero forced crop-and-scale zoom or ISP lag
             facingMode: { ideal: nextFacing },
-            aspectRatio: { ideal: 3 / 4, max: 0.85 },
-            width: { ideal: 720 },
-            height: { ideal: 960 },
-            frameRate: { ideal: isAndroidNative ? 24 : 30, max: 30 },
+            frameRate: { ideal: 24, max: 24 },
           }
         : {
             facingMode: { ideal: nextFacing },
@@ -1469,14 +1433,9 @@ class RealtimeSfuStreamingEngine {
             height: { ideal: 720, max: 1080 },
             frameRate: { ideal: 30, max: 60 },
           };
-      const softFallbackConstraints: MediaTrackConstraints = isPortraitViewport
-        ? {
-            facingMode: { ideal: nextFacing },
-            aspectRatio: { ideal: 3 / 4 },
-            width: { ideal: 720 },
-            height: { ideal: 960 },
-          }
-        : videoConstraints;
+      const softFallbackConstraints: MediaTrackConstraints = {
+        facingMode: { ideal: nextFacing },
+      };
 
       const videoSender = hostSession.pc.getSenders().find((s) => s.track?.kind === 'video');
       const stopOldVideoTracks = () => {
@@ -2432,6 +2391,7 @@ class RealtimeSfuStreamingEngine {
     isVideoOn?: boolean;
     isMicOn?: boolean;
     isGuestPublisher?: boolean;
+    onLocalStreamReady?: (stream: MediaStream) => void;
     onConnectionStateChange?: (state: ConnectionState) => void;
     onReconnected?: (result: SoloLivePublishResult) => void;
     onPublishedEarly?: (result: SoloLivePublishResult) => void;
@@ -2448,6 +2408,7 @@ class RealtimeSfuStreamingEngine {
     isVideoOn?: boolean;
     isMicOn?: boolean;
     isGuestPublisher?: boolean;
+    onLocalStreamReady?: (stream: MediaStream) => void;
     onConnectionStateChange?: (state: ConnectionState) => void;
     onReconnected?: (result: SoloLivePublishResult) => void;
     onPublishedEarly?: (result: SoloLivePublishResult) => void;
@@ -2459,6 +2420,7 @@ class RealtimeSfuStreamingEngine {
       isVideoOn = true,
       isMicOn = true,
       isGuestPublisher = false,
+      onLocalStreamReady,
       onConnectionStateChange,
       onReconnected,
       onPublishedEarly,
@@ -2488,6 +2450,14 @@ class RealtimeSfuStreamingEngine {
       }
       if (videoTrack) videoTrack.enabled = isVideoOn;
       if (audioTrack) audioTrack.enabled = isMicOn;
+      // Show Host's own real-time camera preview immediately while SFU handshake completes
+      if (onLocalStreamReady) {
+        try {
+          onLocalStreamReady(stream);
+        } catch {
+          // ignore callback errors
+        }
+      }
 
       let publishedTracks: SfuPublishedTrack[] = [];
       for (let publishAttempt = 0; publishAttempt < 2; publishAttempt++) {
@@ -2880,6 +2850,18 @@ class RealtimeSfuStreamingEngine {
       const track = event.track;
       if (!track) return;
       track.enabled = true;
+      // Minimize WebRTC jitter-buffer playout delay for snappy real-time Host <-> Viewer interaction
+      try {
+        const receiver = event.receiver as any;
+        if (receiver && 'playoutDelayHint' in receiver) {
+          receiver.playoutDelayHint = 0.05;
+        }
+        if (receiver && 'jitterBufferTarget' in receiver) {
+          receiver.jitterBufferTarget = 50;
+        }
+      } catch {
+        // ignore unsupported browser hint
+      }
       if (!remoteStream.getTracks().some((t) => t.id === track.id)) {
         remoteStream.addTrack(track);
       }

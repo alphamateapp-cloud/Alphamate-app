@@ -128,6 +128,7 @@ class LiveRtcRouter {
       isMicOn?: boolean;
       parentStreamId?: string;
       isGuestPublisher?: boolean;
+      onLocalStreamReady?: (stream: MediaStream) => void;
       onPublishedEarly?: (early: {
         sfuSessionId: string;
         publishedTracks: LiveRouterPublishedTrack[];
@@ -192,6 +193,7 @@ class LiveRtcRouter {
       isVideoOn: params.isVideoOn,
       isMicOn: params.isMicOn,
       isGuestPublisher: params.isGuestPublisher,
+      onLocalStreamReady: params.onLocalStreamReady,
       onPublishedEarly: (early) => {
         params.onPublishedEarly?.({
           sfuSessionId: early.sfuSessionId,
@@ -252,6 +254,7 @@ class LiveRtcRouter {
     preferredEngine?: RtcEngineId;
     parentStreamId?: string;
     isGuestPublisher?: boolean;
+    onLocalStreamReady?: (stream: MediaStream) => void;
     onPublishedEarly?: (early: {
       sfuSessionId: string;
       publishedTracks: LiveRouterPublishedTrack[];

@@ -120,21 +120,40 @@ const ParticipantVideoTile: React.FC<{
     );
     const showVideo = tile.isVideoOn && !tile.hostCameraLocked && Boolean(tile.mediaStream) && hasLiveVideoTrack;
 
-    // Bind video stream cleanly
+    // Bind dedicated video-only stream keyed by live track IDs so Chrome Android never stays black
+    // when a remote participant's video track arrives after their audio track on the same MediaStream.
     useEffect(() => {
       const videoEl = videoRef.current;
       if (!videoEl) return;
       if (tile.mediaStream && showVideo) {
-        if (videoEl.srcObject !== tile.mediaStream) {
-          videoEl.srcObject = tile.mediaStream;
+        const liveVideoTracks = tile.mediaStream
+          .getVideoTracks()
+          .filter((t) => t.readyState === 'live');
+        const videoSig = liveVideoTracks.map((t) => t.id).join(',');
+        const prevSig = videoEl.dataset.attachedVideoSig || '';
+        if (liveVideoTracks.length > 0 && (prevSig !== videoSig || !videoEl.srcObject)) {
+          videoEl.srcObject = tile.isLocalSelf ? tile.mediaStream : new MediaStream(liveVideoTracks);
+          videoEl.dataset.attachedVideoSig = videoSig;
+          liveVideoTracks.forEach((track) => {
+            if (!track.onunmute) {
+              track.onunmute = () => {
+                if (videoEl.isConnected && videoEl.paused) {
+                  videoEl.play().catch(() => {});
+                }
+              };
+            }
+          });
         }
         videoEl.muted = true; // Audio is handled by dedicated <audio> (or host viewer audio) to prevent echo
-        const p = videoEl.play();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
+        if (videoEl.paused || videoEl.readyState < 2) {
+          const p = videoEl.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+        }
       } else {
         videoEl.srcObject = null;
+        videoEl.dataset.attachedVideoSig = '';
       }
-    }, [tile.mediaStream, showVideo, trackTick]);
+    }, [tile.mediaStream, tile.isLocalSelf, showVideo, trackTick]);
 
     // Dedicated remote audio element for remote Guests (never plays local self or Host, since Host audio is handled by Solo Live viewer engine)
     const shouldPlayRemoteGuestAudio =
@@ -417,8 +436,8 @@ const ParticipantVideoTile: React.FC<{
 
 /**
  * Dynamic 1-to-9 Participant Solo Live Guest Stage.
- * Strictly renders inside the upper 50% (`h-[50vh]`) area below the top header so comments (lower 35%)
- * and Host/Guest bottom action bars are NEVER overlapped or pushed off screen.
+ * Strictly renders inside the upper 43% (`h-[43vh]`) area below the top header so comments
+ * and Host/Guest bottom action bars have generous breathing room and are NEVER overlapped.
  *
  * Layouts:
  * - Layout A (1 Host + 1 Guest = 2): 50/50 side-by-side 1v1 split

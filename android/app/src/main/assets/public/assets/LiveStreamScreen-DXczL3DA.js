@@ -2,14 +2,14 @@ const __vite__mapDeps=(i,m=__vite__mapDeps,d=(m.f||(m.f=["assets/giftMediaCache-
 import { a as __toESM } from "./rolldown-runtime-DQp2zzRu.js";
 import { $ as Send, A as Sun, Bt as LockOpen, C as TrendingUp, Ct as Move, Dt as Mic, F as Smile, In as Clock, Kn as ChevronRight, Kt as LayoutGrid, L as SlidersHorizontal, Lt as LogOut, Ot as MicOff, P as Sparkles, R as SlidersVertical, X as Share2, Yn as Check, Z as Settings, _ as UserPlus, a as WifiOff, an as Gift, at as Reply, ct as Radio, d as Video, dt as Plus, en as Heart, f as VideoOff, fn as Flame, gt as Pencil, h as UserX, it as RotateCcw, k as Swords, kn as Crown, l as VolumeX, n as Zap, p as Users, r as X, s as WandSparkles, t as ZoomIn, tt as ScanFace, u as Volume2, un as FlipHorizontal, w as Trash2, x as Trophy, xn as ExternalLink, xr as require_react, yn as Eye, yr as Aperture, zt as Lock } from "./vendor-icons-BTdpsz-M.js";
 import { a as __vitePreload, o as Capacitor } from "./vendor-capacitor-BGfyiHk1.js";
-import { $ as DEFAULT_LIVE_BEAUTY_CONFIG, H as liveRtcRouter, Jt as getHdImageUrl, Kt as audioManager, Q as p2pStreamingEngine, U as partyRtcRouter, Zt as safeImageSrc, et as LIVE_BEAUTY_PRESETS, n as useApp, nt as ensurePortraitCameraTrack, ot as realtimeSocket, qt as DEFAULT_AVATAR_URL, rt as isBeautyConfigActive, tt as LiveBeautyPipeline, yt as VIRTUAL_GIFTS } from "./AppContext-CYqITORy.js";
-import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-eo-dzGDO.js";
+import { $ as DEFAULT_LIVE_BEAUTY_CONFIG, Gt as audioManager, H as liveRtcRouter, Kt as DEFAULT_AVATAR_URL, Q as p2pStreamingEngine, U as partyRtcRouter, Xt as safeImageSrc, at as realtimeSocket, et as LIVE_BEAUTY_PRESETS, n as useApp, nt as isBeautyConfigActive, qt as getHdImageUrl, tt as LiveBeautyPipeline, vt as VIRTUAL_GIFTS } from "./AppContext-CxY9cpvf.js";
+import { F as LevelBadgeIcon, G as RefreshScopeButton, M as VipAvatarFrame, W as PullToRefresh, _ as copyToClipboard, l as formatLeaderboardScore } from "./index-BiKxiW8Q.js";
 import { r as require_jsx_runtime } from "./vendor-motion-7MnpM6yq.js";
 import { At as subscribeToLiveStreamMessages, H as joinLiveStreamViewer, Jt as updateLiveStreamMessageText, U as leaveLiveStreamViewer, _ as deleteLiveStreamMessage, ct as sendLiveStreamMessage, g as deleteLiveStreamFromFirestore, h as db, jt as subscribeToLiveStreamViewers, l as auth, p as clearLiveStreamMessages, qt as updateLiveStreamFields } from "./firebase-C7XFEa4G.js";
 import { $ as doc, I as getDocs, K as setDoc, M as deleteDoc, N as getDoc, Q as collection, Y as writeBatch, q as updateDoc, tt as increment, z as onSnapshot } from "./vendor-firebase-Bg6JgUV9.js";
 import { n as splitTextWithMentions, r as EmojiPickerPopover, t as applyChatAutoCorrect } from "./chatTextHelper-Ck3S7qY7.js";
-import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-CtzCl4qU.js";
-import { i as GiftAnimationOverlay } from "./GiftBoxMedia-C-I0JEKU.js";
+import { a as FastGiftDrawer, n as subscribeToLiveHeartCount, o as RoomViewersModal, r as subscribeToLiveHeartEvents, s as UserActionSheetModal, t as sendLiveHeart } from "./liveHeartService-lQbyh-M7.js";
+import { i as GiftAnimationOverlay } from "./GiftBoxMedia-C63oZNRH.js";
 import { D as resolveGiftWithOfficialCatalog, c as hydrateGiftMediaCacheIndex, p as syncAdminGiftsCache } from "./giftMediaCache-D22dT7EQ.js";
 import { i as GEMINI_ASSISTANT_NAME, t as GEMINI_ASSISTANT_AVATAR } from "./geminiChatService-7okxSZpW.js";
 // src/components/common/NetworkLatencyMonitor.tsx
@@ -2684,13 +2684,30 @@ var ParticipantVideoTile = import_react.memo(({ tile, variant, trackTick, isRoom
 		const videoEl = videoRef.current;
 		if (!videoEl) return;
 		if (tile.mediaStream && showVideo) {
-			if (videoEl.srcObject !== tile.mediaStream) videoEl.srcObject = tile.mediaStream;
+			const liveVideoTracks = tile.mediaStream.getVideoTracks().filter((t) => t.readyState === "live");
+			const videoSig = liveVideoTracks.map((t) => t.id).join(",");
+			const prevSig = videoEl.dataset.attachedVideoSig || "";
+			if (liveVideoTracks.length > 0 && (prevSig !== videoSig || !videoEl.srcObject)) {
+				videoEl.srcObject = tile.isLocalSelf ? tile.mediaStream : new MediaStream(liveVideoTracks);
+				videoEl.dataset.attachedVideoSig = videoSig;
+				liveVideoTracks.forEach((track) => {
+					if (!track.onunmute) track.onunmute = () => {
+						if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {});
+					};
+				});
+			}
 			videoEl.muted = true;
-			const p = videoEl.play();
-			if (p && typeof p.catch === "function") p.catch(() => {});
-		} else videoEl.srcObject = null;
+			if (videoEl.paused || videoEl.readyState < 2) {
+				const p = videoEl.play();
+				if (p && typeof p.catch === "function") p.catch(() => {});
+			}
+		} else {
+			videoEl.srcObject = null;
+			videoEl.dataset.attachedVideoSig = "";
+		}
 	}, [
 		tile.mediaStream,
+		tile.isLocalSelf,
 		showVideo,
 		trackTick
 	]);
@@ -2881,8 +2898,8 @@ var ParticipantVideoTile = import_react.memo(({ tile, variant, trackTick, isRoom
 });
 /**
 * Dynamic 1-to-9 Participant Solo Live Guest Stage.
-* Strictly renders inside the upper 50% (`h-[50vh]`) area below the top header so comments (lower 35%)
-* and Host/Guest bottom action bars are NEVER overlapped or pushed off screen.
+* Strictly renders inside the upper 43% (`h-[43vh]`) area below the top header so comments
+* and Host/Guest bottom action bars have generous breathing room and are NEVER overlapped.
 *
 * Layouts:
 * - Layout A (1 Host + 1 Guest = 2): 50/50 side-by-side 1v1 split
@@ -4667,15 +4684,33 @@ var LiveStreamScreen = () => {
 			return allIds.every((id) => prev.includes(id)) ? [] : allIds;
 		});
 	}, [liveStageRecipients]);
-	const attachStreamToVideoSafely = (0, import_react.useCallback)((videoEl, stream, muted = true) => {
+	const attachStreamToVideoSafely = (0, import_react.useCallback)((videoEl, stream, muted = true, videoOnly = false) => {
 		if (!videoEl || !stream || !videoEl.isConnected) return;
 		const apply = () => {
 			if (!videoEl.isConnected) return;
 			try {
-				if (videoEl.srcObject !== stream) videoEl.srcObject = stream;
+				const liveVideoTracks = stream.getVideoTracks().filter((t) => t.readyState === "live");
+				const videoSig = liveVideoTracks.map((t) => t.id).join(",");
+				const prevSig = videoEl.dataset.attachedVideoSig || "";
+				if (videoOnly && liveVideoTracks.length > 0) {
+					if (prevSig !== videoSig || !videoEl.srcObject) {
+						videoEl.srcObject = new MediaStream(liveVideoTracks);
+						videoEl.dataset.attachedVideoSig = videoSig;
+					}
+					liveVideoTracks.forEach((track) => {
+						if (!track.onunmute) track.onunmute = () => {
+							if (videoEl.isConnected && videoEl.paused) videoEl.play().catch(() => {});
+						};
+					});
+				} else if (videoEl.srcObject !== stream || videoSig && prevSig !== videoSig) {
+					videoEl.srcObject = stream;
+					videoEl.dataset.attachedVideoSig = videoSig;
+				}
 				videoEl.muted = muted;
-				const playPromise = videoEl.play();
-				if (playPromise && typeof playPromise.catch === "function") playPromise.catch(() => {});
+				if (videoEl.paused || videoEl.readyState < 2) {
+					const playPromise = videoEl.play();
+					if (playPromise && typeof playPromise.catch === "function") playPromise.catch(() => {});
+				}
 			} catch {}
 		};
 		if (typeof window !== "undefined" && typeof window.requestAnimationFrame === "function") window.requestAnimationFrame(apply);
@@ -4686,30 +4721,20 @@ var LiveStreamScreen = () => {
 		try {
 			videoEl.pause();
 			if (videoEl.srcObject !== null) videoEl.srcObject = null;
+			videoEl.dataset.attachedVideoSig = "";
 			videoEl.removeAttribute("src");
 			videoEl.load();
 		} catch {}
 	}, []);
 	const isCameraActive = activeRole === "host" ? isHostVideoOn : isRemoteVideoOn;
 	const isMicActive = activeRole === "host" ? isHostMicOn : isRemoteMicOn;
-	const portraitCheckedTrackIdRef = (0, import_react.useRef)(null);
 	(0, import_react.useEffect)(() => {
 		setBeautyConfig({ ...DEFAULT_LIVE_BEAUTY_CONFIG });
 		setIsComparingOriginal(false);
 		setBeautyMediaStream(null);
 		beautyPublishedTrackIdRef.current = null;
-		portraitCheckedTrackIdRef.current = null;
 		if (beautyPipelineRef.current) beautyPipelineRef.current.stop();
 	}, [activeStream?.id]);
-	const handleHostVideoMetadata = (0, import_react.useCallback)((el) => {
-		if (!el || !el.videoWidth || !el.videoHeight) return;
-		if (!(Capacitor.isNativePlatform() || typeof window !== "undefined" && window.innerHeight > window.innerWidth) || el.videoWidth <= el.videoHeight) return;
-		const rawTrack = localHostStreamRef.current?.getVideoTracks()?.[0];
-		if (!rawTrack || rawTrack.readyState !== "live") return;
-		if (portraitCheckedTrackIdRef.current === rawTrack.id) return;
-		portraitCheckedTrackIdRef.current = rawTrack.id;
-		ensurePortraitCameraTrack(rawTrack).catch(() => {});
-	}, []);
 	(0, import_react.useEffect)(() => {
 		const streamId = activeStream?.id;
 		const rawStream = localHostStreamRef.current;
@@ -4765,10 +4790,10 @@ var LiveStreamScreen = () => {
 	}, []);
 	(0, import_react.useEffect)(() => {
 		const activeViewerStream = remoteMediaStream || remoteStreamRef.current;
-		if (activeRole === "viewer" && isRemoteVideoOn && remoteVideoRef.current && activeViewerStream) attachStreamToVideoSafely(remoteVideoRef.current, activeViewerStream, true);
+		if (activeRole === "viewer" && isRemoteVideoOn && remoteVideoRef.current && activeViewerStream) attachStreamToVideoSafely(remoteVideoRef.current, activeViewerStream, true, true);
 		const hostDisplayStream = beautyMediaStream || localHostStreamRef.current;
-		if (activeRole === "host" && isHostVideoOn && hostVideoRef.current && hostDisplayStream) attachStreamToVideoSafely(hostVideoRef.current, hostDisplayStream, true);
-		if (isInCoHost1v1 && partnerIsVideoOn && partnerVideoRef.current && (partnerMediaStream || partnerStreamRef.current)) attachStreamToVideoSafely(partnerVideoRef.current, partnerMediaStream || partnerStreamRef.current, true);
+		if (activeRole === "host" && isHostVideoOn && hostVideoRef.current && hostDisplayStream) attachStreamToVideoSafely(hostVideoRef.current, hostDisplayStream, true, false);
+		if (isInCoHost1v1 && partnerIsVideoOn && partnerVideoRef.current && (partnerMediaStream || partnerStreamRef.current)) attachStreamToVideoSafely(partnerVideoRef.current, partnerMediaStream || partnerStreamRef.current, true, true);
 	}, [
 		activeRole,
 		isHostVideoOn,
@@ -4849,8 +4874,7 @@ var LiveStreamScreen = () => {
 		activeStream?.id,
 		isRemoteAudioMuted,
 		remoteMediaStream,
-		remoteTrackTick,
-		streamStatus
+		remoteTrackTick
 	]);
 	const schedulePersistPkScores = (0, import_react.useCallback)((nextPk) => {
 		if (!isHostRef.current || !activeStream?.id) return;
@@ -5781,12 +5805,18 @@ var LiveStreamScreen = () => {
 			setStreamError(null);
 			subscribedSfuKeyRef.current = null;
 			remoteStreamRef.current = null;
+			let viewerAutoRetryTimer = null;
+			let viewerRetryCount = 0;
 			const attemptViewerSubscribe = async (sfuSessionId, publishedTracks, meta) => {
 				const inferredEngine = meta?.rtcEngine === "agora" || meta?.rtcEngine === "cloudflare_sfu" ? meta.rtcEngine : sfuSessionId.startsWith("agora:") || Boolean(meta?.agoraChannelName) ? "agora" : "cloudflare_sfu";
 				const effectiveSessionKey = sfuSessionId || (meta?.agoraChannelName ? `agora:${meta.agoraChannelName}` : "");
 				const trackKey = `${inferredEngine}:${effectiveSessionKey}:${(publishedTracks || []).map((t) => t.trackName).join(",")}`;
 				if (subscribedSfuKeyRef.current === trackKey) return;
 				subscribedSfuKeyRef.current = trackKey;
+				if (viewerAutoRetryTimer) {
+					clearTimeout(viewerAutoRetryTimer);
+					viewerAutoRetryTimer = null;
+				}
 				setStreamStatus("connecting");
 				setStreamError(null);
 				try {
@@ -5802,6 +5832,7 @@ var LiveStreamScreen = () => {
 								setStreamStatus("connecting");
 								setStreamError(null);
 							} else if (connState === "connected") {
+								viewerRetryCount = 0;
 								setStreamStatus("live");
 								setStreamError(null);
 							} else if (connState === "failed") {
@@ -5816,13 +5847,14 @@ var LiveStreamScreen = () => {
 							setRemoteTrackTick((t) => t + 1);
 							setStreamStatus("live");
 							setStreamError(null);
-							attachStreamToVideoSafely(remoteVideoRef.current, reconnectedStream, true);
+							attachStreamToVideoSafely(remoteVideoRef.current, reconnectedStream, true, true);
 						},
 						onTrackAdded: (_track, updatedStream) => {
 							if (!isMounted) return;
 							remoteStreamRef.current = updatedStream;
 							setRemoteMediaStream(updatedStream);
 							setRemoteTrackTick((t) => t + 1);
+							attachStreamToVideoSafely(remoteVideoRef.current, updatedStream, true, true);
 						}
 					}, (state) => {
 						if (isMounted) {
@@ -5831,18 +5863,30 @@ var LiveStreamScreen = () => {
 						}
 					});
 					if (!isMounted) return;
+					viewerRetryCount = 0;
 					remoteStreamRef.current = stream;
 					setRemoteMediaStream(stream);
 					setRemoteTrackTick((t) => t + 1);
 					setIsRemoteVideoOn(isVideoOn);
 					setIsRemoteMicOn(isMicOn);
 					setStreamStatus("live");
-					attachStreamToVideoSafely(remoteVideoRef.current, stream, true);
-				} catch (err) {
+					attachStreamToVideoSafely(remoteVideoRef.current, stream, true, true);
+				} catch {
 					if (!isMounted) return;
 					subscribedSfuKeyRef.current = null;
-					setStreamStatus("error");
-					setStreamError("Alpha Mate is reconnecting your Live connection…");
+					if (viewerRetryCount < 6) {
+						viewerRetryCount += 1;
+						setStreamStatus("connecting");
+						setStreamError(null);
+						const delay = Math.min(4500, 1400 * viewerRetryCount);
+						viewerAutoRetryTimer = setTimeout(() => {
+							if (!isMounted) return;
+							attemptViewerSubscribe(sfuSessionId, publishedTracks, meta);
+						}, delay);
+					} else {
+						setStreamStatus("error");
+						setStreamError("Live video connection timed out. Tap Retry.");
+					}
 				}
 			};
 			if (activeStream.sfuSessionId && activeStream.publishedTracks?.length || activeStream.rtcEngine === "agora" || activeStream.agoraChannelName) attemptViewerSubscribe(activeStream.sfuSessionId || (activeStream.agoraChannelName ? `agora:${activeStream.agoraChannelName}` : ""), activeStream.publishedTracks || [], activeStream);
@@ -5872,8 +5916,8 @@ var LiveStreamScreen = () => {
 				const hasAgoraChannel = data.rtcEngine === "agora" || Boolean(data.agoraChannelName) || String(data.sfuSessionId || "").startsWith("agora:");
 				if (data.sfuSessionId && Array.isArray(data.publishedTracks) && data.publishedTracks.length > 0 || hasAgoraChannel) attemptViewerSubscribe(data.sfuSessionId || (data.agoraChannelName ? `agora:${data.agoraChannelName}` : ""), Array.isArray(data.publishedTracks) ? data.publishedTracks : [], data);
 				else if (!subscribedSfuKeyRef.current) {
-					setStreamStatus("error");
-					setStreamError("Host media stream is not active yet.");
+					setStreamStatus("connecting");
+					setStreamError(null);
 				}
 			});
 			const unsubWsLiveMeta = realtimeSocket.onDiscoveryUpdate((ev) => {
@@ -5891,6 +5935,10 @@ var LiveStreamScreen = () => {
 			});
 			return () => {
 				isMounted = false;
+				if (viewerAutoRetryTimer) {
+					clearTimeout(viewerAutoRetryTimer);
+					viewerAutoRetryTimer = null;
+				}
 				unsubDoc();
 				unsubWsLiveMeta();
 				window.removeEventListener("pagehide", handlePageHide);
@@ -5951,6 +5999,13 @@ var LiveStreamScreen = () => {
 						isVideoOn: isHostVideoOn,
 						isMicOn: isHostMicOn,
 						preferredEngine: activeStream.rtcEngine,
+						onLocalStreamReady: (localStream) => {
+							if (!isMounted) return;
+							localHostStreamRef.current = localStream;
+							setLocalHostMediaStream(localStream);
+							setHostRawCameraTick((t) => t + 1);
+							attachStreamToVideoSafely(hostVideoRef.current, localStream, true, false);
+						},
 						onPublishedEarly: (early) => {
 							announceStreamReady(early.sfuSessionId, early.publishedTracks, early.stream, early.rtcEngine, early.agoraChannelName).catch(() => {});
 						},
@@ -5972,7 +6027,7 @@ var LiveStreamScreen = () => {
 							localHostStreamRef.current = stream;
 							setLocalHostMediaStream(stream);
 							setHostRawCameraTick((t) => t + 1);
-							attachStreamToVideoSafely(hostVideoRef.current, stream, true);
+							attachStreamToVideoSafely(hostVideoRef.current, stream, true, false);
 							setStreamStatus("live");
 							setStreamError(null);
 							showToast("Live stream reconnected!");
@@ -5983,6 +6038,11 @@ var LiveStreamScreen = () => {
 						return;
 					}
 					await announceStreamReady(result.sfuSessionId, result.publishedTracks, result.stream, result.rtcEngine, result.agoraChannelName);
+					if (latestPublishedPayload) realtimeSocket.announceLiveStream({
+						...latestPublishedPayload,
+						isHostPresent: true,
+						lastSeenAtMs: Date.now()
+					});
 					if (!isMounted) return;
 					setStreamStatus("live");
 				} catch (err) {
@@ -6647,9 +6707,7 @@ var LiveStreamScreen = () => {
 						autoPlay: true,
 						playsInline: true,
 						muted: true,
-						onLoadedMetadata: (e) => handleHostVideoMetadata(e.currentTarget),
-						onResize: (e) => handleHostVideoMetadata(e.currentTarget),
-						className: `w-full h-full ${beautyConfig.fitMode === "wide" ? "object-contain" : "object-cover"} transition-transform duration-200 ${facingMode === "user" ? "scale-x-[-1]" : "scale-x-100"} ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
+						className: `w-full h-full ${beautyConfig.fitMode === "wide" ? "object-contain" : "object-cover"} ${facingMode === "user" ? "scale-x-[-1]" : "scale-x-100"} ${isCameraActive ? "opacity-100" : "opacity-0 pointer-events-none"}`
 					}) : /* @__PURE__ */ (0, import_jsx_runtime.jsx)("video", {
 						ref: remoteVideoRef,
 						autoPlay: true,
@@ -6901,7 +6959,7 @@ var LiveStreamScreen = () => {
 				})]
 			}),
 			isInCoHost1v1 && coHostState && /* @__PURE__ */ (0, import_jsx_runtime.jsxs)("div", {
-				className: "relative z-20 w-full h-[50vh] shrink-0 mt-1 bg-[#140926] border-y border-purple-500/40 overflow-hidden shadow-2xl",
+				className: "relative z-20 w-full h-[43vh] shrink-0 mt-1 bg-[#140926] border-y border-purple-500/40 overflow-hidden shadow-2xl",
 				children: [
 					isPkActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
 						className: "absolute top-0 inset-x-0 z-30 pointer-events-none",
@@ -7038,7 +7096,7 @@ var LiveStreamScreen = () => {
 				]
 			}),
 			isMultiGuestStageActive && /* @__PURE__ */ (0, import_jsx_runtime.jsx)("div", {
-				className: "relative z-20 w-full h-[50vh] shrink-0 mt-1 border-y border-purple-500/35 overflow-hidden shadow-2xl",
+				className: "relative z-20 w-full h-[43vh] shrink-0 mt-1 border-y border-purple-500/35 overflow-hidden shadow-2xl",
 				children: /* @__PURE__ */ (0, import_jsx_runtime.jsx)(SoloLiveGuestStage, {
 					hostUser: activeStream.host,
 					hostVideoStream: activeRole === "host" ? beautyMediaStream || localHostMediaStream || localHostStreamRef.current : remoteMediaStream || remoteStreamRef.current,
