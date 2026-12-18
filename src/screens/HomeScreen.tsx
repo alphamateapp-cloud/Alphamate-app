@@ -1,9 +1,6 @@
-import React, { useState, useEffect, useMemo, useCallback } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo, useCallback } from 'react';
 import { useApp } from '../context/AppContext';
 import { TopBar } from '../components/navigation/TopBar';
-import { DailyCheckInModal } from '../components/modals/DailyCheckInModal';
-import { StoryViewerModal } from '../components/story/StoryViewerModal';
-import { CreateStoryModal } from '../components/story/CreateStoryModal';
 import { CoinSellerAgenciesCarousel } from '../components/home/CoinSellerAgenciesCarousel';
 import {
   LiveDiscoveryCard,
@@ -11,8 +8,28 @@ import {
   getSeatedOccupants,
   resolveLiveStreamMode,
 } from '../components/home/DiscoveryCards';
-import { PartyPrivatePasswordModal } from '../components/party/PartyPrivatePasswordModal';
 import { LiveStream, PartyRoom, FriendStory } from '../types';
+
+const DailyCheckInModal = lazy(() =>
+  import('../components/modals/DailyCheckInModal').then((m) => ({
+    default: m.DailyCheckInModal,
+  }))
+);
+const StoryViewerModal = lazy(() =>
+  import('../components/story/StoryViewerModal').then((m) => ({
+    default: m.StoryViewerModal,
+  }))
+);
+const CreateStoryModal = lazy(() =>
+  import('../components/story/CreateStoryModal').then((m) => ({
+    default: m.CreateStoryModal,
+  }))
+);
+const PartyPrivatePasswordModal = lazy(() =>
+  import('../components/party/PartyPrivatePasswordModal').then((m) => ({
+    default: m.PartyPrivatePasswordModal,
+  }))
+);
 import {
   auth,
   getCanonicalLiveStreamId,
@@ -69,6 +86,7 @@ export const HomeScreen: React.FC = () => {
     loginWithFirebaseGoogle,
     setCurrentScreen,
     dailyCheckInState,
+    showDailyCheckInModal,
     setShowDailyCheckInModal,
     friendStories,
     myStories,
@@ -314,16 +332,12 @@ export const HomeScreen: React.FC = () => {
     setGoLiveAuthError(null);
     setShowGoLiveModal(false);
 
-    const existingMyStream = activeLiveStreams.find(
-      (s) => s.isActive !== false && s.host?.id === uid
-    );
-    if (existingMyStream) {
-      openLiveStream(existingMyStream);
-      return;
-    }
-
+    const nowMs = Date.now();
     const myStream: LiveStream = {
       id: getCanonicalLiveStreamId(uid),
+      broadcastSessionId: `live_${nowMs}_${Math.random().toString(36).slice(2, 7)}`,
+      broadcastStartedAtMs: nowMs,
+      createdAt: new Date(nowMs).toISOString(),
       title: customRoomTitle || 'My Live Stream',
       host: {
         ...currentUser,
@@ -338,6 +352,11 @@ export const HomeScreen: React.FC = () => {
       isPkMatchActive: false,
       pkStatus: 'idle',
       durationMinutes: 0,
+      moderatorIds: [],
+      kickedUserIds: [],
+      blockedUserIds: [],
+      hostGiftCoinsReceived: 0,
+      totalGiftCoins: 0,
       isActive: false,
     };
     openLiveStream(myStream);
@@ -947,53 +966,52 @@ export const HomeScreen: React.FC = () => {
         </div>
       )}
 
-      {/* Daily Check-In Pop-up Modal */}
-      <DailyCheckInModal />
+      {/* Lazy-loaded Home modals (never parsed or mounted until opened) */}
+      <Suspense fallback={null}>
+        {showDailyCheckInModal && <DailyCheckInModal />}
 
-      {/* Story Viewer Modal */}
-      {(viewingStoryFriend || isViewingMyStory) && (
-        <StoryViewerModal
-          friend={viewingStoryFriend}
-          isMyStory={isViewingMyStory}
-          currentUser={currentUser}
-          myStories={myStories}
-          allFriends={friendStories}
-          onClose={() => {
-            setViewingStoryFriend(null);
-            setIsViewingMyStory(false);
-          }}
-          onOpenLiveStream={(streamId) => {
-            const stream = activeLiveStreams.find((s) => s.id === streamId);
-            if (stream) openLiveStream(stream);
-          }}
-          onToggleLike={toggleLikeStory}
-          onReact={reactToStory}
-          onOpenCreateStory={() => setShowCreateStoryModal(true)}
-        />
-      )}
+        {(viewingStoryFriend || isViewingMyStory) && (
+          <StoryViewerModal
+            friend={viewingStoryFriend}
+            isMyStory={isViewingMyStory}
+            currentUser={currentUser}
+            myStories={myStories}
+            allFriends={friendStories}
+            onClose={() => {
+              setViewingStoryFriend(null);
+              setIsViewingMyStory(false);
+            }}
+            onOpenLiveStream={(streamId) => {
+              const stream = activeLiveStreams.find((s) => s.id === streamId);
+              if (stream) openLiveStream(stream);
+            }}
+            onToggleLike={toggleLikeStory}
+            onReact={reactToStory}
+            onOpenCreateStory={() => setShowCreateStoryModal(true)}
+          />
+        )}
 
-      {/* Create / Add Story Modal */}
-      {showCreateStoryModal && (
-        <CreateStoryModal
-          currentUser={currentUser}
-          onClose={() => setShowCreateStoryModal(false)}
-          onSubmit={(newStory) => {
-            addMyStory(newStory);
-          }}
-        />
-      )}
+        {showCreateStoryModal && (
+          <CreateStoryModal
+            currentUser={currentUser}
+            onClose={() => setShowCreateStoryModal(false)}
+            onSubmit={(newStory) => {
+              addMyStory(newStory);
+            }}
+          />
+        )}
 
-      {/* Private Party Room Password Prompt Modal */}
-      {pendingPrivateRoom && (
-        <PartyPrivatePasswordModal
-          room={pendingPrivateRoom}
-          onVerified={(verifiedRoom) => {
-            setPendingPrivateRoom(null);
-            openPartyRoom(verifiedRoom);
-          }}
-          onClose={() => setPendingPrivateRoom(null)}
-        />
-      )}
+        {pendingPrivateRoom && (
+          <PartyPrivatePasswordModal
+            room={pendingPrivateRoom}
+            onVerified={(verifiedRoom) => {
+              setPendingPrivateRoom(null);
+              openPartyRoom(verifiedRoom);
+            }}
+            onClose={() => setPendingPrivateRoom(null)}
+          />
+        )}
+      </Suspense>
     </div>
   );
 };

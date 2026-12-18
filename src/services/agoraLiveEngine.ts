@@ -47,6 +47,7 @@ interface ActiveAgoraViewerSession {
   remoteVideoTrack: any | null;
   remoteAudioTrack: any | null;
   mediaStream: MediaStream;
+  muted: boolean;
   closed: boolean;
   statsTimer: ReturnType<typeof setInterval> | null;
   onConnectionStateChange?: (state: ConnectionState) => void;
@@ -56,6 +57,9 @@ interface ActiveAgoraViewerSession {
 class AgoraLiveEngine {
   private hostSessions = new Map<string, ActiveAgoraHostSession>();
   private viewerSessions = new Map<string, ActiveAgoraViewerSession>();
+  private desiredViewerMutedByStream = new Map<string, boolean>();
+  private autoplayHookInstalled = false;
+  private gestureUnlockInstalled = false;
 
   private getApiCandidates(): string[] {
     return rtcEngineManager.getApiCandidates();
@@ -157,33 +161,74 @@ class AgoraLiveEngine {
     );
   }
 
+  private ensureGlobalAudioUnlockListeners(): void {
+    if (this.gestureUnlockInstalled || typeof window === 'undefined') return;
+    this.gestureUnlockInstalled = true;
+    const unlock = () => {
+      this.resumeAllViewerAudio();
+    };
+    window.addEventListener('pointerdown', unlock, { passive: true });
+    window.addEventListener('touchstart', unlock, { passive: true });
+    window.addEventListener('click', unlock, { passive: true });
+    window.addEventListener('alphamate-unlock-live-audio', unlock);
+  }
+
   private async loadAgoraSdk() {
     const mod = await import('agora-rtc-sdk-ng');
     const AgoraRTC = mod.default || mod;
     try {
       AgoraRTC.disableLogUpload?.();
       AgoraRTC.setLogLevel?.(4);
+      if (!this.autoplayHookInstalled) {
+        this.autoplayHookInstalled = true;
+        this.ensureGlobalAudioUnlockListeners();
+        AgoraRTC.onAutoplayFailed = () => {
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('alphamate-audio-autoplay-blocked'));
+          }
+        };
+      }
     } catch {
       // ignore
     }
     return AgoraRTC;
   }
 
+  /**
+   * Diffs tracks on the target MediaStream instead of removing & re-adding unchanged tracks.
+   * Prevents live audio glitches when remote video turns OFF/ON.
+   */
   private rebuildMediaStream(target: MediaStream, videoTrack: any | null, audioTrack: any | null): MediaStream {
-    target.getTracks().forEach((t) => {
+    const desiredIds = new Set<string>();
+    const vRaw: MediaStreamTrack | undefined = videoTrack?.getMediaStreamTrack?.();
+    const aRaw: MediaStreamTrack | undefined = audioTrack?.getMediaStreamTrack?.();
+
+    if (vRaw && vRaw.readyState === 'live') desiredIds.add(vRaw.id);
+    if (aRaw && aRaw.readyState === 'live') desiredIds.add(aRaw.id);
+
+    target.getTracks().forEach((existing) => {
+      if (!desiredIds.has(existing.id) || existing.readyState !== 'live') {
+        try {
+          target.removeTrack(existing);
+        } catch {
+          // ignore
+        }
+      }
+    });
+
+    if (vRaw && vRaw.readyState === 'live' && !target.getVideoTracks().some((t) => t.id === vRaw.id)) {
       try {
-        target.removeTrack(t);
+        target.addTrack(vRaw);
       } catch {
         // ignore
       }
-    });
-    const vRaw: MediaStreamTrack | undefined = videoTrack?.getMediaStreamTrack?.();
-    if (vRaw && vRaw.readyState === 'live') {
-      target.addTrack(vRaw);
     }
-    const aRaw: MediaStreamTrack | undefined = audioTrack?.getMediaStreamTrack?.();
-    if (aRaw && aRaw.readyState === 'live') {
-      target.addTrack(aRaw);
+    if (aRaw && aRaw.readyState === 'live' && !target.getAudioTracks().some((t) => t.id === aRaw.id)) {
+      try {
+        target.addTrack(aRaw);
+      } catch {
+        // ignore
+      }
     }
     return target;
   }
@@ -293,17 +338,17 @@ class AgoraLiveEngine {
           (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
         const encoderConfig = isGuestPublisher
           ? isPortraitViewport
-            ? { width: 480, height: 640, frameRate: 24, bitrateMin: 300, bitrateMax: 850 }
+            ? { width: 480, height: 640, frameRate: 24, bitrateMin: 400, bitrateMax: 1000 }
             : '480p_4'
           : isPortraitViewport
           ? {
               width: 720,
               height: 960,
-              frameRate: Capacitor.isNativePlatform() ? 24 : 30,
-              bitrateMin: 800,
-              bitrateMax: 2000,
+              frameRate: 30,
+              bitrateMin: 950,
+              bitrateMax: 2400,
             }
-          : '720p_2';
+          : '720p_3';
 
         // On portrait mobile, capture native 3:4 full-sensor portrait FIRST so Android Camera2
         // does not engage 16:9 Video EIS crop-zoom (which Agora's default 16:9 preset triggers).
@@ -312,11 +357,18 @@ class AgoraLiveEngine {
             isGuest: isGuestPublisher,
           });
           if (uncroppedTrack) {
+            if ('contentHint' in uncroppedTrack) {
+              try {
+                (uncroppedTrack as any).contentHint = 'motion';
+              } catch {
+                // ignore
+              }
+            }
             localVideoTrack = AgoraRTC.createCustomVideoTrack({
               mediaStreamTrack: uncroppedTrack,
-              bitrateMin: isGuestPublisher ? 300 : 800,
-              bitrateMax: isGuestPublisher ? 850 : 2000,
-              optimizationMode: 'detail',
+              bitrateMin: isGuestPublisher ? 400 : 950,
+              bitrateMax: isGuestPublisher ? 1000 : 2400,
+              optimizationMode: 'motion',
             });
           }
         }
@@ -325,6 +377,7 @@ class AgoraLiveEngine {
           localVideoTrack = await AgoraRTC.createCameraVideoTrack({
             facingMode: facing,
             encoderConfig,
+            optimizationMode: 'motion',
           });
           await resetCameraTrackToWidestFov(localVideoTrack?.getMediaStreamTrack?.(), {
             isPortraitViewport,
@@ -520,11 +573,11 @@ class AgoraLiveEngine {
       ? {
           width: 720,
           height: 960,
-          frameRate: Capacitor.isNativePlatform() ? 24 : 30,
-          bitrateMin: 800,
-          bitrateMax: 2000,
+          frameRate: 30,
+          bitrateMin: 950,
+          bitrateMax: 2400,
         }
-      : '720p_2';
+      : '720p_3';
 
     const oldVideoTrack = session.localVideoTrack;
     const isAndroid =
@@ -549,11 +602,18 @@ class AgoraLiveEngine {
         isGuest: false,
       });
       if (uncroppedTrack) {
+        if ('contentHint' in uncroppedTrack) {
+          try {
+            (uncroppedTrack as any).contentHint = 'motion';
+          } catch {
+            // ignore
+          }
+        }
         newVideoTrack = AgoraRTC.createCustomVideoTrack({
           mediaStreamTrack: uncroppedTrack,
-          bitrateMin: 800,
-          bitrateMax: 2000,
-          optimizationMode: 'detail',
+          bitrateMin: 950,
+          bitrateMax: 2400,
+          optimizationMode: 'motion',
         });
       }
     }
@@ -562,6 +622,7 @@ class AgoraLiveEngine {
       newVideoTrack = await AgoraRTC.createCameraVideoTrack({
         facingMode: nextFacing,
         encoderConfig: flipEncoderConfig,
+        optimizationMode: 'motion',
       });
       await resetCameraTrackToWidestFov(newVideoTrack?.getMediaStreamTrack?.(), {
         isPortraitViewport,
@@ -710,6 +771,7 @@ class AgoraLiveEngine {
         remoteVideoTrack: null,
         remoteAudioTrack: null,
         mediaStream,
+        muted: this.desiredViewerMutedByStream.get(streamId) === true,
         closed: false,
         statsTimer: null,
         onConnectionStateChange: options.onConnectionStateChange,
@@ -732,19 +794,42 @@ class AgoraLiveEngine {
           if (rawTrack) {
             this.rebuildMediaStream(mediaStream, session.remoteVideoTrack, session.remoteAudioTrack);
             options.onTrackAdded?.(rawTrack, mediaStream);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('alphamate-live-remote-track', {
+                  detail: { streamId, stream: mediaStream, track: rawTrack, mediaType: 'video', action: 'published' },
+                })
+              );
+            }
           }
         } else if (mediaType === 'audio' && user.audioTrack) {
           session.remoteAudioTrack = user.audioTrack;
+          const isMuted = session.muted || this.desiredViewerMutedByStream.get(streamId) === true;
+          session.muted = isMuted;
           try {
-            user.audioTrack.setVolume(100);
-            user.audioTrack.play();
+            user.audioTrack.setVolume(isMuted ? 0 : 100);
+            if (isMuted) {
+              user.audioTrack.stop?.();
+            } else {
+              user.audioTrack.play();
+            }
           } catch {
-            // browser autoplay may require user interaction
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(new CustomEvent('alphamate-audio-autoplay-blocked'));
+            }
           }
           const rawTrack: MediaStreamTrack | undefined = user.audioTrack.getMediaStreamTrack?.();
           if (rawTrack) {
+            rawTrack.enabled = !isMuted;
             this.rebuildMediaStream(mediaStream, session.remoteVideoTrack, session.remoteAudioTrack);
             options.onTrackAdded?.(rawTrack, mediaStream);
+            if (typeof window !== 'undefined') {
+              window.dispatchEvent(
+                new CustomEvent('alphamate-live-remote-track', {
+                  detail: { streamId, stream: mediaStream, track: rawTrack, mediaType: 'audio', action: 'published' },
+                })
+              );
+            }
           }
         }
       };
@@ -780,8 +865,22 @@ class AgoraLiveEngine {
       client.on('user-unpublished', (_user: any, mediaType: 'video' | 'audio') => {
         if (session.closed) return;
         if (mediaType === 'video') session.remoteVideoTrack = null;
-        if (mediaType === 'audio') session.remoteAudioTrack = null;
+        if (mediaType === 'audio') {
+          try {
+            session.remoteAudioTrack?.stop?.();
+          } catch {
+            // ignore
+          }
+          session.remoteAudioTrack = null;
+        }
         this.rebuildMediaStream(mediaStream, session.remoteVideoTrack, session.remoteAudioTrack);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('alphamate-live-remote-track', {
+              detail: { streamId, stream: mediaStream, mediaType, action: 'unpublished' },
+            })
+          );
+        }
       });
 
       await client.setClientRole('audience');
@@ -832,9 +931,45 @@ class AgoraLiveEngine {
     }
   }
 
+  public setViewerAudioMuted(streamId: string, muted: boolean): void {
+    if (!streamId) return;
+    this.desiredViewerMutedByStream.set(streamId, muted);
+    const session = this.viewerSessions.get(streamId);
+    if (!session || session.closed) return;
+    session.muted = muted;
+    try {
+      session.mediaStream.getAudioTracks().forEach((t) => {
+        t.enabled = !muted;
+      });
+    } catch {
+      // ignore
+    }
+    try {
+      if (muted) {
+        session.remoteAudioTrack?.setVolume?.(0);
+        session.remoteAudioTrack?.stop?.();
+      } else {
+        session.remoteAudioTrack?.setVolume?.(100);
+        session.remoteAudioTrack?.play?.();
+      }
+    } catch {
+      // ignore
+    }
+  }
+
   public resumeViewerAudio(streamId: string): void {
     const session = this.viewerSessions.get(streamId);
     if (!session || session.closed) return;
+    const isMuted = session.muted || this.desiredViewerMutedByStream.get(streamId) === true;
+    if (isMuted) {
+      try {
+        session.remoteAudioTrack?.setVolume?.(0);
+        session.remoteAudioTrack?.stop?.();
+      } catch {
+        // ignore
+      }
+      return;
+    }
     try {
       session.remoteAudioTrack?.setVolume?.(100);
       session.remoteAudioTrack?.play?.();
@@ -843,7 +978,19 @@ class AgoraLiveEngine {
     }
   }
 
+  public resumeAllViewerAudio(): void {
+    this.viewerSessions.forEach((_session, streamId) => {
+      this.resumeViewerAudio(streamId);
+    });
+  }
+
+  public hasActiveViewerSession(streamId: string): boolean {
+    const session = this.viewerSessions.get(streamId);
+    return Boolean(session && !session.closed);
+  }
+
   public async unsubscribeFromRemoteBroadcast(streamId: string): Promise<void> {
+    this.desiredViewerMutedByStream.delete(streamId);
     const session = this.viewerSessions.get(streamId);
     if (!session) return;
     session.closed = true;

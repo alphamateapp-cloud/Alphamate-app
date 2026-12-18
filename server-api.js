@@ -250,6 +250,7 @@ export function createApiApp() {
     try {
       await forwardWebRtcRequestUpstream(req, res);
     } catch (error) {
+      if (res.headersSent) return;
       const status = error?.statusCode || 502;
       console.warn('[SFU Proxy] Upstream forward failed:', error?.message || error);
       return res.status(status).json({
@@ -268,6 +269,7 @@ export function createApiApp() {
     try {
       await forwardWebRtcRequestUpstream(req, res);
     } catch (error) {
+      if (res.headersSent) return;
       const status = error?.statusCode || 502;
       console.warn('[TURN Proxy] Upstream forward failed:', error?.message || error);
       return res.status(status).json({
@@ -286,6 +288,7 @@ export function createApiApp() {
     try {
       await forwardWebRtcRequestUpstream(req, res);
     } catch (error) {
+      if (res.headersSent) return;
       const status = error?.statusCode || 502;
       console.warn('[Agora Proxy] Upstream forward failed:', error?.message || error);
       return res.status(status).json({
@@ -571,6 +574,46 @@ export function createApiApp() {
     return healthRefreshInFlight;
   }
 
+  let cachedServerAppVersionMeta = null;
+  function readServerAppVersionMeta() {
+    if (cachedServerAppVersionMeta) return cachedServerAppVersionMeta;
+    let version = '1.5.2';
+    let buildNumber = 17;
+    try {
+      const pkg = JSON.parse(fs.readFileSync(path.join(__dirname, 'package.json'), 'utf8'));
+      if (pkg?.version) version = String(pkg.version).trim();
+    } catch {
+      // keep default
+    }
+    try {
+      const gradlePath = path.join(__dirname, 'android', 'app', 'build.gradle');
+      if (fs.existsSync(gradlePath)) {
+        const gradle = fs.readFileSync(gradlePath, 'utf8');
+        const match = gradle.match(/versionCode\s+(\d+)/);
+        if (match) buildNumber = Number(match[1]);
+      }
+    } catch {
+      // keep default
+    }
+    cachedServerAppVersionMeta = {
+      version,
+      buildNumber,
+      androidPackageId: 'com.alphamate.liveparty',
+      playStoreUrl: 'https://play.google.com/store/apps/details?id=com.alphamate.liveparty',
+    };
+    return cachedServerAppVersionMeta;
+  }
+
+  app.get('/api/app/version', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+    res.setHeader('Pragma', 'no-cache');
+    return res.status(200).json({
+      ok: true,
+      ...readServerAppVersionMeta(),
+      serverTime: new Date().toISOString(),
+    });
+  });
+
   app.get('/api/health', async (req, res) => {
     try {
       const hasLocalWebRtc = Boolean(
@@ -586,6 +629,7 @@ export function createApiApp() {
           await forwardWebRtcRequestUpstream(req, res);
           return;
         } catch {
+          if (res.headersSent) return;
           // Fall back to local health status if upstream is unreachable
         }
       }

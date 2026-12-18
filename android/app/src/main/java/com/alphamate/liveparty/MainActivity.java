@@ -43,6 +43,7 @@ public class MainActivity extends BridgeActivity {
         registerPlugin(SystemInsetsPlugin.class);
         registerPlugin(DeviceSecurityPlugin.class);
         registerPlugin(PartyPictureInPicturePlugin.class);
+        registerPlugin(AppStoreUpdatePlugin.class);
         // Append SafePushNotificationsPlugin to initialPlugins so BridgeActivity.load() registers it
         // AFTER capacitor.plugins.json and overrides stock PushNotificationsPlugin with crash-safe Firebase guards.
         this.initialPlugins.add(SafePushNotificationsPlugin.class);

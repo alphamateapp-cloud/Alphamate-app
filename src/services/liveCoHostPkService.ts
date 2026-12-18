@@ -4,20 +4,59 @@ import { realtimeSocket } from './realtimeSocket';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
 
 export const LIVE_PK_DURATION_MS = 5 * 60 * 1000; // 5 minutes exact PK timer
+export const LIVE_PK_QUALIFY_WINDOW_MS = 2 * 60 * 1000; // First 2 minutes (05:00 -> 03:00) qualify for 2x / 3x
+export const LIVE_PK_MULTIPLIER_WINDOW_END_MS = 3 * 60 * 1000; // Entire 3rd minute (03:00 -> 02:00) runs 2x / 3x
+export const LIVE_PK_DOUBLE_THRESHOLD_COINS = 300; // 300..499 coins in first 2 min => 2x in 3rd min
+export const LIVE_PK_TRIPLE_THRESHOLD_COINS = 500; // 500+ coins in first 2 min => 3x in 3rd min
 
 export type LiveCoHostSignalType =
   | 'cohost_invite'
   | 'cohost_accept'
   | 'cohost_reject'
   | 'cohost_end'
+  | 'cohost_partner_mute'
+  | 'live_media_state'
   | 'pk_request'
   | 'pk_accept'
   | 'pk_reject'
   | 'pk_score'
+  | 'pk_result'
+  | 'pk_end'
   | 'guest_invite'
   | 'guest_accept'
   | 'guest_reject'
   | 'guest_end';
+
+export interface PkOpponentGiftNotice {
+  id: string;
+  side: 'hostA' | 'hostB';
+  senderName: string;
+  senderAvatar?: string;
+  recipientName: string;
+  giftName: string;
+  giftIcon: string;
+  giftThumbnailUrl?: string;
+  actualCoins: number;
+  pointsAwarded: number;
+  multiplier: 1 | 2 | 3;
+  quantity: number;
+  comboCount: number;
+  createdAtMs: number;
+}
+
+export interface PkMatchContributor {
+  id: string;
+  displayName: string;
+  avatar: string;
+  level: number;
+  vipTier: number;
+  /** Actual real coins gifted by this user during THIS PK match */
+  coins: number;
+  /** PK match points contributed (including 2x/3x bonus during 3rd minute) */
+  points: number;
+  giftCount: number;
+  lastGiftIcon?: string;
+}
 
 export interface IncomingCoHostInvite {
   inviteId: string;
@@ -67,6 +106,177 @@ export interface ActiveLivePkState {
   hostBStreamId: string;
   hostAScore: number;
   hostBScore: number;
+  /** Actual gifted coins received during the first 2 minutes (05:00 -> 03:00) */
+  hostAFirst2MinCoins: number;
+  hostBFirst2MinCoins: number;
+  /** Per-match contributors for Host A (separate from stream Top Givers) */
+  hostAContributors: PkMatchContributor[];
+  /** Per-match contributors for Host B (separate from stream Top Givers) */
+  hostBContributors: PkMatchContributor[];
+}
+
+export type PkMultiplierLevel = 1 | 2 | 3;
+
+export interface PkPhaseSnapshot {
+  phase: 'qualifying' | 'bonus' | 'final' | 'ended';
+  elapsedMs: number;
+  remainingSec: number;
+  /** Seconds left in the qualifying window (during qualifying) or in the 2x/3x bonus minute (during bonus) */
+  phaseRemainingSec: number;
+  qualifiedA: PkMultiplierLevel;
+  qualifiedB: PkMultiplierLevel;
+  activeMultiplierA: PkMultiplierLevel;
+  activeMultiplierB: PkMultiplierLevel;
+}
+
+export function getQualifiedPkMultiplier(first2MinCoins: number): PkMultiplierLevel {
+  const safeCoins = Math.max(0, Number(first2MinCoins) || 0);
+  if (safeCoins >= LIVE_PK_TRIPLE_THRESHOLD_COINS) return 3;
+  if (safeCoins >= LIVE_PK_DOUBLE_THRESHOLD_COINS) return 2;
+  return 1;
+}
+
+export function getPkPhaseState(
+  startedAtMs: number,
+  endsAtMs: number,
+  nowMs: number,
+  first2MinCoinsA: number,
+  first2MinCoinsB: number
+): PkPhaseSnapshot {
+  const qualifiedA = getQualifiedPkMultiplier(first2MinCoinsA);
+  const qualifiedB = getQualifiedPkMultiplier(first2MinCoinsB);
+  const elapsedMs = Math.max(0, nowMs - startedAtMs);
+  const remainingMs = Math.max(0, endsAtMs - nowMs);
+  const remainingSec = Math.ceil(remainingMs / 1000);
+
+  if (remainingMs <= 0) {
+    return {
+      phase: 'ended',
+      elapsedMs,
+      remainingSec: 0,
+      phaseRemainingSec: 0,
+      qualifiedA,
+      qualifiedB,
+      activeMultiplierA: 1,
+      activeMultiplierB: 1,
+    };
+  }
+
+  if (elapsedMs < LIVE_PK_QUALIFY_WINDOW_MS) {
+    return {
+      phase: 'qualifying',
+      elapsedMs,
+      remainingSec,
+      phaseRemainingSec: Math.max(0, Math.ceil((LIVE_PK_QUALIFY_WINDOW_MS - elapsedMs) / 1000)),
+      qualifiedA,
+      qualifiedB,
+      activeMultiplierA: 1,
+      activeMultiplierB: 1,
+    };
+  }
+
+  if (elapsedMs < LIVE_PK_MULTIPLIER_WINDOW_END_MS) {
+    return {
+      phase: 'bonus',
+      elapsedMs,
+      remainingSec,
+      phaseRemainingSec: Math.max(0, Math.ceil((LIVE_PK_MULTIPLIER_WINDOW_END_MS - elapsedMs) / 1000)),
+      qualifiedA,
+      qualifiedB,
+      activeMultiplierA: qualifiedA,
+      activeMultiplierB: qualifiedB,
+    };
+  }
+
+  return {
+    phase: 'final',
+    elapsedMs,
+    remainingSec,
+    phaseRemainingSec: 0,
+    qualifiedA,
+    qualifiedB,
+    activeMultiplierA: 1,
+    activeMultiplierB: 1,
+  };
+}
+
+export function sanitizePkContributors(raw: any): PkMatchContributor[] {
+  if (!Array.isArray(raw)) return [];
+  const dedup = new Map<string, PkMatchContributor>();
+  for (const item of raw) {
+    const id = String(item?.id || '').trim();
+    if (!id) continue;
+    const coins = Math.max(0, Math.floor(Number(item?.coins) || 0));
+    const points = Math.max(coins, Math.floor(Number(item?.points) || coins));
+    const existing = dedup.get(id);
+    if (!existing || points > existing.points || coins > existing.coins) {
+      dedup.set(id, {
+        id,
+        displayName: String(item?.displayName || 'Viewer').trim().slice(0, 60) || 'Viewer',
+        avatar: safeImageSrc(item?.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
+        level: Math.max(0, Number(item?.level) || 0),
+        vipTier: Math.max(0, Number(item?.vipTier) || 0),
+        coins,
+        points,
+        giftCount: Math.max(1, Math.floor(Number(item?.giftCount) || 1)),
+        ...(typeof item?.lastGiftIcon === 'string' && item.lastGiftIcon
+          ? { lastGiftIcon: item.lastGiftIcon.slice(0, 12) }
+          : {}),
+      });
+    }
+  }
+  return Array.from(dedup.values())
+    .sort((a, b) => b.points - a.points || b.coins - a.coins)
+    .slice(0, 20);
+}
+
+export function upsertPkContributor(
+  list: PkMatchContributor[],
+  incoming: {
+    id: string;
+    displayName: string;
+    avatar?: string;
+    level?: number;
+    vipTier?: number;
+    coinsDelta: number;
+    pointsDelta: number;
+    giftCountDelta?: number;
+    lastGiftIcon?: string;
+  }
+): PkMatchContributor[] {
+  const id = String(incoming.id || '').trim();
+  if (!id || incoming.coinsDelta <= 0) return list;
+  const safeCoins = Math.max(0, Math.floor(incoming.coinsDelta));
+  const safePoints = Math.max(safeCoins, Math.floor(incoming.pointsDelta));
+  const safeGifts = Math.max(1, Math.floor(incoming.giftCountDelta || 1));
+  const next = list.map((c) => ({ ...c }));
+  const idx = next.findIndex((c) => c.id === id);
+  if (idx !== -1) {
+    next[idx] = {
+      ...next[idx],
+      displayName: incoming.displayName || next[idx].displayName,
+      avatar: safeImageSrc(incoming.avatar, next[idx].avatar) || next[idx].avatar,
+      level: typeof incoming.level === 'number' ? incoming.level : next[idx].level,
+      vipTier: typeof incoming.vipTier === 'number' ? incoming.vipTier : next[idx].vipTier,
+      coins: next[idx].coins + safeCoins,
+      points: next[idx].points + safePoints,
+      giftCount: next[idx].giftCount + safeGifts,
+      lastGiftIcon: incoming.lastGiftIcon || next[idx].lastGiftIcon,
+    };
+  } else {
+    next.push({
+      id,
+      displayName: String(incoming.displayName || 'Viewer').trim().slice(0, 60) || 'Viewer',
+      avatar: safeImageSrc(incoming.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
+      level: Math.max(0, Number(incoming.level) || 0),
+      vipTier: Math.max(0, Number(incoming.vipTier) || 0),
+      coins: safeCoins,
+      points: safePoints,
+      giftCount: safeGifts,
+      ...(incoming.lastGiftIcon ? { lastGiftIcon: incoming.lastGiftIcon.slice(0, 12) } : {}),
+    });
+  }
+  return next.sort((a, b) => b.points - a.points || b.coins - a.coins).slice(0, 20);
 }
 
 export function sanitizeCompactUser(u: any): User {
@@ -200,6 +410,7 @@ export async function persistOwnLiveCoHostState(
       coHostStreamId: null,
       coHostSessionId: null,
       coHostRole: null,
+      coHostPartnerMuted: false,
       isPkMatchActive: false,
       isPK: false,
       pkStatus: 'idle',
@@ -208,6 +419,10 @@ export async function persistOwnLiveCoHostState(
       pkEndsAtMs: null,
       pkLeftScore: 0,
       pkRightScore: 0,
+      pkFirst2MinCoinsA: 0,
+      pkFirst2MinCoinsB: 0,
+      pkContributorsA: [],
+      pkContributorsB: [],
       pkHostAId: null,
       pkHostBId: null,
       pkHostAStreamId: null,
@@ -219,6 +434,7 @@ export async function persistOwnLiveCoHostState(
   await updateLiveStreamFields(myStreamId, {
     liveMode: '1v1',
     isCoHostConnected: true,
+    coHostPartnerMuted: false,
     coHost: {
       id: coHost.partnerHost.id,
       uniqueId: coHost.partnerHost.uniqueId || coHost.partnerHost.id,
@@ -236,7 +452,8 @@ export async function persistOwnLiveCoHostState(
 }
 
 /**
- * Persists the current host's 5-minute PK Match state & scores onto their liveStreams/{streamId} doc.
+ * Persists the current host's 5-minute PK Match state, 2x/3x qualification coins,
+ * scores, and top per-match contributors onto their liveStreams/{streamId} doc.
  */
 export async function persistOwnLivePkState(
   myStreamId: string,
@@ -255,6 +472,10 @@ export async function persistOwnLivePkState(
       pkEndsAtMs: null,
       pkLeftScore: 0,
       pkRightScore: 0,
+      pkFirst2MinCoinsA: 0,
+      pkFirst2MinCoinsB: 0,
+      pkContributorsA: [],
+      pkContributorsB: [],
     });
     return;
   }
@@ -269,6 +490,10 @@ export async function persistOwnLivePkState(
     pkEndsAtMs: pk.endsAtMs,
     pkLeftScore: Math.max(0, Math.floor(pk.hostAScore)),
     pkRightScore: Math.max(0, Math.floor(pk.hostBScore)),
+    pkFirst2MinCoinsA: Math.max(0, Math.floor(pk.hostAFirst2MinCoins || 0)),
+    pkFirst2MinCoinsB: Math.max(0, Math.floor(pk.hostBFirst2MinCoins || 0)),
+    pkContributorsA: sanitizePkContributors(pk.hostAContributors).slice(0, 15),
+    pkContributorsB: sanitizePkContributors(pk.hostBContributors).slice(0, 15),
     pkHostAId: pk.hostAId,
     pkHostBId: pk.hostBId,
     pkHostAStreamId: pk.hostAStreamId,

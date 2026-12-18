@@ -1,9 +1,12 @@
-const FEATURE_PACK_CACHE_NAME = 'alphamate-feature-packs-v1';
-const FEATURE_PACK_VERSION_KEY = 'alphamate_feature_pack_installed_v1';
+import { APP_VERSION } from '../utils/appVersion';
+
+const FEATURE_PACK_CACHE_NAME = `alphamate-feature-packs-${APP_VERSION}`;
+const FEATURE_PACK_VERSION_KEY = `alphamate_feature_pack_installed_${APP_VERSION}`;
 
 const CORE_FEATURE_PACK_ASSETS: string[] = [
-  '/icons/icon-192.png',
-  '/icons/icon-512.png',
+  '/pwa-192x192.png',
+  '/pwa-512x512.png',
+  '/alpha-mate-logo-emblem.webp',
   '/manifest.webmanifest',
 ];
 

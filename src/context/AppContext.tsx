@@ -102,6 +102,7 @@ import {
   syncLiveStreamToFirestore,
   deleteLiveStreamFromFirestore,
   subscribeToLiveStreams,
+  getCanonicalLiveStreamId,
   getCanonicalPartyRoomId,
   isLegacyErrorCardId,
   purgeStaleHostCardsInFirestore,
@@ -6412,10 +6413,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const isOwnerHost =
         streamToClose.host.id === currentUser.id ||
         Boolean(auth.currentUser?.uid && streamToClose.host.id === auth.currentUser.uid) ||
-        streamToClose.id.startsWith('live_my_') ||
-        streamToClose.id.startsWith('live_host_');
+        streamToClose.id === getCanonicalLiveStreamId(hostUid) ||
+        streamToClose.id.startsWith('live_my_');
 
       if (isOwnerHost) {
+        announcedLiveIdsRef.current.delete(streamToClose.id);
         removedLiveUntilRef.current.set(streamToClose.id, Date.now());
         realtimeSocket.sendRoomSignal('live', streamToClose.id, { type: 'stream_ended' });
         realtimeSocket.leaveRoom('live', streamToClose.id);

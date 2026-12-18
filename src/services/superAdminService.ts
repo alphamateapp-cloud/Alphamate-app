@@ -288,6 +288,14 @@ export interface SuperAdminAppConfig {
   maintenanceMode: boolean;
   maintenanceMessage: string;
   minSupportedVersion: string;
+  latestVersion?: string;
+  minAndroidBuildCode?: number;
+  forceUpdateEnabled?: boolean;
+  autoEnforceAndroidServerVersion?: boolean;
+  playStoreUrl?: string;
+  updateTitle?: string;
+  updateMessage?: string;
+  updatePushedAt?: string;
   globalAnnouncement: string;
   announcementActive: boolean;
   giftDefaultOpacity: number;
@@ -352,7 +360,15 @@ export const DEFAULT_APP_CONFIG: SuperAdminAppConfig = {
   supportEmail: 'alphamateapp@gmail.com',
   maintenanceMode: false,
   maintenanceMessage: 'Alpha Mate is undergoing scheduled maintenance. Please check back shortly.',
-  minSupportedVersion: '1.4.4',
+  minSupportedVersion: '1.5.2',
+  latestVersion: '1.5.2',
+  minAndroidBuildCode: 17,
+  forceUpdateEnabled: true,
+  autoEnforceAndroidServerVersion: false,
+  playStoreUrl: 'https://play.google.com/store/apps/details?id=com.alphamate.liveparty',
+  updateTitle: 'New Update Available',
+  updateMessage:
+    'A newer version of Alpha Mate is now live on Google Play Store with improved voice, faster video, and important fixes. Please update now to continue.',
   globalAnnouncement: '',
   announcementActive: false,
   giftDefaultOpacity: 95,

@@ -24,7 +24,8 @@ app.use(
         filePath.endsWith('sw.js') ||
         filePath.endsWith('registerSW.js') ||
         filePath.endsWith('manifest.webmanifest') ||
-        filePath.endsWith('manifest.json')
+        filePath.endsWith('manifest.json') ||
+        filePath.endsWith('version.json')
       ) {
         res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
       } else if (HASHED_ASSET_RE.test(filePath)) {

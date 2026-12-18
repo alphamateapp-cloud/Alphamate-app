@@ -18,16 +18,20 @@ async function startServer() {
   server.keepAliveTimeout = 65_000;
   server.headersTimeout = 66_000;
 
+  let viteServer: Awaited<ReturnType<typeof createViteServer>> | null = null;
+
   if (process.env.NODE_ENV !== 'production') {
-    const vite = await createViteServer({
+    const hmrDisabled = process.env.DISABLE_HMR === 'true';
+    viteServer = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR !== 'true',
-        ws: { server },
+        hmr: hmrDisabled ? false : { server },
+        ws: hmrDisabled ? false : { server },
+        watch: hmrDisabled ? null : undefined,
       },
       appType: 'spa',
     });
-    app.use(vite.middlewares);
+    app.use(viteServer.middlewares);
   } else {
     const HASHED_ASSET_RE = /[\\/]assets[\\/][^\\/]+-[A-Za-z0-9_-]{6,}\.(?:js|css|webp|avif|jpe?g|png|svg|woff2?)$/i;
     app.use(
@@ -41,7 +45,8 @@ async function startServer() {
             filePath.endsWith('sw.js') ||
             filePath.endsWith('registerSW.js') ||
             filePath.endsWith('manifest.webmanifest') ||
-            filePath.endsWith('manifest.json')
+            filePath.endsWith('manifest.json') ||
+            filePath.endsWith('version.json')
           ) {
             res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
           } else if (HASHED_ASSET_RE.test(filePath)) {
@@ -63,9 +68,20 @@ async function startServer() {
     verifyFirebaseIdToken: app.locals.verifyFirebaseIdToken,
   });
 
+  const shutdown = () => {
+    void viteServer?.close().catch(() => {});
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+
   server.listen(PORT, '0.0.0.0', () => {
     console.log(`[Alpha Mate] Dev & API + WebSocket Server running on port ${PORT}`);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error('[Alpha Mate] Failed to start server:', err);
+  process.exit(1);
+});

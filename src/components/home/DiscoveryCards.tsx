@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { memo } from 'react';
 import { Crown, Lock, Mic, Radio, Swords, Trophy, Users } from 'lucide-react';
 import { LiveStream, PartyRoom, User } from '../../types';
 import { LevelBadgeIcon } from '../brand/LevelBadgeIcon';
@@ -193,7 +193,7 @@ interface LiveDiscoveryCardProps {
  * B. 1 VS 1 LIVE (Not Started)
  * C. PK LIVE (Match Started)
  */
-export const LiveDiscoveryCard: React.FC<LiveDiscoveryCardProps> = ({
+export const LiveDiscoveryCard: React.FC<LiveDiscoveryCardProps> = memo(({
   stream,
   featuredRank,
   onSelect,
@@ -487,7 +487,8 @@ export const LiveDiscoveryCard: React.FC<LiveDiscoveryCardProps> = ({
       </div>
     </button>
   );
-};
+});
+LiveDiscoveryCard.displayName = 'LiveDiscoveryCard';
 
 interface PartyDiscoveryCardProps {
   room: PartyRoom;
@@ -503,7 +504,7 @@ interface PartyDiscoveryCardProps {
  * - Bottom Seat Occupants Preview displaying actual circular DPs of currently seated users
  *   (adapts cleanly for 1-4, 5-8, 9-16 seated users with +N overflow indicator)
  */
-export const PartyDiscoveryCard: React.FC<PartyDiscoveryCardProps> = ({
+export const PartyDiscoveryCard: React.FC<PartyDiscoveryCardProps> = memo(({
   room,
   featuredRank,
   onSelect,
@@ -656,4 +657,5 @@ export const PartyDiscoveryCard: React.FC<PartyDiscoveryCardProps> = ({
       </div>
     </button>
   );
-};
+});
+PartyDiscoveryCard.displayName = 'PartyDiscoveryCard';

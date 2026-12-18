@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
   Crown,
   Gift,
@@ -17,6 +17,7 @@ import { MAX_LIVE_GUEST_SLOTS, type LiveGuestSeat } from '../../services/liveGue
 import { DEFAULT_AVATAR_URL, getHdImageUrl, safeImageSrc } from '../../utils/imageHd';
 import { LevelBadgeIcon } from '../brand/LevelBadgeIcon';
 import type { ConnectionState } from '../../services/webrtcService';
+import { liveRtcRouter } from '../../services/liveRtcRouter';
 
 export interface SoloLiveGuestStageProps {
   hostUser: User;
@@ -114,6 +115,7 @@ const ParticipantVideoTile: React.FC<{
   }) => {
     const videoRef = useRef<HTMLVideoElement | null>(null);
     const audioRef = useRef<HTMLAudioElement | null>(null);
+    const [videoFrameReady, setVideoFrameReady] = useState(false);
 
     const hasLiveVideoTrack = Boolean(
       tile.mediaStream &&
@@ -121,33 +123,42 @@ const ParticipantVideoTile: React.FC<{
           .getVideoTracks()
           .some((t) => t.readyState === 'live' && t.enabled !== false)
     );
-    const showVideo = tile.isVideoOn && !tile.hostCameraLocked && Boolean(tile.mediaStream) && hasLiveVideoTrack;
+    const wantVideo = tile.isVideoOn && !tile.hostCameraLocked && Boolean(tile.mediaStream) && hasLiveVideoTrack;
+
+    // Reset frame-ready flag immediately when camera turns off or track disappears so full-card DP shows with zero black flash
+    useEffect(() => {
+      if (!wantVideo) {
+        setVideoFrameReady(false);
+      }
+    }, [wantVideo]);
 
     // Bind dedicated video-only stream keyed by live track IDs so Chrome Android never stays black
-    // when a remote participant's video track arrives after their audio track on the same MediaStream.
+    // when a remote participant's video track arrives after audio OR re-publishes after Camera Off -> On.
     useEffect(() => {
       const videoEl = videoRef.current;
       if (!videoEl) return;
-      if (tile.mediaStream && showVideo) {
+      if (tile.mediaStream && wantVideo) {
         const liveVideoTracks = tile.mediaStream
           .getVideoTracks()
-          .filter((t) => t.readyState === 'live');
+          .filter((t) => t.readyState === 'live' && t.enabled !== false);
         const videoSig = liveVideoTracks.map((t) => t.id).join(',');
         const prevSig = videoEl.dataset.attachedVideoSig || '';
         if (liveVideoTracks.length > 0 && (prevSig !== videoSig || !videoEl.srcObject)) {
+          setVideoFrameReady(false);
           videoEl.srcObject = tile.isLocalSelf ? tile.mediaStream : new MediaStream(liveVideoTracks);
           videoEl.dataset.attachedVideoSig = videoSig;
           liveVideoTracks.forEach((track) => {
-            if (!track.onunmute) {
-              track.onunmute = () => {
-                if (videoEl.isConnected && videoEl.paused) {
-                  videoEl.play().catch(() => {});
-                }
-              };
-            }
+            track.onunmute = () => {
+              if (videoEl.isConnected && videoEl.paused) {
+                videoEl.play().catch(() => {});
+              }
+            };
           });
         }
-        videoEl.muted = true; // Audio is handled by dedicated <audio> (or host viewer audio) to prevent echo
+        videoEl.muted = true; // Audio is handled by dedicated <audio> (or Agora SDK) to prevent echo
+        if (videoEl.readyState >= 2 && videoEl.videoWidth > 0) {
+          setVideoFrameReady(true);
+        }
         if (videoEl.paused || videoEl.readyState < 2) {
           const p = videoEl.play();
           if (p && typeof p.catch === 'function') p.catch(() => {});
@@ -155,12 +166,14 @@ const ParticipantVideoTile: React.FC<{
       } else {
         videoEl.srcObject = null;
         videoEl.dataset.attachedVideoSig = '';
+        setVideoFrameReady(false);
       }
-    }, [tile.mediaStream, tile.isLocalSelf, showVideo, trackTick]);
+    }, [tile.mediaStream, tile.isLocalSelf, wantVideo, trackTick]);
 
-    // Dedicated remote audio element for remote Guests (never plays local self or Host, since Host audio is handled by Solo Live viewer engine).
-    // Always uses a dedicated audio-only MediaStream keyed by live audio track IDs so Chrome Android / WebView
-    // never stays silent when an audio track arrives after the video track on the same mutated WebRTC MediaStream.
+    // Dedicated remote audio management for remote Guests (never plays local self or Host).
+    // - If Agora manages this guest stream, delegate audio exclusively to Agora SDK (zero double-playback / echo!).
+    // - If Cloudflare SFU manages this guest stream, play via dedicated DOM <audio> keyed by track ID with full autoplay recovery.
+    const guestPublishStreamId = tile.guestSeat?.publishStreamId || '';
     const shouldPlayRemoteGuestAudio =
       !tile.isHost && !tile.isLocalSelf && Boolean(tile.mediaStream) && tile.isMicOn && !tile.hostMicLocked;
 
@@ -168,6 +181,40 @@ const ParticipantVideoTile: React.FC<{
       const audioEl = audioRef.current;
       const source = tile.mediaStream;
       if (!audioEl) return;
+
+      const isAgoraManaged =
+        Boolean(guestPublishStreamId) && liveRtcRouter.isStreamAudioManagedByEngine(guestPublishStreamId);
+
+      if (isAgoraManaged) {
+        // Ensure DOM <audio> stays silent while Agora SDK plays the remote audio cleanly
+        audioEl.muted = true;
+        audioEl.pause();
+        audioEl.srcObject = null;
+        audioEl.dataset.attachedAudioSig = '';
+
+        const muteAgora = isRoomAudioMuted || !shouldPlayRemoteGuestAudio;
+        liveRtcRouter.setViewerAudioMuted(guestPublishStreamId, muteAgora);
+        if (!muteAgora) {
+          liveRtcRouter.resumeViewerAudio(guestPublishStreamId);
+        }
+
+        const onUnlockAgora = () => {
+          if (!isRoomAudioMuted && shouldPlayRemoteGuestAudio) {
+            liveRtcRouter.setViewerAudioMuted(guestPublishStreamId, false);
+            liveRtcRouter.resumeViewerAudio(guestPublishStreamId);
+          }
+        };
+        window.addEventListener('alphamate-unlock-live-audio', onUnlockAgora);
+        window.addEventListener('pointerdown', onUnlockAgora, { passive: true });
+        window.addEventListener('touchstart', onUnlockAgora, { passive: true });
+        window.addEventListener('click', onUnlockAgora, { passive: true });
+        return () => {
+          window.removeEventListener('alphamate-unlock-live-audio', onUnlockAgora);
+          window.removeEventListener('pointerdown', onUnlockAgora);
+          window.removeEventListener('touchstart', onUnlockAgora);
+          window.removeEventListener('click', onUnlockAgora);
+        };
+      }
 
       if (!shouldPlayRemoteGuestAudio || !source) {
         audioEl.muted = true;
@@ -242,7 +289,14 @@ const ParticipantVideoTile: React.FC<{
         window.removeEventListener('touchstart', onUnlockGesture);
         window.removeEventListener('click', onUnlockGesture);
       };
-    }, [shouldPlayRemoteGuestAudio, tile.mediaStream, isRoomAudioMuted, trackTick, onGuestAudioAutoplayBlocked]);
+    }, [
+      guestPublishStreamId,
+      shouldPlayRemoteGuestAudio,
+      tile.mediaStream,
+      isRoomAudioMuted,
+      trackTick,
+      onGuestAudioAutoplayBlocked,
+    ]);
 
     // Ensure audio element is stopped cleanly on tile unmount
     useEffect(() => {
@@ -285,70 +339,60 @@ const ParticipantVideoTile: React.FC<{
           />
         )}
 
-        {/* Live Video Stream OR Camera-OFF HD Avatar Fallback */}
-        {showVideo ? (
-          <video
-            ref={videoRef}
-            autoPlay
-            playsInline
-            muted
-            className={`w-full h-full object-cover ${tile.isMirrored ? 'scale-x-[-1]' : ''}`}
-            style={tile.videoFilterStyle}
-          />
-        ) : (
-          <div className="w-full h-full relative flex flex-col items-center justify-center bg-gradient-to-br from-[#231047] via-[#130829] to-[#0B0518]">
+        {/* Live Video Stream (always mounted stably, shown ONLY once a real live frame is decoded — zero black screen!) */}
+        <video
+          ref={videoRef}
+          autoPlay
+          playsInline
+          muted
+          onLoadedData={() => setVideoFrameReady(true)}
+          onPlaying={() => setVideoFrameReady(true)}
+          className={`w-full h-full object-cover ${tile.isMirrored ? 'scale-x-[-1]' : ''} ${
+            wantVideo && videoFrameReady ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+          style={tile.videoFilterStyle}
+        />
+
+        {/* Full-Card Crisp HD Profile Picture (DP) whenever Camera is OFF, Locked, or awaiting first decoded frame */}
+        {(!wantVideo || !videoFrameReady) && (
+          <div className="absolute inset-0 z-[2] w-full h-full bg-[#120826] overflow-hidden">
             <img
               src={safeAvatar}
-              alt=""
-              aria-hidden="true"
-              className="absolute inset-0 w-full h-full object-cover opacity-20 blur-md scale-110 pointer-events-none"
+              alt={tile.displayName}
+              referrerPolicy="no-referrer"
+              onError={(e) => {
+                const img = e.currentTarget;
+                if (img.dataset.fallbackApplied === '1') return;
+                img.dataset.fallbackApplied = '1';
+                img.src = DEFAULT_AVATAR_URL;
+              }}
+              className="w-full h-full object-cover object-center select-none"
             />
-            <div className="relative z-10 flex flex-col items-center justify-center gap-1 px-1">
-              <div
-                className={`rounded-full p-[1.5px] ${
-                  tile.isHost
-                    ? 'bg-gradient-to-tr from-amber-400 via-pink-500 to-purple-500'
-                    : tile.isSpotlight
-                    ? 'bg-gradient-to-tr from-amber-300 to-orange-500'
-                    : 'bg-gradient-to-tr from-purple-500 to-cyan-400'
-                }`}
-              >
-                <img
-                  src={safeAvatar}
-                  alt={tile.displayName}
-                  referrerPolicy="no-referrer"
-                  onError={(e) => {
-                    const img = e.currentTarget;
-                    if (img.dataset.fallbackApplied === '1') return;
-                    img.dataset.fallbackApplied = '1';
-                    img.src = DEFAULT_AVATAR_URL;
-                  }}
-                  className={`rounded-full object-cover bg-[#120826] ${
-                    isCompact ? 'w-9 h-9' : isMain ? 'w-16 h-16' : 'w-14 h-14'
-                  }`}
-                />
-              </div>
-              {(!tile.isVideoOn || tile.hostCameraLocked) && (
-                <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-black/65 border border-white/10 text-[8px] font-bold text-zinc-300">
+            <div className="absolute inset-0 bg-black/25 pointer-events-none" />
+            {(!tile.isVideoOn || tile.hostCameraLocked) && (
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <span className="inline-flex items-center gap-0.5 px-2 py-0.5 rounded-full bg-black/65 border border-white/15 text-[8.5px] font-bold text-white shadow-md">
                   {tile.hostCameraLocked ? (
                     <>
-                      <Lock className="w-2 h-2 text-rose-400" />
+                      <Lock className="w-2.5 h-2.5 text-rose-400" />
                       <span>{isCompact ? 'Cam Lock' : 'Camera Locked'}</span>
                     </>
                   ) : (
                     <>
-                      <VideoOff className="w-2 h-2 text-zinc-400" />
+                      <VideoOff className="w-2.5 h-2.5 text-rose-300" />
                       <span>{isCompact ? 'Cam Off' : 'Camera Off'}</span>
                     </>
                   )}
                 </span>
-              )}
-              {tile.isVideoOn && !tile.hostCameraLocked && !hasLiveVideoTrack && (
-                <span className="text-[8px] font-semibold text-purple-200/80 animate-pulse">
+              </div>
+            )}
+            {tile.isVideoOn && !tile.hostCameraLocked && !hasLiveVideoTrack && (
+              <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                <span className="px-2 py-0.5 rounded-full bg-black/60 text-[8.5px] font-semibold text-purple-100 animate-pulse">
                   {tile.connectionState === 'failed' ? 'Reconnecting…' : 'Connecting…'}
                 </span>
-              )}
-            </div>
+              </div>
+            )}
           </div>
         )}
 

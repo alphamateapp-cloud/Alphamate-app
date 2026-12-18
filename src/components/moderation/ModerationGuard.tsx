@@ -1,11 +1,24 @@
-import React, { useCallback, useEffect, useMemo } from 'react';
+import React, { Suspense, lazy, useCallback, useEffect, useMemo } from 'react';
 import { useApp } from '../../context/AppContext';
 import { AdminRestrictionDetail, ScreenType } from '../../types';
 import { SplashScreen } from '../../screens/SplashScreen';
 import { WelcomeScreen } from '../../screens/WelcomeScreen';
-import { AccountRecoveryScreen } from '../../screens/AccountRecoveryScreen';
-import { AccountRestrictionScreen } from './AccountRestrictionScreen';
-import { FeatureRestrictionScreen } from './FeatureRestrictionScreen';
+
+const AccountRecoveryScreen = lazy(() =>
+  import('../../screens/AccountRecoveryScreen').then((m) => ({
+    default: m.AccountRecoveryScreen,
+  }))
+);
+const AccountRestrictionScreen = lazy(() =>
+  import('./AccountRestrictionScreen').then((m) => ({
+    default: m.AccountRestrictionScreen,
+  }))
+);
+const FeatureRestrictionScreen = lazy(() =>
+  import('./FeatureRestrictionScreen').then((m) => ({
+    default: m.FeatureRestrictionScreen,
+  }))
+);
 
 /**
  * Screens accessible without an active authenticated session.
@@ -241,11 +254,13 @@ export const ModerationGuard: React.FC<ModerationGuardProps> = ({
   if (scope === 'live') {
     if (status.isLiveRestricted && adminModerationState.liveRestriction) {
       return (
-        <FeatureRestrictionScreen
-          scope="live"
-          detail={adminModerationState.liveRestriction}
-          onClose={() => handleExitRestrictedFeature('live')}
-        />
+        <Suspense fallback={<SplashScreen />}>
+          <FeatureRestrictionScreen
+            scope="live"
+            detail={adminModerationState.liveRestriction}
+            onClose={() => handleExitRestrictedFeature('live')}
+          />
+        </Suspense>
       );
     }
     return <>{children}</>;
@@ -254,11 +269,13 @@ export const ModerationGuard: React.FC<ModerationGuardProps> = ({
   if (scope === 'party') {
     if (status.isPartyRestricted && adminModerationState.partyRestriction) {
       return (
-        <FeatureRestrictionScreen
-          scope="party"
-          detail={adminModerationState.partyRestriction}
-          onClose={() => handleExitRestrictedFeature('party')}
-        />
+        <Suspense fallback={<SplashScreen />}>
+          <FeatureRestrictionScreen
+            scope="party"
+            detail={adminModerationState.partyRestriction}
+            onClose={() => handleExitRestrictedFeature('party')}
+          />
+        </Suspense>
       );
     }
     return <>{children}</>;
@@ -285,7 +302,13 @@ export const ModerationGuard: React.FC<ModerationGuardProps> = ({
 
   // 4. Account lifecycle gate (deactivated / pending deletion / permanently deleted)
   if (status.isRestrictedLifecycleAccount || currentScreen === 'account_recovery') {
-    return firebaseUser ? <AccountRecoveryScreen /> : <WelcomeScreen />;
+    return firebaseUser ? (
+      <Suspense fallback={<SplashScreen />}>
+        <AccountRecoveryScreen />
+      </Suspense>
+    ) : (
+      <WelcomeScreen />
+    );
   }
 
   // 5. Authentication gate for all protected screens
@@ -296,10 +319,12 @@ export const ModerationGuard: React.FC<ModerationGuardProps> = ({
   // 6. Account-level moderation gate (block / suspension cannot be bypassed)
   if (status.activeAccountRestriction) {
     return (
-      <AccountRestrictionScreen
-        mode={status.activeAccountRestriction.mode}
-        detail={status.activeAccountRestriction.detail}
-      />
+      <Suspense fallback={<SplashScreen />}>
+        <AccountRestrictionScreen
+          mode={status.activeAccountRestriction.mode}
+          detail={status.activeAccountRestriction.detail}
+        />
+      </Suspense>
     );
   }
 
@@ -312,11 +337,13 @@ export const ModerationGuard: React.FC<ModerationGuardProps> = ({
     isAttemptingLiveScreen
   ) {
     return (
-      <FeatureRestrictionScreen
-        scope="live"
-        detail={adminModerationState.liveRestriction}
-        onClose={() => handleExitRestrictedFeature('live')}
-      />
+      <Suspense fallback={<SplashScreen />}>
+        <FeatureRestrictionScreen
+          scope="live"
+          detail={adminModerationState.liveRestriction}
+          onClose={() => handleExitRestrictedFeature('live')}
+        />
+      </Suspense>
     );
   }
 
@@ -328,11 +355,13 @@ export const ModerationGuard: React.FC<ModerationGuardProps> = ({
     isAttemptingPartyRoom
   ) {
     return (
-      <FeatureRestrictionScreen
-        scope="party"
-        detail={adminModerationState.partyRestriction}
-        onClose={() => handleExitRestrictedFeature('party')}
-      />
+      <Suspense fallback={<SplashScreen />}>
+        <FeatureRestrictionScreen
+          scope="party"
+          detail={adminModerationState.partyRestriction}
+          onClose={() => handleExitRestrictedFeature('party')}
+        />
+      </Suspense>
     );
   }
 

@@ -959,10 +959,10 @@ class RealtimeSfuStreamingEngine {
             params.encodings = params.encodings?.length ? params.encodings : [{}];
             params.encodings[0].maxBitrate =
               policy.voicePriorityMode === 'ultra_low_bandwidth'
-                ? 20_000
-                : policy.voicePriorityMode === 'low_bandwidth'
                 ? 24_000
-                : 32_000;
+                : policy.voicePriorityMode === 'low_bandwidth'
+                ? 32_000
+                : 48_000;
             (params.encodings[0] as any).priority = 'high';
             (params.encodings[0] as any).networkPriority = 'high';
             await transceiver.sender.setParameters(params);
@@ -978,8 +978,8 @@ class RealtimeSfuStreamingEngine {
             const policy = smartNetworkService.getPolicy();
             const params = transceiver.sender.getParameters();
             params.encodings = params.encodings?.length ? params.encodings : [{}];
-            params.encodings[0].maxBitrate = Math.max(180_000, policy.liveVideoMaxBitrateKbps * 1000);
-            params.encodings[0].maxFramerate = Math.max(12, policy.liveVideoMaxFramerate || 24);
+            params.encodings[0].maxBitrate = Math.max(320_000, policy.liveVideoMaxBitrateKbps * 1000);
+            params.encodings[0].maxFramerate = Math.max(18, policy.liveVideoMaxFramerate || 30);
             if (policy.liveVideoScaleDownBy > 1) {
               params.encodings[0].scaleResolutionDownBy = policy.liveVideoScaleDownBy;
             }
@@ -1287,20 +1287,20 @@ class RealtimeSfuStreamingEngine {
           ? {
               // Pure native device camera on mobile portrait — zero forced crop-and-scale zoom or ISP lag
               facingMode: { ideal: facing },
-              frameRate: { ideal: 20, max: 24 },
+              frameRate: { ideal: 24, max: 30 },
             }
           : {
               facingMode: { ideal: facing },
               width: { ideal: 480, max: 640 },
               height: { ideal: 360, max: 480 },
-              frameRate: { ideal: 20, max: 24 },
+              frameRate: { ideal: 24, max: 30 },
             }
         : isPortraitViewport
         ? {
-            // Pure native device camera on mobile portrait (Android Chrome natively maps 4:3 sensor to 480x640 portrait)
-            // Zero forced aspectRatio.max / high-res CPU crop-and-scale that causes 2.9x zoom and MediaTek frame lag!
+            // Pure native device camera on mobile portrait (Android Chrome natively maps 4:3 sensor to portrait)
+            // Smooth 30fps with zero forced aspectRatio.max crop-zoom!
             facingMode: { ideal: facing },
-            frameRate: { ideal: 24, max: 24 },
+            frameRate: { ideal: 30, max: 30 },
           }
         : {
             facingMode: { ideal: facing },
@@ -1424,9 +1424,9 @@ class RealtimeSfuStreamingEngine {
         (typeof window !== 'undefined' && window.innerHeight > window.innerWidth);
       const videoConstraints: MediaTrackConstraints = isPortraitViewport
         ? {
-            // Pure native device camera on mobile portrait — zero forced crop-and-scale zoom or ISP lag
+            // Pure native device camera on mobile portrait — smooth 30fps with zero crop-zoom
             facingMode: { ideal: nextFacing },
-            frameRate: { ideal: 24, max: 24 },
+            frameRate: { ideal: 30, max: 30 },
           }
         : {
             facingMode: { ideal: nextFacing },
@@ -2621,8 +2621,8 @@ class RealtimeSfuStreamingEngine {
           params.encodings = [{}];
         }
         if (track.kind === 'video') {
-          const targetBitrate = Math.max(160_000, policy.liveVideoMaxBitrateKbps * 1000);
-          const targetFps = Math.max(12, policy.liveVideoMaxFramerate || 24);
+          const targetBitrate = Math.max(320_000, policy.liveVideoMaxBitrateKbps * 1000);
+          const targetFps = Math.max(18, policy.liveVideoMaxFramerate || 30);
           const targetScale = Math.max(1, policy.liveVideoScaleDownBy || 1);
           if (
             params.encodings[0].maxBitrate !== targetBitrate ||
@@ -2638,10 +2638,10 @@ class RealtimeSfuStreamingEngine {
         } else if (track.kind === 'audio') {
           const targetAudioBitrate =
             policy.voicePriorityMode === 'ultra_low_bandwidth'
-              ? 20_000
-              : policy.voicePriorityMode === 'low_bandwidth'
               ? 24_000
-              : 32_000;
+              : policy.voicePriorityMode === 'low_bandwidth'
+              ? 32_000
+              : 48_000;
           if (params.encodings[0].maxBitrate !== targetAudioBitrate) {
             params.encodings[0].maxBitrate = targetAudioBitrate;
             (params.encodings[0] as any).priority = 'high';
@@ -2893,10 +2893,10 @@ class RealtimeSfuStreamingEngine {
       try {
         const receiver = event.receiver as any;
         if (receiver && 'playoutDelayHint' in receiver) {
-          receiver.playoutDelayHint = 0.05;
+          receiver.playoutDelayHint = 0.0;
         }
         if (receiver && 'jitterBufferTarget' in receiver) {
-          receiver.jitterBufferTarget = 50;
+          receiver.jitterBufferTarget = 20;
         }
       } catch {
         // ignore unsupported browser hint

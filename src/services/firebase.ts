@@ -2900,6 +2900,26 @@ export async function syncLiveStreamToFirestore(stream: any) {
       lastHeartbeatMs: stream.lastHeartbeatMs || nowMs,
       lastSeenAt: serverTimestamp(),
       lastSeenAtMs: stream.lastSeenAtMs || nowMs,
+      broadcastSessionId:
+        typeof stream.broadcastSessionId === 'string' && stream.broadcastSessionId.trim()
+          ? stream.broadcastSessionId.trim().slice(0, 128)
+          : undefined,
+      broadcastStartedAtMs:
+        typeof stream.broadcastStartedAtMs === 'number' && Number.isFinite(stream.broadcastStartedAtMs)
+          ? stream.broadcastStartedAtMs
+          : undefined,
+      heartCountBaseline:
+        typeof stream.heartCountBaseline === 'number' && Number.isFinite(stream.heartCountBaseline)
+          ? Math.max(0, Math.floor(stream.heartCountBaseline))
+          : undefined,
+      hostGiftCoinsReceived:
+        typeof stream.hostGiftCoinsReceived === 'number' && Number.isFinite(stream.hostGiftCoinsReceived)
+          ? Math.max(0, stream.hostGiftCoinsReceived)
+          : undefined,
+      totalGiftCoins:
+        typeof stream.totalGiftCoins === 'number' && Number.isFinite(stream.totalGiftCoins)
+          ? Math.max(0, stream.totalGiftCoins)
+          : undefined,
       updatedAt: new Date(nowMs).toISOString(),
       createdAt: stream.createdAt || new Date(nowMs).toISOString(),
     };
@@ -2987,6 +3007,9 @@ export async function deleteLiveStreamFromFirestore(streamId: string) {
         isActive: false,
         endedAt: new Date().toISOString(),
       }).catch(() => {});
+      // Wipe all chat comments, entry notices, and stale system signals BEFORE deleting parent doc
+      // so the next Solo Live broadcast always starts completely fresh from zero.
+      await clearLiveStreamMessages(streamId, true).catch(() => {});
     }
     await deleteDoc(doc(db, 'liveStreams', streamId));
   } catch (error) {
@@ -3105,16 +3128,18 @@ export function subscribeToLiveStreamMessages(
   const path = `liveStreams/${streamId}/messages`;
   const messagesQuery = query(
     collection(db, 'liveStreams', streamId, 'messages'),
-    orderBy('createdAt', 'asc'),
+    orderBy('createdAt', 'desc'),
     limit(100)
   );
   return onSnapshot(
     messagesQuery,
     (snapshot) => {
-      const list = snapshot.docs.map((item) => ({
-        id: item.id,
-        ...item.data(),
-      }));
+      const list = snapshot.docs
+        .map((item) => ({
+          id: item.id,
+          ...item.data(),
+        }))
+        .reverse();
       onUpdate(list);
     },
     (error) => {
@@ -3195,19 +3220,29 @@ export async function deleteLiveStreamMessage(
 }
 
 /**
- * Host or Moderator clears all visible chat messages in a Solo Live stream
+ * Host or Moderator clears chat messages in a Solo Live stream.
+ * Pass includeSystemSignals = true when closing or starting a fresh broadcast.
  */
-export async function clearLiveStreamMessages(streamId: string): Promise<boolean> {
+export async function clearLiveStreamMessages(
+  streamId: string,
+  includeSystemSignals = false
+): Promise<boolean> {
   const uid = auth.currentUser?.uid;
   if (!streamId || !uid || isFirestoreQuotaExceeded()) return false;
   try {
     const snap = await getDocs(collection(db, 'liveStreams', streamId, 'messages'));
     if (snap.empty) return true;
-    const docsToDelete = snap.docs.filter((d) => !d.data()?.isSystemSignal);
+    const docsToDelete = includeSystemSignals
+      ? snap.docs
+      : snap.docs.filter((d) => !d.data()?.isSystemSignal);
     if (docsToDelete.length === 0) return true;
-    const batch = writeBatch(db);
-    docsToDelete.forEach((d) => batch.delete(d.ref));
-    await batch.commit();
+    const CHUNK_SIZE = 450;
+    for (let i = 0; i < docsToDelete.length; i += CHUNK_SIZE) {
+      const chunk = docsToDelete.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      chunk.forEach((d) => batch.delete(d.ref));
+      await batch.commit();
+    }
     return true;
   } catch (error) {
     console.warn('[LiveStream] Failed to clear chat messages:', error);

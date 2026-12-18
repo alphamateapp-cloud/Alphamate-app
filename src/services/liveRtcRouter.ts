@@ -432,10 +432,27 @@ class LiveRtcRouter {
     return p2pStreamingEngine.replaceHostVideoTrack(streamId, customVideoTrack);
   }
 
+  public isStreamAudioManagedByEngine(streamId: string): boolean {
+    if (!streamId) return false;
+    return (
+      this.viewerEngineByStream.get(streamId) === 'agora' &&
+      agoraLiveEngine.hasActiveViewerSession(streamId)
+    );
+  }
+
   public resumeViewerAudio(streamId: string): void {
     if (this.viewerEngineByStream.get(streamId) === 'agora') {
       agoraLiveEngine.resumeViewerAudio(streamId);
     }
+  }
+
+  public resumeAllViewerAudio(): void {
+    agoraLiveEngine.resumeAllViewerAudio();
+  }
+
+  public setViewerAudioMuted(streamId: string, muted: boolean): void {
+    if (!streamId) return;
+    agoraLiveEngine.setViewerAudioMuted(streamId, muted);
   }
 
   public async getHostNetworkLatencyStats(streamId: string) {

@@ -23,6 +23,8 @@ import {
   AlertTriangle,
 } from 'lucide-react';
 import type { UnifiedGiftConfig } from '../../types';
+import { APP_BUILD_NUMBER, APP_VERSION } from '../../utils/appVersion';
+import { DEFAULT_PLAY_STORE_URL } from '../../services/appUpdateService';
 import {
   SuperAdminAppConfig,
   SuperAdminBadgeItem,
@@ -1712,20 +1714,142 @@ export const AppConfigModule: React.FC<{
         <h3 className="text-sm font-semibold text-white">App Configuration</h3>
       </div>
 
+      {/* Mandatory Play Store & Web Update Push Control */}
+      <div className="rounded-2xl bg-[#0D1320] border border-emerald-500/25 p-3.5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div>
+            <p className="text-xs font-bold text-emerald-300 flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5" />
+              <span>App Update &amp; Play Store Push</span>
+            </p>
+            <p className="text-[10px] text-slate-400 mt-0.5">
+              Users below the required version immediately see the blocking Update window on any screen.
+            </p>
+          </div>
+          <span className="px-2 py-1 rounded-lg bg-emerald-500/15 border border-emerald-400/25 text-[10px] font-bold text-emerald-300 shrink-0 tabular-nums">
+            Live: v{APP_VERSION} (Build {APP_BUILD_NUMBER})
+          </span>
+        </div>
+
+        <SwitchRow
+          label="Mandatory Update Window Active"
+          description="Immediately blocks older app versions until updated on Play Store or refreshed on Web"
+          checked={draft.forceUpdateEnabled !== false}
+          onChange={(v) => setDraft({ ...draft, forceUpdateEnabled: v })}
+        />
+
+        <div className="grid grid-cols-2 gap-2.5">
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">Required Min Version</label>
+            <input
+              value={draft.minSupportedVersion}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  minSupportedVersion: e.target.value,
+                  latestVersion: e.target.value,
+                })
+              }
+              placeholder="e.g. 1.5.3"
+              className="w-full h-10 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-xs text-white"
+            />
+          </div>
+          <div>
+            <label className="block text-[11px] text-slate-400 mb-1">Min Android Build Code</label>
+            <input
+              type="number"
+              min={1}
+              value={draft.minAndroidBuildCode ?? APP_BUILD_NUMBER}
+              onChange={(e) =>
+                setDraft({
+                  ...draft,
+                  minAndroidBuildCode: Math.max(1, Number(e.target.value) || APP_BUILD_NUMBER),
+                })
+              }
+              className="w-full h-10 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-xs text-white"
+            />
+          </div>
+        </div>
+
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">Google Play Store URL</label>
+          <input
+            value={draft.playStoreUrl || DEFAULT_PLAY_STORE_URL}
+            onChange={(e) => setDraft({ ...draft, playStoreUrl: e.target.value })}
+            placeholder={DEFAULT_PLAY_STORE_URL}
+            className="w-full h-10 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-xs text-white"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">Update Window Title</label>
+          <input
+            value={draft.updateTitle || 'New Update Available'}
+            onChange={(e) => setDraft({ ...draft, updateTitle: e.target.value })}
+            className="w-full h-10 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-xs text-white"
+          />
+        </div>
+
+        <div>
+          <label className="block text-[11px] text-slate-400 mb-1">Update Message</label>
+          <textarea
+            rows={2}
+            value={draft.updateMessage || ''}
+            onChange={(e) => setDraft({ ...draft, updateMessage: e.target.value })}
+            placeholder="A new version of Alpha Mate is now available on Google Play Store..."
+            className="w-full p-2.5 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-xs text-white"
+          />
+        </div>
+
+        <SwitchRow
+          label="Auto-Enforce Android Update from Deployed Server Version"
+          description="Turn on only if you deploy server code AFTER Google Play approves the new build"
+          checked={Boolean(draft.autoEnforceAndroidServerVersion)}
+          onChange={(v) => setDraft({ ...draft, autoEnforceAndroidServerVersion: v })}
+        />
+
+        <button
+          type="button"
+          disabled={saving}
+          onClick={async () => {
+            setSaving(true);
+            try {
+              const targetVer = String(draft.minSupportedVersion || APP_VERSION).trim() || APP_VERSION;
+              const targetBuild = Math.max(1, Number(draft.minAndroidBuildCode || APP_BUILD_NUMBER));
+              const pushedConfig: SuperAdminAppConfig = {
+                ...draft,
+                minSupportedVersion: targetVer,
+                latestVersion: targetVer,
+                minAndroidBuildCode: targetBuild,
+                forceUpdateEnabled: true,
+                playStoreUrl: (draft.playStoreUrl || DEFAULT_PLAY_STORE_URL).trim(),
+                updatePushedAt: new Date().toISOString(),
+              };
+              setDraft(pushedConfig);
+              await saveAppConfig(pushedConfig);
+              onToast(`Update v${targetVer} (Build ${targetBuild}) pushed live to all users!`, 'success');
+            } catch (err: any) {
+              onToast(err?.message || 'Push failed', 'error');
+            } finally {
+              setSaving(false);
+            }
+          }}
+          className="w-full h-11 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-500 text-slate-950 font-extrabold text-xs flex items-center justify-center gap-2 disabled:opacity-50 cursor-pointer"
+        >
+          <Upload className="w-4 h-4" />
+          <span>{saving ? 'Pushing Update...' : 'Push Mandatory Update to All Users Now'}</span>
+        </button>
+      </div>
+
       <div className="grid grid-cols-2 gap-2.5">
         <div>
           <label className="block text-xs text-slate-400 mb-1">App Display Name</label>
           <input value={draft.appName} onChange={(e) => setDraft({ ...draft, appName: e.target.value })} className="w-full h-11 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-sm text-white" />
         </div>
         <div>
-          <label className="block text-xs text-slate-400 mb-1">Min App Version</label>
-          <input value={draft.minSupportedVersion} onChange={(e) => setDraft({ ...draft, minSupportedVersion: e.target.value })} className="w-full h-11 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-sm text-white" />
+          <label className="block text-xs text-slate-400 mb-1">Support Email</label>
+          <input value={draft.supportEmail} onChange={(e) => setDraft({ ...draft, supportEmail: e.target.value })} className="w-full h-11 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-sm text-white" />
         </div>
-      </div>
-
-      <div>
-        <label className="block text-xs text-slate-400 mb-1">Support Email</label>
-        <input value={draft.supportEmail} onChange={(e) => setDraft({ ...draft, supportEmail: e.target.value })} className="w-full h-11 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-sm text-white" />
       </div>
 
       <SwitchRow

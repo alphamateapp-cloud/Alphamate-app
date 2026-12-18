@@ -366,10 +366,10 @@ export async function captureTruePortraitCameraTrack(
   const isGuest = Boolean(options?.isGuest);
 
   const candidates: MediaTrackConstraints[] = [
-    // 1. Pure native device camera (widest uncropped hardware FOV + zero CPU crop lag)
+    // 1. Pure native device camera (widest uncropped hardware FOV + smooth 30fps real-time motion)
     {
       facingMode: { ideal: facing },
-      frameRate: { ideal: isGuest ? 20 : 24, max: 24 },
+      frameRate: { ideal: isGuest ? 24 : 30, max: 30 },
     },
     // 2. Plain facingMode fallback if frameRate constraint is rejected
     {
@@ -612,7 +612,7 @@ export class LiveBeautyPipeline {
   private rafId: number | null = null;
   private vfcId: number | null = null;
   private lastFrameMs = 0;
-  private targetFps = 24;
+  private targetFps = 30;
   private running = false;
   private config: LiveBeautyConfig = { ...DEFAULT_LIVE_BEAUTY_CONFIG };
   private fallback2dCtx: CanvasRenderingContext2D | null = null;

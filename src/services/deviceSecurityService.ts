@@ -1,5 +1,6 @@
 import { Capacitor, registerPlugin } from '@capacitor/core';
 import { auth } from './firebase';
+import { APP_VERSION } from '../utils/appVersion';
 
 type NativeDeviceInfo = {
   installationId: string; brand: string; manufacturer: string; model: string;
@@ -87,7 +88,7 @@ async function sendActivity(includeLocation: boolean, options?: { force?: boolea
           location,
           locationConsent: includeLocation,
           platform: Capacitor.getPlatform(),
-          appVersion: '1.4.0',
+          appVersion: APP_VERSION,
           userAgent: navigator.userAgent.slice(0, 500),
         }),
       });

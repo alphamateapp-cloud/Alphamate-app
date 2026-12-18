@@ -288,6 +288,10 @@ export interface LiveStream {
   lastSeenAtMs?: number;
   lastSeenAt?: any;
   _serverHeartbeatMs?: number | null;
+  broadcastSessionId?: string;
+  broadcastStartedAtMs?: number;
+  heartCountBaseline?: number;
+  hostGiftCoinsReceived?: number;
   createdAt?: string;
   updatedAt?: string;
   videoUrl?: string;

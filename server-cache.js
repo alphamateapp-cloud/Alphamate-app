@@ -310,6 +310,7 @@ export const serverCache = new HybridServerCache({
 // ETAG / CONDITIONAL 304 HELPER
 // =========================================================================
 export function sendCachedJson(req, res, payload, options = {}) {
+  if (res.headersSent || res.writableEnded) return res;
   const maxAge = Number(options.maxAgeSeconds ?? 60);
   const swr = Number(options.staleWhileRevalidateSeconds ?? Math.max(maxAge * 2, 120));
   const isPrivate = Boolean(options.isPrivate);
@@ -345,12 +346,14 @@ export function createCompressionMiddleware(options = {}) {
 
   return function compressionMiddleware(req, res, next) {
     if (req.method === 'HEAD' || req.method === 'OPTIONS') return next();
-    if (ALREADY_COMPRESSED_PATH_RE.test(req.path || '')) return next();
-    // Never buffer/compress live audio proxy streams
+    const reqPath = req.path || '';
+    if (ALREADY_COMPRESSED_PATH_RE.test(reqPath)) return next();
+    // Never buffer/compress live audio proxy streams or Vite dev-server module responses
     if (
-      req.path?.startsWith('/api/music/audius/') ||
-      req.path?.startsWith('/api/music/deezer/') ||
-      req.path === '/api/music/proxy'
+      reqPath.startsWith('/api/music/audius/') ||
+      reqPath.startsWith('/api/music/deezer/') ||
+      reqPath === '/api/music/proxy' ||
+      (process.env.NODE_ENV !== 'production' && !reqPath.startsWith('/api/'))
     ) {
       return next();
     }
@@ -365,8 +368,10 @@ export function createCompressionMiddleware(options = {}) {
     const chunks = [];
     let totalBytes = 0;
     let passthrough = false;
+    let ended = false;
 
     const shouldBypass = () => {
+      if (res.headersSent || res.writableEnded || res.destroyed) return true;
       if (res.getHeader('Content-Encoding')) return true;
       const ct = String(res.getHeader('Content-Type') || '').split(';')[0].trim();
       if (ct && !COMPRESSIBLE_CONTENT_TYPE_RE.test(ct)) return true;
@@ -404,6 +409,9 @@ export function createCompressionMiddleware(options = {}) {
     };
 
     res.end = function patchedEnd(chunk, encoding, cb) {
+      if (ended || res.writableEnded) return res;
+      ended = true;
+
       if (typeof chunk === 'function') {
         cb = chunk;
         chunk = undefined;
@@ -430,17 +438,22 @@ export function createCompressionMiddleware(options = {}) {
 
       const raw = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
       const vary = String(res.getHeader('Vary') || '');
-      if (!vary.toLowerCase().includes('accept-encoding')) {
+      if (!vary.toLowerCase().includes('accept-encoding') && !res.headersSent) {
         res.setHeader('Vary', vary ? `${vary}, Accept-Encoding` : 'Accept-Encoding');
       }
 
       const finishCompressed = (err, compressed, encName) => {
-        if (err || !compressed || compressed.length >= raw.length) {
+        if (res.writableEnded || res.destroyed) return;
+        if (err || !compressed || compressed.length >= raw.length || res.headersSent) {
           return originalEnd(raw, cb);
         }
-        res.removeHeader('Content-Length');
-        res.setHeader('Content-Encoding', encName);
-        res.setHeader('Content-Length', String(compressed.length));
+        try {
+          res.removeHeader('Content-Length');
+          res.setHeader('Content-Encoding', encName);
+          res.setHeader('Content-Length', String(compressed.length));
+        } catch {
+          return originalEnd(raw, cb);
+        }
         return originalEnd(compressed, cb);
       };
 

@@ -1,8 +1,62 @@
 import tailwindcss from '@tailwindcss/vite';
 import react from '@vitejs/plugin-react';
+import fs from 'fs';
 import path from 'path';
 import {defineConfig, type Plugin} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+
+const packageJson = JSON.parse(
+  fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf8')
+);
+const APP_VERSION: string = String(packageJson.version || '1.5.2');
+const APP_VERSION_CODE = (() => {
+  try {
+    const gradle = fs.readFileSync(
+      path.resolve(import.meta.dirname, 'android/app/build.gradle'),
+      'utf8'
+    );
+    const match = gradle.match(/versionCode\s+(\d+)/);
+    if (match) return Number(match[1]);
+  } catch {
+    // Fallback if android directory is absent
+  }
+  return 17;
+})();
+
+function emitVersionManifestPlugin(): Plugin {
+  const payload = JSON.stringify(
+    {
+      version: APP_VERSION,
+      buildNumber: APP_VERSION_CODE,
+      androidPackageId: 'com.alphamate.liveparty',
+      playStoreUrl: 'https://play.google.com/store/apps/details?id=com.alphamate.liveparty',
+      releasedAt: new Date().toISOString(),
+    },
+    null,
+    2
+  );
+  return {
+    name: 'alphamate-emit-version-manifest',
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        if (req.url && req.url.split('?')[0] === '/version.json') {
+          res.setHeader('Content-Type', 'application/json; charset=utf-8');
+          res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
+          res.end(payload);
+          return;
+        }
+        next();
+      });
+    },
+    generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'version.json',
+        source: payload,
+      });
+    },
+  };
+}
 
 /**
  * Vite 8 throws SendBeforeConnectError if import.meta.hot.send() is invoked before
@@ -47,9 +101,14 @@ function pwaDevHmrSafeGuard(): Plugin {
 
 export default defineConfig(() => {
   return {
+    define: {
+      __APP_VERSION__: JSON.stringify(APP_VERSION),
+      __APP_VERSION_CODE__: JSON.stringify(APP_VERSION_CODE),
+    },
     plugins: [
       react(),
       tailwindcss(),
+      emitVersionManifestPlugin(),
       pwaDevHmrSafeGuard(),
       VitePWA({
         registerType: 'autoUpdate',
@@ -61,8 +120,6 @@ export default defineConfig(() => {
           'apple-touch-icon.png',
           'alpha-mate-logo-emblem.webp',
           'alpha-mate-logo-full.webp',
-          'alpha-mate-logo-emblem.png',
-          'alpha-mate-logo-full.png',
         ],
         manifest: {
           id: '/',
@@ -115,9 +172,11 @@ export default defineConfig(() => {
           navigateFallback: '/index.html',
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/, /^\/__/, /^\/uploads\/gifts\//, /^\/assets\//],
           runtimeCaching: [
-            // Never cache real-time voice/video tokens, auth OTPs, uploads, or live rooms API
+            // Never cache real-time voice/video tokens, auth OTPs, uploads, live rooms API, or app version manifests
             {
               urlPattern: ({url}) =>
+                url.pathname === '/version.json' ||
+                url.pathname === '/api/app/version' ||
                 /^\/api\/(agora|sfu|webrtc|auth|account|reels\/upload|realtime|admin|gemini)/.test(url.pathname),
               handler: 'NetworkOnly',
             },
@@ -196,7 +255,7 @@ export default defineConfig(() => {
                     (request.destination === 'image' || request.destination === 'font'))),
               handler: 'CacheFirst',
               options: {
-                cacheName: 'alphamate-ui-assets-v2',
+                cacheName: 'alphamate-ui-assets-v3',
                 expiration: {
                   maxEntries: 140,
                   maxAgeSeconds: 60 * 60 * 24 * 30, // 30 days
@@ -254,6 +313,8 @@ export default defineConfig(() => {
     build: {
       target: 'es2020',
       cssCodeSplit: true,
+      sourcemap: false,
+      reportCompressedSize: false,
       chunkSizeWarningLimit: 900,
       rollupOptions: {
         output: {
@@ -266,6 +327,7 @@ export default defineConfig(() => {
             }
             if (id.includes('lucide-react')) return 'vendor-icons';
             if (id.includes('motion') || id.includes('framer-motion')) return 'vendor-motion';
+            if (id.includes('i18next')) return 'vendor-i18n';
             if (id.includes('svgaplayerweb') || id.includes('pako') || id.includes('protobufjs')) {
               return 'vendor-svga';
             }

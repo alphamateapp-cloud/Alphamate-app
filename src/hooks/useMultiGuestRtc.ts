@@ -86,17 +86,23 @@ export function useMultiGuestRtc(params: {
       // Never subscribe to our own Guest upstream — local preview stream is rendered directly
       if (currentUserId && guest.userId === currentUserId) return;
 
-      // Only subscribe once the Guest has published media info
+      // Only subscribe once the Guest has actually published their RTC session
+      // (avoids premature subscribe + immediate teardown when sfuSessionId arrives 1s later)
       const hasAgora =
-        guest.rtcEngine === 'agora' ||
-        (typeof guest.sfuSessionId === 'string' && guest.sfuSessionId.startsWith('agora:'));
+        (guest.rtcEngine === 'agora' ||
+          Boolean(guest.agoraChannelName) ||
+          (typeof guest.sfuSessionId === 'string' && guest.sfuSessionId.startsWith('agora:'))) &&
+        Boolean(guest.sfuSessionId || guest.agoraChannelName);
       const hasSfu = Boolean(guest.sfuSessionId && guest.publishedTracks && guest.publishedTracks.length > 0);
       if (!hasAgora && !hasSfu) return;
 
       const trackSig = (guest.publishedTracks || [])
         .map((t) => `${t.kind}:${t.trackName}`)
         .join(',');
-      const sessionKey = `${guest.publishStreamId}|${guest.rtcEngine || ''}|${guest.sfuSessionId || ''}|${trackSig}`;
+      const effectiveAgoraKey = guest.sfuSessionId || (guest.agoraChannelName ? `agora:${guest.agoraChannelName}` : '');
+      const sessionKey = hasAgora
+        ? `${guest.publishStreamId}|agora|${effectiveAgoraKey}`
+        : `${guest.publishStreamId}|cloudflare_sfu|${guest.sfuSessionId || ''}|${trackSig}`;
       desiredByUserId.set(guest.userId, { guest, sessionKey });
     });
 

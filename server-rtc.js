@@ -702,10 +702,12 @@ export function registerRtcEngineRoutes(
       }
 
       const hostId = streamDoc?.host?.id || '';
+      const safeUid = String(uid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36);
       const isOwnGuestPublishChannel =
         Boolean(parentStreamId) &&
         String(streamId).startsWith('lg_') &&
-        String(streamId).endsWith(`_${uid}`);
+        (String(streamId).endsWith(`_${uid}`) ||
+          (Boolean(safeUid) && String(streamId).includes(`_${safeUid.slice(0, 24)}`)));
       const isHostUser =
         hostId === uid ||
         (!parentStreamId && (!streamDoc && wantPublish)) ||

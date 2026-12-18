@@ -7,6 +7,7 @@ import {
   IncomingCoHostInvite,
   IncomingGuestInvite,
   IncomingPkRequest,
+  PkMatchContributor,
 } from '../../services/liveCoHostPkService';
 
 interface CoHostInviteModalProps {
@@ -428,6 +429,301 @@ export const IncomingGuestInvitePopup: React.FC<IncomingGuestInvitePopupProps> =
             Accept
           </button>
         </div>
+      </div>
+    </div>
+  );
+};
+
+interface PkContributorsModalProps {
+  isOpen: boolean;
+  initialSide: 'left' | 'right';
+  leftHostName: string;
+  leftHostAvatar: string;
+  rightHostName: string;
+  rightHostAvatar: string;
+  leftContributors: PkMatchContributor[];
+  rightContributors: PkMatchContributor[];
+  leftScore: number;
+  rightScore: number;
+  onSelectUser?: (contributor: PkMatchContributor) => void;
+  onClose: () => void;
+}
+
+export const PkContributorsModal: React.FC<PkContributorsModalProps> = ({
+  isOpen,
+  initialSide,
+  leftHostName,
+  leftHostAvatar,
+  rightHostName,
+  rightHostAvatar,
+  leftContributors,
+  rightContributors,
+  leftScore,
+  rightScore,
+  onSelectUser,
+  onClose,
+}) => {
+  const [activeSide, setActiveSide] = React.useState<'left' | 'right'>(initialSide);
+
+  React.useEffect(() => {
+    if (isOpen) {
+      setActiveSide(initialSide);
+    }
+  }, [isOpen, initialSide]);
+
+  if (!isOpen) return null;
+
+  const list = activeSide === 'left' ? leftContributors : rightContributors;
+  const isLeadingSide =
+    activeSide === 'left' ? leftScore > rightScore : rightScore > leftScore;
+
+  return (
+    <div
+      className="fixed inset-0 z-[90] bg-black/75 backdrop-blur-sm flex items-end justify-center"
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-t-3xl bg-[#130A24] border-t border-amber-400/35 p-4 pb-6 shadow-2xl max-h-[72vh] flex flex-col"
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="w-10 h-1 bg-white/20 rounded-full mx-auto mb-3" />
+        <div className="flex items-center justify-between mb-3">
+          <div>
+            <h3 className="text-sm font-black text-white">PK Match Contributors</h3>
+            <p className="text-[11px] text-zinc-400">
+              Ranked by this PK match only (separate from stream leaderboard)
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="w-9 h-9 rounded-full bg-white/10 flex items-center justify-center text-zinc-300 hover:text-white cursor-pointer"
+            aria-label="Close PK contributors"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        {/* Side Selector Tabs */}
+        <div className="grid grid-cols-2 gap-1.5 p-1 rounded-2xl bg-black/40 border border-white/10 mb-3">
+          <button
+            type="button"
+            onClick={() => setActiveSide('left')}
+            className={`min-h-[42px] px-2.5 py-1.5 rounded-xl flex items-center gap-2 transition-colors cursor-pointer ${
+              activeSide === 'left'
+                ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow'
+                : 'text-zinc-300 hover:bg-white/5'
+            }`}
+          >
+            <img
+              src={leftHostAvatar}
+              alt={leftHostName}
+              referrerPolicy="no-referrer"
+              className="w-6 h-6 rounded-full object-cover border border-white/40 shrink-0"
+            />
+            <div className="min-w-0 text-left">
+              <p className="text-[11px] font-bold truncate">{leftHostName}</p>
+              <p className="text-[10px] opacity-85 tabular-nums">{leftScore.toLocaleString()} pts</p>
+            </div>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveSide('right')}
+            className={`min-h-[42px] px-2.5 py-1.5 rounded-xl flex items-center gap-2 transition-colors cursor-pointer ${
+              activeSide === 'right'
+                ? 'bg-gradient-to-r from-amber-500 to-rose-500 text-white shadow'
+                : 'text-zinc-300 hover:bg-white/5'
+            }`}
+          >
+            <img
+              src={rightHostAvatar}
+              alt={rightHostName}
+              referrerPolicy="no-referrer"
+              className="w-6 h-6 rounded-full object-cover border border-white/40 shrink-0"
+            />
+            <div className="min-w-0 text-left">
+              <p className="text-[11px] font-bold truncate">{rightHostName}</p>
+              <p className="text-[10px] opacity-85 tabular-nums">{rightScore.toLocaleString()} pts</p>
+            </div>
+          </button>
+        </div>
+
+        {/* Ranked Contributors List */}
+        <div className="flex-1 overflow-y-auto space-y-2 pr-0.5">
+          {list.length === 0 ? (
+            <div className="py-10 text-center">
+              <Swords className="w-8 h-8 text-amber-400/50 mx-auto mb-2" />
+              <p className="text-xs font-bold text-zinc-200">No match gifts yet</p>
+              <p className="text-[11px] text-zinc-400 mt-1">
+                Send a gift during this PK match to claim #1 and MVP!
+              </p>
+            </div>
+          ) : (
+            list.map((contributor, index) => {
+              const rank = index + 1;
+              const isMvp = rank === 1 && isLeadingSide;
+              const rankBadgeClass =
+                rank === 1
+                  ? 'bg-gradient-to-br from-amber-300 to-amber-500 text-[#1D1002]'
+                  : rank === 2
+                  ? 'bg-gradient-to-br from-slate-200 to-slate-400 text-slate-950'
+                  : rank === 3
+                  ? 'bg-gradient-to-br from-orange-300 to-amber-700 text-white'
+                  : 'bg-white/10 text-zinc-300';
+
+              return (
+                <button
+                  key={contributor.id}
+                  type="button"
+                  onClick={() => onSelectUser?.(contributor)}
+                  className="w-full flex items-center justify-between gap-2.5 p-2.5 rounded-2xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 transition-colors cursor-pointer text-left"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-6 h-6 rounded-full text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums ${rankBadgeClass}`}
+                    >
+                      {rank}
+                    </span>
+                    <div className="relative shrink-0">
+                      <img
+                        src={contributor.avatar}
+                        alt={contributor.displayName}
+                        referrerPolicy="no-referrer"
+                        className={`w-10 h-10 rounded-full object-cover ${
+                          rank === 1
+                            ? 'ring-2 ring-amber-400'
+                            : rank === 2
+                            ? 'ring-2 ring-slate-300'
+                            : rank === 3
+                            ? 'ring-2 ring-orange-400'
+                            : 'border border-white/20'
+                        }`}
+                      />
+                      {isMvp && (
+                        <span className="absolute -top-2 left-1/2 -translate-x-1/2 px-1.5 py-0.5 rounded bg-amber-400 text-[#1D1002] text-[8px] font-black tracking-wide shadow">
+                          MVP
+                        </span>
+                      )}
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-white truncate">
+                          {contributor.displayName}
+                        </span>
+                        <LevelBadgeIcon level={contributor.level} size="xs" className="shrink-0" />
+                      </div>
+                      <p className="text-[10px] text-zinc-400 tabular-nums">
+                        {contributor.coins.toLocaleString()} coins · {contributor.giftCount}{' '}
+                        {contributor.giftCount === 1 ? 'gift' : 'gifts'}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="text-right shrink-0">
+                    <p className="text-xs font-black text-amber-300 tabular-nums">
+                      {contributor.points.toLocaleString()}
+                    </p>
+                    <p className="text-[10px] text-zinc-400">PK pts</p>
+                  </div>
+                </button>
+              );
+            })
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};
+
+interface LiveHostExitModalProps {
+  mode: 'pk' | 'close_broadcast' | null;
+  partnerHostName?: string;
+  onEndPkTo1v1: () => void;
+  onExitToSolo: () => void;
+  onConfirmCloseBroadcast: () => void;
+  onCancel: () => void;
+}
+
+export const LiveHostExitModal: React.FC<LiveHostExitModalProps> = ({
+  mode,
+  partnerHostName,
+  onEndPkTo1v1,
+  onExitToSolo,
+  onConfirmCloseBroadcast,
+  onCancel,
+}) => {
+  if (!mode) return null;
+
+  return (
+    <div
+      className="fixed inset-0 z-[95] bg-black/75 backdrop-blur-sm flex items-center justify-center p-4"
+      onClick={onCancel}
+    >
+      <div
+        className="w-full max-w-xs rounded-3xl bg-[#160B2B] border border-purple-400/40 p-5 text-center shadow-2xl"
+        onClick={(e) => e.stopPropagation()}
+      >
+        {mode === 'pk' ? (
+          <>
+            <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-500 to-rose-600 flex items-center justify-center mx-auto mb-3 shadow-lg">
+              <Swords className="w-6 h-6 text-white" />
+            </div>
+            <h3 className="text-base font-black text-white mb-1">Exit PK Match?</h3>
+            <p className="text-xs text-zinc-300 mb-4 leading-relaxed">
+              Ending PK with <span className="font-bold text-amber-300">{partnerHostName || 'Co-Host'}</span> will keep your live broadcast running.
+            </p>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={onEndPkTo1v1}
+                className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-black cursor-pointer active:scale-[0.98]"
+              >
+                Cancel PK &amp; Return to 1v1
+              </button>
+              <button
+                type="button"
+                onClick={onExitToSolo}
+                className="w-full min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold cursor-pointer active:scale-[0.98]"
+              >
+                Exit to Solo Live
+              </button>
+              <button
+                type="button"
+                onClick={onCancel}
+                className="w-full min-h-[40px] rounded-xl text-zinc-400 hover:text-white text-xs font-semibold cursor-pointer"
+              >
+                Keep Playing PK
+              </button>
+            </div>
+          </>
+        ) : (
+          <>
+            <div className="w-12 h-12 rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center mx-auto mb-3">
+              <X className="w-6 h-6 text-rose-400" />
+            </div>
+            <h3 className="text-base font-black text-white mb-1">Close Broadcast?</h3>
+            <p className="text-xs text-zinc-300 mb-5 leading-relaxed">
+              Do you want to end your live broadcast now? All viewers will be disconnected.
+            </p>
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={onCancel}
+                className="flex-1 min-h-[44px] rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={onConfirmCloseBroadcast}
+                className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer active:scale-[0.98]"
+              >
+                Close Live
+              </button>
+            </div>
+          </>
+        )}
       </div>
     </div>
   );

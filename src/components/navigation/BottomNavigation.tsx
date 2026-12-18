@@ -1,23 +1,29 @@
-import React from 'react';
+import React, { memo, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useApp } from '../../context/AppContext';
 import { MainTabType } from '../../types';
 import { Home, Radio, Clapperboard, ShoppingBag, MessageCircle, User } from 'lucide-react';
 
-export const BottomNavigation: React.FC = () => {
+export const BottomNavigation: React.FC = memo(() => {
   const { t } = useTranslation();
   const { activeTab, setActiveTab, conversations } = useApp();
 
-  const totalUnreadMessages = conversations.reduce((sum, c) => sum + c.unreadCount, 0);
+  const totalUnreadMessages = useMemo(
+    () => conversations.reduce((sum, c) => sum + c.unreadCount, 0),
+    [conversations]
+  );
 
-  const tabs: { id: MainTabType; label: string; icon: React.FC<{ className?: string }> }[] = [
-    { id: 'home', label: t('nav.home'), icon: Home },
-    { id: 'party', label: t('nav.party'), icon: Radio },
-    { id: 'moments', label: t('nav.moments'), icon: Clapperboard },
-    { id: 'store', label: t('nav.store'), icon: ShoppingBag },
-    { id: 'chat', label: t('nav.chat'), icon: MessageCircle },
-    { id: 'me', label: t('nav.me'), icon: User },
-  ];
+  const tabs: { id: MainTabType; label: string; icon: React.FC<{ className?: string }> }[] = useMemo(
+    () => [
+      { id: 'home', label: t('nav.home'), icon: Home },
+      { id: 'party', label: t('nav.party'), icon: Radio },
+      { id: 'moments', label: t('nav.moments'), icon: Clapperboard },
+      { id: 'store', label: t('nav.store'), icon: ShoppingBag },
+      { id: 'chat', label: t('nav.chat'), icon: MessageCircle },
+      { id: 'me', label: t('nav.me'), icon: User },
+    ],
+    [t]
+  );
 
   return (
     <nav
@@ -77,4 +83,5 @@ export const BottomNavigation: React.FC = () => {
       </div>
     </nav>
   );
-};
+});
+BottomNavigation.displayName = 'BottomNavigation';

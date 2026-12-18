@@ -67,6 +67,11 @@ interface UniversalGiftPlayerProps {
   onProgress?: (eventId: string, currentTimeMs: number, durationMs: number) => void;
   /** Emitted when runtime auto-detection discovers a green-screen background on an unflagged video */
   onChromaKeyDetected?: (hexColor: string) => void;
+  /**
+   * During active PK Battle, confine the entire gift animation & capsule to the lower 55% of the screen
+   * (`top: 45%, bottom: 0`) with full uncropped video (`object-contain`) and preserved soft feathered edges.
+   */
+  pkLowerViewport?: boolean;
 }
 
 const POSITION_CLASSES: Record<GiftPlaybackPosition, string> = {
@@ -258,6 +263,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   onDurationDetected,
   onProgress,
   onChromaKeyDetected,
+  pkLowerViewport = false,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const completedIdRef = useRef<string | null>(null);
@@ -1209,21 +1215,23 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       ? 'z-[5]'
       : 'z-[35]';
 
-  // Transparent alpha / chroma-key floating objects ALWAYS use object-contain so landscape
-  // subjects (e.g. Black Panther 880x496) stay 100% uncropped & centered on portrait mobile screens.
-  // Opaque full-screen videos use edge-to-edge object-cover with feathered borders.
+  // Transparent alpha / chroma-key floating objects AND PK Lower-55% animations ALWAYS use
+  // object-contain so the full video frame plays edge-to-edge with ZERO cropping/cutout,
+  // while keeping all feathered edge blur masks active.
   const isTransparentFloatingVideo = isNativeTransparentAsset || isChromaKeyWanted;
   const isFullViewportCover =
+    !pkLowerViewport &&
     !isTransparentFloatingVideo &&
     (position === 'fullscreen' ||
       isOverlayBackgroundMode ||
       (isVideoFormat && videoAspect !== 'landscape'));
 
-  const videoSizingClass = isTransparentFloatingVideo
-    ? 'w-full h-full object-contain'
-    : isFullViewportCover
-    ? 'w-full h-full object-cover'
-    : 'w-full h-auto max-h-full object-cover';
+  const videoSizingClass =
+    pkLowerViewport || isTransparentFloatingVideo
+      ? 'w-full h-full object-contain'
+      : isFullViewportCover
+      ? 'w-full h-full object-cover'
+      : 'w-full h-auto max-h-full object-cover';
 
   const rasterSizingClass =
     position === 'fullscreen' || isOverlayBackgroundMode
@@ -1241,7 +1249,13 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
           key={`${event.id}_${mediaUrl}`}
           url={mediaUrl}
           shouldLoop={shouldLoop}
-          contentMode={position === 'fullscreen' || isOverlayBackgroundMode ? 'AspectFill' : 'AspectFit'}
+          contentMode={
+            pkLowerViewport
+              ? 'AspectFit'
+              : position === 'fullscreen' || isOverlayBackgroundMode
+              ? 'AspectFill'
+              : 'AspectFit'
+          }
           onReady={(svgaDurationMs) => {
             setIsMediaReady(true);
             triggerGiftAudioForEvent(false);
@@ -1598,7 +1612,13 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     );
   };
 
-  const capsuleTopPx = 112 + Math.max(0, slotIndex) * 52;
+  const capsuleTopStyle: React.CSSProperties = pkLowerViewport
+    ? { top: `calc(46% + ${Math.max(0, slotIndex) * 48}px)` }
+    : { top: `${112 + Math.max(0, slotIndex) * 52}px` };
+
+  const viewportBoundsClass = pkLowerViewport
+    ? 'absolute inset-x-0 bottom-0 top-[45%]'
+    : 'absolute inset-0';
 
   return (
     <>
@@ -1607,13 +1627,17 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
         shouldRenderAnimationOnThisLayer &&
         (displayMode === 'semi_transparent' || displayMode === 'overlay_background') &&
         config.enableParticles !== false && (
-          <GiftParticlesLayer active={phase === 'visible' && !isWaitingMedia} />
+          <div className={`${viewportBoundsClass} pointer-events-none overflow-hidden`}>
+            <GiftParticlesLayer active={phase === 'visible' && !isWaitingMedia} />
+          </div>
         )}
 
       {/* Main Animation Layer: 100% transparent backdrop, edge-to-edge width, zero boxy frame */}
       {shouldRenderAnimationOnThisLayer && (
         <div
-          className={`absolute inset-0 ${layerZIndexClass} pointer-events-none overflow-hidden flex ${POSITION_CLASSES[position]}`}
+          className={`${viewportBoundsClass} ${layerZIndexClass} pointer-events-none overflow-hidden flex ${
+            pkLowerViewport ? 'items-center justify-center' : POSITION_CLASSES[position]
+          }`}
           style={{
             backgroundColor: 'transparent',
             mixBlendMode: blendMode !== 'normal' ? blendMode : undefined,
@@ -1624,12 +1648,13 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
           data-gift-mode={displayMode}
           data-gift-format={effectiveFormat}
           data-gift-feather={shouldFeatherEdges ? 'true' : 'false'}
+          data-gift-pk-lower={pkLowerViewport ? 'true' : 'false'}
         >
           <div
             className="relative w-full h-full flex items-center justify-center transition-[opacity,transform,filter] duration-300 ease-out"
             style={{
               opacity: slotIndex > 0 ? Math.min(animatedOpacity, 0.78) : animatedOpacity,
-              transform: `scale(${animatedScale}) translateZ(0)`,
+              transform: `scale(${pkLowerViewport ? Math.min(1, animatedScale) : animatedScale}) translateZ(0)`,
               filter: animatedBlurPx > 0 ? `blur(${animatedBlurPx}px)` : undefined,
               transformOrigin: 'center center',
               backgroundColor: 'transparent',
@@ -1645,7 +1670,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
                 }}
               >
                 <div
-                  className={`w-full ${isFullViewportCover ? 'h-full' : 'max-h-full'} flex items-center justify-center`}
+                  className={`w-full ${isFullViewportCover || pkLowerViewport ? 'h-full' : 'max-h-full'} flex items-center justify-center`}
                   style={{
                     ...HORIZONTAL_FEATHER_MASK,
                     backgroundColor: 'transparent',
@@ -1672,7 +1697,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       {shouldRenderSenderCapsule && (
         <div
           data-keep-dark="true"
-          style={{ top: `${capsuleTopPx}px` }}
+          style={capsuleTopStyle}
           className={`absolute left-3 z-[36] pointer-events-none transition-all duration-300 ${
             phase === 'visible' ? 'opacity-100 translate-x-0' : 'opacity-0 -translate-x-4'
           }`}
@@ -1723,7 +1748,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       {shouldRenderSenderCapsule && slotIndex === 0 && !forceMuted && !previewLoopOverride && !roomSpeakerMuted && (
         <div
           data-keep-dark="true"
-          style={{ top: `${capsuleTopPx}px` }}
+          style={capsuleTopStyle}
           className="absolute right-3 z-[37] pointer-events-auto"
         >
           <button

@@ -44,6 +44,8 @@ interface GiftAnimationOverlayProps {
   roomSpeakerMuted?: boolean;
   onDurationDetected?: (eventId: string, durationMs: number) => void;
   onProgress?: (eventId: string, currentTimeMs: number, durationMs: number) => void;
+  /** Confines gift animation cleanly to the lower 55% of the screen during PK battles */
+  pkLowerViewport?: boolean;
 }
 
 export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.memo(({
@@ -55,6 +57,7 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
   roomSpeakerMuted = false,
   onDurationDetected,
   onProgress,
+  pkLowerViewport = false,
 }) => {
   const [isMuted, setIsMuted] = useState(() => audioManager.getIsMuted());
   const [shakeScreen, setShakeScreen] = useState(false);
@@ -301,6 +304,7 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
         forceMuted={false}
         voiceSafeAudio={preserveVoiceAudio}
         roomSpeakerMuted={roomSpeakerMuted}
+        pkLowerViewport={pkLowerViewport}
         onComplete={handleUniversalGiftComplete}
         onDurationDetected={onDurationDetected}
         onProgress={onProgress}
@@ -344,11 +348,13 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
   // Clean top strip notification banner ONLY — appears & auto-disappears in ~2s!
   // =========================================================================
   if (isSmallBannerOnly) {
-    const bannerTopPx = 64 + Math.max(0, slotIndex) * 56;
+    const bannerTopStyle: React.CSSProperties = pkLowerViewport
+      ? { top: `calc(46% + ${Math.max(0, slotIndex) * 52}px)` }
+      : { top: `${64 + Math.max(0, slotIndex) * 56}px` };
     return (
       <div
         key={currentEvent.id}
-        style={{ top: `${bannerTopPx}px` }}
+        style={bannerTopStyle}
         className={`fixed inset-x-0 z-[55] pointer-events-none px-3 sm:px-6 transition-all duration-300 ${
           isExiting ? 'opacity-0 -translate-y-2 scale-95' : 'opacity-100 translate-y-0 scale-100'
         }`}
@@ -417,13 +423,17 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
   return (
     <div
       key={currentEvent.id}
-      className={`fixed inset-0 z-[55] pointer-events-none flex flex-col justify-between overflow-hidden transition-opacity duration-400 ${
+      className={`fixed ${
+        pkLowerViewport ? 'inset-x-0 bottom-0 top-[45%]' : 'inset-0'
+      } z-[55] pointer-events-none flex flex-col justify-between overflow-hidden transition-opacity duration-400 ${
         isExiting ? 'opacity-0' : 'opacity-100'
       } ${shakeClassName}`}
     >
       {/* Sound Mute/Unmute Float Toggle (accessible in Party Rooms & Live Streams so muted users can unmute anytime) */}
       {!roomSpeakerMuted && slotIndex === 0 && (
-        <div className="absolute top-24 right-4 z-50 pointer-events-auto">
+        <div
+          className={`absolute ${pkLowerViewport ? 'top-2 right-3' : 'top-24 right-4'} z-50 pointer-events-auto`}
+        >
           <button
             onClick={handleToggleMute}
             title={isMuted ? 'Unmute Gift SFX' : 'Mute Gift SFX'}
@@ -447,7 +457,11 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
       {/* 1. TOP VIP SENDER CAPSULE BANNER */}
       <div
         className="px-3 sm:px-6 w-full max-w-lg mx-auto"
-        style={{ paddingTop: `${64 + Math.max(0, slotIndex) * 68}px` }}
+        style={{
+          paddingTop: pkLowerViewport
+            ? `${8 + Math.max(0, slotIndex) * 56}px`
+            : `${64 + Math.max(0, slotIndex) * 68}px`,
+        }}
       >
         <div className="relative rounded-2xl p-[2px] bg-gradient-to-r from-amber-400 via-[#EC4899] to-[#7928CA] shadow-[0_0_30px_rgba(236,72,153,0.55)] animate-slide-up">
           <div className="rounded-[14px] bg-[#120B24]/95 backdrop-blur-xl px-3.5 py-2.5 flex items-center justify-between gap-3">
@@ -555,7 +569,9 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
 
       {/* 3. FINITE NON-BLINKING FULL-SCREEN 3D VISUAL ANIMATION EFFECTS (5s - 7.5s) */}
       <div
-        className="relative flex-1 flex items-center justify-center pointer-events-none"
+        className={`relative flex-1 flex items-center justify-center pointer-events-none ${
+          pkLowerViewport ? 'scale-[0.82]' : ''
+        }`}
         style={{
           opacity: Number.isFinite(Number(currentEvent.gift?.opacity))
             ? Math.min(1, Math.max(0, Number(currentEvent.gift?.opacity) / 100))

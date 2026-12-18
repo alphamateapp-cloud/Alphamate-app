@@ -88,15 +88,8 @@ import { installAppFeaturePacksInBackground } from './services/deviceResourceCac
 import { usePartyGiftAudioPreloader } from './hooks/usePartyGiftAudioPreloader';
 import { BatteryStatus } from './components/common/BatteryStatus';
 import { OfflineIndicator } from './components/common/OfflineIndicator';
+import { AppUpdateGate } from './components/common/AppUpdateGate';
 import { PushNotificationBanner } from './components/notifications/PushNotificationBanner';
-import { PushNotificationSettingsModal } from './components/modals/PushNotificationSettingsModal';
-import { GlobalWeeklyLeaderboardModal } from './components/leaderboard/GlobalWeeklyLeaderboard';
-import { UserBadgesModal } from './components/badges/UserBadgesModal';
-import { PublicUserProfileModal } from './components/modals/PublicUserProfileModal';
-import { ProfileRegistrationModal } from './components/modals/ProfileRegistrationModal';
-import { AccountSwitcherModal } from './components/modals/AccountSwitcherModal';
-import { AdminActionModals } from './components/moderation/AdminActionModals';
-import { PartyMiniDock } from './components/party/PartyMiniDock';
 import {
   ModerationGuard,
   useAuthModerationStatus,
@@ -108,6 +101,61 @@ import {
   FIRESTORE_PROJECT_ID,
   FIRESTORE_DATABASE_ID,
 } from './services/firebase';
+
+// Lazy-load global modals and floating party mini-dock so they never bloat initial boot or re-render when closed
+const PushNotificationSettingsModal = lazy(() =>
+  import('./components/modals/PushNotificationSettingsModal').then((m) => ({
+    default: m.PushNotificationSettingsModal,
+  }))
+);
+const GlobalWeeklyLeaderboardModal = lazy(() =>
+  import('./components/leaderboard/GlobalWeeklyLeaderboard').then((m) => ({
+    default: m.GlobalWeeklyLeaderboardModal,
+  }))
+);
+const UserBadgesModal = lazy(() =>
+  import('./components/badges/UserBadgesModal').then((m) => ({
+    default: m.UserBadgesModal,
+  }))
+);
+const PublicUserProfileModal = lazy(() =>
+  import('./components/modals/PublicUserProfileModal').then((m) => ({
+    default: m.PublicUserProfileModal,
+  }))
+);
+const ProfileRegistrationModal = lazy(() =>
+  import('./components/modals/ProfileRegistrationModal').then((m) => ({
+    default: m.ProfileRegistrationModal,
+  }))
+);
+const AccountSwitcherModal = lazy(() =>
+  import('./components/modals/AccountSwitcherModal').then((m) => ({
+    default: m.AccountSwitcherModal,
+  }))
+);
+const AdminActionModals = lazy(() =>
+  import('./components/moderation/AdminActionModals').then((m) => ({
+    default: m.AdminActionModals,
+  }))
+);
+const PartyMiniDock = lazy(() =>
+  import('./components/party/PartyMiniDock').then((m) => ({
+    default: m.PartyMiniDock,
+  }))
+);
+
+const AUTH_OR_COMPETING_SCREENS = new Set([
+  'splash',
+  'welcome',
+  'register',
+  'signin',
+  'privacy_policy',
+  'terms_conditions',
+  'delete_account',
+  'account_recovery',
+  'live_stream',
+  'pk_battle',
+]);
 
 /**
  * Keeps native platform integrations (screen wake lock, FCM push setup, Android StatusBar & hardware back button)
@@ -184,12 +232,25 @@ const NativePlatformBridge: React.FC = () => {
   }, [isSessionReadyAndAuthed, isAccountAdminRestricted, currentUser?.id]);
 
   // Immediately hydrate cached gift media from Device Cache Storage + IndexedDB on boot (0ms network wait),
-  // and silently install heavy app feature packs (party themes, brand/level assets) into device storage in background.
+  // silently install core app assets, and idle-prefetch the most-visited tab/live chunks for instant switching.
   useEffect(() => {
     void hydrateGiftMediaCacheIndex();
     if (!isSessionReadyAndAuthed || deviceMode === 'admin') return;
     const timer = window.setTimeout(() => {
       void installAppFeaturePacksInBackground();
+      const prefetchChunks = () => {
+        void import('./screens/PartyRoomsScreen').catch(() => {});
+        void import('./screens/LiveStreamScreen').catch(() => {});
+        void import('./screens/ChatScreen').catch(() => {});
+        void import('./screens/UserProfileScreen').catch(() => {});
+      };
+      const ric = (window as Window & { requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number })
+        .requestIdleCallback;
+      if (typeof ric === 'function') {
+        ric(prefetchChunks, { timeout: 3000 });
+      } else {
+        window.setTimeout(prefetchChunks, 1600);
+      }
     }, 900);
     return () => window.clearTimeout(timer);
   }, [isSessionReadyAndAuthed, deviceMode]);
@@ -360,6 +421,10 @@ const NativePlatformBridge: React.FC = () => {
 
     let listenerHandle: { remove: () => Promise<void> } | null = null;
     CapApp.addListener('backButton', ({ canGoBack }) => {
+      if (window.__alphaMateForceUpdateActive) {
+        CapApp.minimizeApp().catch(() => {});
+        return;
+      }
       if (isAccountAdminRestricted) {
         CapApp.minimizeApp().catch(() => {});
         return;
@@ -538,19 +603,6 @@ const AppContent: React.FC = () => {
     }
   };
 
-  const AUTH_OR_COMPETING_SCREENS = new Set([
-    'splash',
-    'welcome',
-    'register',
-    'signin',
-    'privacy_policy',
-    'terms_conditions',
-    'delete_account',
-    'account_recovery',
-    'live_stream',
-    'pk_battle',
-  ]);
-
   const fullScreenElement = renderFullScreenRoute();
   const isAuthOrCompetingScreen = AUTH_OR_COMPETING_SCREENS.has(currentScreen);
   const keepPersistentPartyMounted = activePartyRoom !== null && !isAuthOrCompetingScreen;
@@ -641,17 +693,19 @@ const AppContent: React.FC = () => {
 
       {/* Floating Mini-BROAD dock whenever Party Room is active in background (Keep / Wallet / Settings / Profile / Tabs) */}
       {showFloatingPartyMiniDock && activePartyRoom && (
-        <PartyMiniDock
-          room={activePartyRoom}
-          isMuted={isMicMuted}
-          onExpand={() => {
-            setIsPartyMinimized(false);
-            setCurrentScreen('party_room');
-          }}
-          onLeave={() => {
-            closePartyRoom(false);
-          }}
-        />
+        <Suspense fallback={null}>
+          <PartyMiniDock
+            room={activePartyRoom}
+            isMuted={isMicMuted}
+            onExpand={() => {
+              setIsPartyMinimized(false);
+              setCurrentScreen('party_room');
+            }}
+            onLeave={() => {
+              closePartyRoom(false);
+            }}
+          />
+        </Suspense>
       )}
     </div>
   );
@@ -710,13 +764,8 @@ export default function App() {
           <BatteryStatus />
           <OfflineIndicator />
           <GlobalFirestoreQuotaBanner />
-          <GlobalPushSettingsHost />
-          <GlobalWeeklyLeaderboardModal />
-          <UserBadgesModal />
-          <PublicUserProfileModal />
-          <ProfileRegistrationModal />
-          <AccountSwitcherModal />
-          <AdminActionModals />
+          <GlobalModalsHost />
+          <AppUpdateGate />
           <AppErrorBoundary>
             <ModerationGuard>
               <AppContent />
@@ -793,12 +842,38 @@ const GlobalFirestoreQuotaBanner: React.FC = () => {
   );
 };
 
-const GlobalPushSettingsHost: React.FC = () => {
-  const { showPushSettingsModal, setShowPushSettingsModal } = useApp();
+const GlobalModalsHost: React.FC = () => {
+  const {
+    showPushSettingsModal,
+    setShowPushSettingsModal,
+    showLeaderboardModal,
+    showBadgesModal,
+    viewingPublicUser,
+    needsProfileRegistration,
+    showAccountSwitcherModal,
+    activeAdminWarning,
+    selectedAdminNotification,
+    activeFeatureRestrictionModal,
+  } = useApp();
+
+  const hasAdminActionModal = Boolean(
+    activeAdminWarning || selectedAdminNotification || activeFeatureRestrictionModal
+  );
+
   return (
-    <PushNotificationSettingsModal
-      isOpen={showPushSettingsModal}
-      onClose={() => setShowPushSettingsModal(false)}
-    />
+    <Suspense fallback={null}>
+      {showPushSettingsModal && (
+        <PushNotificationSettingsModal
+          isOpen={showPushSettingsModal}
+          onClose={() => setShowPushSettingsModal(false)}
+        />
+      )}
+      {showLeaderboardModal && <GlobalWeeklyLeaderboardModal />}
+      {showBadgesModal && <UserBadgesModal />}
+      {viewingPublicUser && <PublicUserProfileModal />}
+      {needsProfileRegistration && <ProfileRegistrationModal />}
+      {showAccountSwitcherModal && <AccountSwitcherModal />}
+      {hasAdminActionModal && <AdminActionModals />}
+    </Suspense>
   );
 };

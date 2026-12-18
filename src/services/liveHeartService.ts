@@ -2,6 +2,7 @@ import {
   addDoc,
   collection,
   doc,
+  getDoc,
   increment,
   limit,
   onSnapshot,
@@ -58,6 +59,20 @@ function resolveHeartRefs(type: LiveRoomType, id: string, sessionId?: string) {
     eventsPath: `${parentCol}/${id}/heartEvents`,
     cleanSession: undefined,
   };
+}
+
+/**
+ * Read the current cumulative heart count for a Solo Live stream so a brand-new
+ * broadcast can capture it as its zero baseline without violating monotonic rules.
+ */
+export async function getCurrentLiveHeartCount(streamId: string): Promise<number> {
+  if (!streamId || isFirestoreQuotaExceeded()) return 0;
+  try {
+    const snap = await getDoc(doc(db, 'liveStreams', streamId, 'stats', 'hearts'));
+    return snap.exists() ? Math.max(0, Number(snap.data()?.count) || 0) : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**

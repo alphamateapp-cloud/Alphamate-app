@@ -1,6 +1,14 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { Capacitor } from '@capacitor/core';
 import { useTranslation } from 'react-i18next';
 import { useApp } from '../context/AppContext';
+import { APP_BUILD_NUMBER, APP_VERSION } from '../utils/appVersion';
+import {
+  applyWebAppRefreshUpdate,
+  compareVersions,
+  fetchLiveServerVersion,
+  openGooglePlayStore,
+} from '../services/appUpdateService';
 import { PullToRefresh } from '../components/common/PullToRefresh';
 import { AlphaMateLogo } from '../components/brand/AlphaMateLogo';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
@@ -635,8 +643,55 @@ export const SettingsScreen: React.FC = () => {
                   {t('settings.aboutApp')}
                 </span>
               </div>
-              <span className="text-[10px] text-zinc-500">v2.4.0</span>
+              <span className="text-[10px] text-zinc-500">v{APP_VERSION}</span>
             </div>
+
+            <button
+              type="button"
+              onClick={async () => {
+                if (Capacitor.isNativePlatform()) {
+                  showToast('Opening Google Play Store...');
+                  await openGooglePlayStore();
+                  return;
+                }
+                showToast('Checking for latest update...');
+                const remote = await fetchLiveServerVersion();
+                if (
+                  remote &&
+                  (compareVersions(remote.version, APP_VERSION) > 0 ||
+                    (remote.buildNumber > 0 && remote.buildNumber > APP_BUILD_NUMBER))
+                ) {
+                  showToast(`New update v${remote.version} found! Refreshing...`);
+                  await applyWebAppRefreshUpdate();
+                } else {
+                  showToast(`You are on the latest version (v${APP_VERSION}). Opening Play Store...`);
+                  await openGooglePlayStore(remote?.playStoreUrl);
+                }
+              }}
+              className="w-full min-h-[44px] p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer text-start"
+            >
+              <div className="flex items-center gap-3">
+                <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
+                  <path fill="#00D2FF" d="M3.6 2.3c-.4.4-.6 1-.6 1.8v15.8c0 .8.2 1.4.6 1.8l.1.1 8.9-8.9v-.2L3.7 2.2l-.1.1z" />
+                  <path fill="#00F076" d="M15.5 15.8l-3-3v-.2l3-3 .1.1 3.5 2c1 .6 1 1.5 0 2.1l-3.5 2-.1 0z" />
+                  <path fill="#FF3A44" d="M15.6 15.7l-3.1-3.1-8.9 8.9c.3.3.9.4 1.6 0l10.4-5.8z" />
+                  <path fill="#FFC900" d="M15.6 8.3L5.2 2.5c-.7-.4-1.3-.3-1.6 0l8.9 8.9 3.1-3.1z" />
+                </svg>
+                <div className="flex flex-col">
+                  <span className="text-xs font-semibold text-white">
+                    {Capacitor.isNativePlatform() ? 'Update on Google Play' : 'Check for Update / Play Store'}
+                  </span>
+                  <span className="text-[10px] text-zinc-400">
+                    {Capacitor.isNativePlatform()
+                      ? 'Open Alpha Mate on Google Play Store'
+                      : 'Refresh web app or open Google Play Store'}
+                  </span>
+                </div>
+              </div>
+              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-bold text-emerald-300">
+                Play Store
+              </span>
+            </button>
 
             <div
               onClick={() => showToast(t('settings.helpToast'))}
