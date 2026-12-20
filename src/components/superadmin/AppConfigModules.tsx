@@ -1,4 +1,4 @@
-import React, { useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Plus,
   Edit3,
@@ -19,11 +19,24 @@ import {
   Settings2,
   Layers,
   AlertTriangle,
+  RotateCcw,
 } from 'lucide-react';
 import type { UnifiedGiftConfig } from '../../types';
 import { APP_BUILD_NUMBER, APP_VERSION } from '../../utils/appVersion';
 import { DEFAULT_PLAY_STORE_URL } from '../../services/appUpdateService';
+import { LevelBadgeIcon } from '../brand/LevelBadgeIcon';
 import {
+  DEFAULT_VIP_LEVEL_STEP,
+  LEVEL_TIER_GROUPS,
+  LevelTierName,
+  MAX_LEVEL,
+  MAX_VIP_TIER,
+  formatCoinsCompact,
+  getDefaultLevelCoinsMap,
+  getTierGroupForLevel,
+} from '../../data/levelData';
+import {
+  DEFAULT_LEVEL_SYSTEM_SETTINGS,
   SuperAdminAppConfig,
   SuperAdminBadgeItem,
   SuperAdminBannerItem,
@@ -32,6 +45,7 @@ import {
   SuperAdminFrameItem,
   SuperAdminGiftCategory,
   SuperAdminLevelConfig,
+  SuperAdminLevelSystemSettings,
   SuperAdminLiveRoomSettings,
   SuperAdminPartyRoomSettings,
   SuperAdminStoreItem,
@@ -39,6 +53,7 @@ import {
   removeSuperAdminDoc,
   saveAppConfig,
   saveFeatureFlags,
+  saveLevelSystemSettings,
   saveLiveRoomSettings,
   savePartyRoomSettings,
   saveSuperAdminGift,
@@ -859,42 +874,146 @@ export const FramesModule: React.FC<{
 };
 
 // ============================================================================
-// 5. BADGES & LEVELS MODULE
+// 5. BADGES & LEVELS MODULE (LEVEL 0–50 LIVE COIN EDITOR + CUSTOM BADGES)
 // ============================================================================
+
+const LEVEL_NUMBERS_0_TO_50 = Array.from({ length: MAX_LEVEL + 1 }, (_, i) => i);
 
 export const BadgesLevelsModule: React.FC<{
   badges: SuperAdminBadgeItem[];
   levels: SuperAdminLevelConfig[];
+  levelSystemSettings: SuperAdminLevelSystemSettings;
   onToast: ToastFn;
-}> = ({ badges, levels, onToast }) => {
-  const [subTab, setSubTab] = useState<'badges' | 'levels'>('badges');
+}> = ({ badges, levelSystemSettings, onToast }) => {
+  const [subTab, setSubTab] = useState<'levels' | 'badges'>('levels');
   const [editBadge, setEditBadge] = useState<SuperAdminBadgeItem | null>(null);
-  const [editLevel, setEditLevel] = useState<SuperAdminLevelConfig | null>(null);
   const [saving, setSaving] = useState(false);
+
+  // Live 0–50 Level System draft state
+  const [tierFilter, setTierFilter] = useState<'ALL' | LevelTierName>('ALL');
+  const [draftVipStep, setDraftVipStep] = useState<number>(
+    levelSystemSettings?.vipLevelStep || DEFAULT_VIP_LEVEL_STEP
+  );
+  const [draftCoins, setDraftCoins] = useState<Record<string, string>>(() => {
+    const defaults = getDefaultLevelCoinsMap();
+    const initial: Record<string, string> = {};
+    for (let lv = 0; lv <= MAX_LEVEL; lv++) {
+      const k = String(lv);
+      const val = levelSystemSettings?.levelCoins?.[k] ?? defaults[k] ?? 0;
+      initial[k] = String(val);
+    }
+    return initial;
+  });
+  const [savingLevels, setSavingLevels] = useState(false);
+
+  // Sync draft when Firestore settings change remotely
+  useEffect(() => {
+    const defaults = getDefaultLevelCoinsMap();
+    setDraftVipStep(levelSystemSettings?.vipLevelStep || DEFAULT_VIP_LEVEL_STEP);
+    const next: Record<string, string> = {};
+    for (let lv = 0; lv <= MAX_LEVEL; lv++) {
+      const k = String(lv);
+      const val = levelSystemSettings?.levelCoins?.[k] ?? defaults[k] ?? 0;
+      next[k] = String(val);
+    }
+    setDraftCoins(next);
+  }, [levelSystemSettings]);
+
+  const savedCoinsRef = useMemo(() => {
+    const defaults = getDefaultLevelCoinsMap();
+    const map: Record<string, number> = {};
+    for (let lv = 0; lv <= MAX_LEVEL; lv++) {
+      const k = String(lv);
+      map[k] = Number(levelSystemSettings?.levelCoins?.[k] ?? defaults[k] ?? 0);
+    }
+    return map;
+  }, [levelSystemSettings]);
+
+  const dirtyCount = useMemo(() => {
+    let count = 0;
+    const savedStep = levelSystemSettings?.vipLevelStep || DEFAULT_VIP_LEVEL_STEP;
+    if (draftVipStep !== savedStep) count++;
+    for (let lv = 1; lv <= MAX_LEVEL; lv++) {
+      const k = String(lv);
+      const parsed = Math.max(0, Math.floor(Number(draftCoins[k] || 0)));
+      if (parsed !== savedCoinsRef[k]) count++;
+    }
+    return count;
+  }, [draftCoins, draftVipStep, levelSystemSettings?.vipLevelStep, savedCoinsRef]);
+
+  const filteredLevelNumbers = useMemo(() => {
+    if (tierFilter === 'ALL') return LEVEL_NUMBERS_0_TO_50;
+    return LEVEL_NUMBERS_0_TO_50.filter((lv) => getTierGroupForLevel(lv).name === tierFilter);
+  }, [tierFilter]);
+
+  const handleSaveLevelSystem = async () => {
+    setSavingLevels(true);
+    try {
+      const nextCoins: Record<string, number> = { '0': 0 };
+      for (let lv = 1; lv <= MAX_LEVEL; lv++) {
+        const k = String(lv);
+        const parsed = Math.floor(Number(draftCoins[k]));
+        if (!Number.isFinite(parsed) || parsed < 0) {
+          onToast(`Invalid coin value at Level ${lv}.`, 'error');
+          setSavingLevels(false);
+          return;
+        }
+        nextCoins[k] = parsed;
+      }
+      const safeStep = Math.max(1, Math.min(10, Math.floor(draftVipStep || DEFAULT_VIP_LEVEL_STEP)));
+      await saveLevelSystemSettings({
+        maxLevel: MAX_LEVEL,
+        vipLevelStep: safeStep,
+        levelCoins: nextCoins,
+      });
+      onToast('Level 0–50 coin thresholds & VIP steps published live!', 'success');
+    } catch (err: any) {
+      onToast(err?.message || 'Failed to save Level System settings', 'error');
+    } finally {
+      setSavingLevels(false);
+    }
+  };
+
+  const handleResetOfficialChart = () => {
+    const defaults = DEFAULT_LEVEL_SYSTEM_SETTINGS.levelCoins;
+    setDraftVipStep(DEFAULT_LEVEL_SYSTEM_SETTINGS.vipLevelStep);
+    const next: Record<string, string> = {};
+    for (let lv = 0; lv <= MAX_LEVEL; lv++) {
+      next[String(lv)] = String(defaults[String(lv)] ?? 0);
+    }
+    setDraftCoins(next);
+    onToast('Loaded Official 0–50 Chart into editor. Tap "Save All Live" to apply.', 'info');
+  };
 
   return (
     <div className="space-y-3">
-      <div className="flex items-center justify-between gap-2">
+      {/* Sub-tab header */}
+      <div className="flex items-center justify-between gap-2 flex-wrap">
         <div className="flex items-center gap-1.5 bg-[#131822] p-1 rounded-xl border border-white/[0.08]">
           <button
             type="button"
-            onClick={() => setSubTab('badges')}
-            className={`h-9 px-3.5 rounded-lg text-xs font-semibold ${subTab === 'badges' ? 'bg-amber-500 text-slate-950' : 'text-slate-300'}`}
+            onClick={() => setSubTab('levels')}
+            className={`h-9 px-3.5 rounded-lg text-xs font-semibold ${
+              subTab === 'levels' ? 'bg-amber-500 text-slate-950' : 'text-slate-300'
+            }`}
           >
-            Badges ({badges.length})
+            Levels (0–{MAX_LEVEL})
           </button>
           <button
             type="button"
-            onClick={() => setSubTab('levels')}
-            className={`h-9 px-3.5 rounded-lg text-xs font-semibold ${subTab === 'levels' ? 'bg-amber-500 text-slate-950' : 'text-slate-300'}`}
+            onClick={() => setSubTab('badges')}
+            className={`h-9 px-3.5 rounded-lg text-xs font-semibold ${
+              subTab === 'badges' ? 'bg-amber-500 text-slate-950' : 'text-slate-300'
+            }`}
           >
-            Levels ({levels.length})
+            Badges ({badges.length})
           </button>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            if (subTab === 'badges') {
+
+        {subTab === 'badges' ? (
+          <button
+            type="button"
+            onClick={() =>
               setEditBadge({
                 id: `badge_${Date.now().toString(36)}`,
                 name: '',
@@ -903,28 +1022,218 @@ export const BadgesLevelsModule: React.FC<{
                 minLevel: 1,
                 color: '#F59E0B',
                 isActive: true,
-              });
-            } else {
-              const nextLvl = levels.length > 0 ? Math.max(...levels.map((l) => l.level)) + 1 : 1;
-              setEditLevel({
-                id: `level_${nextLvl}`,
-                level: nextLvl,
-                title: `Level ${nextLvl}`,
-                requiredXp: nextLvl * 1000,
-                rewardCoins: nextLvl * 100,
-                badgeIcon: '⭐',
-                isActive: true,
-              });
+              })
             }
-          }}
-          className="h-11 px-3.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
-        >
-          <Plus className="w-4 h-4" />
-          Add {subTab === 'badges' ? 'Badge' : 'Level'}
-        </button>
+            className="h-10 px-3.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-semibold flex items-center gap-1.5"
+          >
+            <Plus className="w-4 h-4" />
+            Add Badge
+          </button>
+        ) : (
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={handleResetOfficialChart}
+              disabled={savingLevels}
+              className="h-10 px-3 rounded-xl bg-white/[0.06] border border-white/[0.08] text-slate-200 text-xs font-semibold flex items-center gap-1.5 active:scale-95 transition"
+              title="Load official 0–50 coin chart values"
+            >
+              <RotateCcw className="w-3.5 h-3.5" />
+              Official Chart
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSaveLevelSystem()}
+              disabled={savingLevels || dirtyCount === 0}
+              className="h-10 px-3.5 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold flex items-center gap-1.5 disabled:opacity-45 active:scale-95 transition"
+            >
+              <Save className="w-3.5 h-3.5" />
+              {savingLevels ? 'Saving...' : dirtyCount > 0 ? `Save Live (${dirtyCount})` : 'Saved'}
+            </button>
+          </div>
+        )}
       </div>
 
-      {subTab === 'badges' ? (
+      {subTab === 'levels' ? (
+        <div className="space-y-3">
+          {/* Global Level 0–50 & VIP Unlock Step Card */}
+          <div className="bg-[#131822] border border-white/[0.08] rounded-2xl p-4 space-y-3">
+            <div className="flex items-start justify-between gap-3">
+              <div>
+                <h4 className="text-sm font-bold text-white flex items-center gap-2">
+                  <Crown className="w-4 h-4 text-amber-400" />
+                  Live Level 0–{MAX_LEVEL} Coin &amp; VIP Control
+                </h4>
+                <p className="text-[11px] text-slate-400 mt-0.5 leading-relaxed">
+                  Edit the coin gifting threshold for any level (1–{MAX_LEVEL}) or change VIP unlock spacing. Saving applies live for all users immediately.
+                </p>
+              </div>
+              {levelSystemSettings?.updatedAt && (
+                <span className="shrink-0 text-[10px] text-slate-400 bg-white/[0.05] px-2 py-1 rounded-lg">
+                  Updated {new Date(levelSystemSettings.updatedAt).toLocaleDateString()}
+                </span>
+              )}
+            </div>
+
+            {/* VIP Step Selector */}
+            <div className="bg-[#0B0E14] border border-white/[0.07] rounded-xl p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div>
+                <p className="text-xs font-semibold text-white">VIP Unlock Cadence ({MAX_VIP_TIER} VIPs)</p>
+                <p className="text-[11px] text-amber-300/90 mt-0.5">
+                  VIP 1 at Lv.{draftVipStep} → VIP {MAX_VIP_TIER} at Lv.{Math.min(MAX_LEVEL, draftVipStep * MAX_VIP_TIER)} (every {draftVipStep} levels)
+                </p>
+              </div>
+              <div className="flex items-center gap-2">
+                <span className="text-[11px] text-slate-400">Every</span>
+                <input
+                  type="number"
+                  min={1}
+                  max={10}
+                  value={draftVipStep}
+                  onChange={(e) => {
+                    const n = Math.max(1, Math.min(10, Math.floor(Number(e.target.value) || 1)));
+                    setDraftVipStep(n);
+                  }}
+                  className="w-16 h-9 px-2.5 text-center rounded-lg bg-[#131822] border border-amber-400/35 text-sm font-bold text-amber-300 tabular-nums"
+                />
+                <span className="text-[11px] text-slate-400">levels</span>
+              </div>
+            </div>
+
+            {/* Tier Filter Pills */}
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              <button
+                type="button"
+                onClick={() => setTierFilter('ALL')}
+                className={`shrink-0 h-8 px-3 rounded-lg text-[11px] font-semibold border transition ${
+                  tierFilter === 'ALL'
+                    ? 'bg-amber-500 text-slate-950 border-amber-400'
+                    : 'bg-[#0B0E14] text-slate-300 border-white/[0.08]'
+                }`}
+              >
+                All (0–{MAX_LEVEL})
+              </button>
+              {LEVEL_TIER_GROUPS.map((tg) => (
+                <button
+                  key={tg.name}
+                  type="button"
+                  onClick={() => setTierFilter(tg.name)}
+                  className={`shrink-0 h-8 px-3 rounded-lg text-[11px] font-semibold border transition ${
+                    tierFilter === tg.name
+                      ? 'bg-amber-500 text-slate-950 border-amber-400'
+                      : 'bg-[#0B0E14] text-slate-300 border-white/[0.08]'
+                  }`}
+                >
+                  {tg.name} ({tg.minLevel === tg.maxLevel ? tg.minLevel : `${tg.minLevel}–${tg.maxLevel}`})
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Editable Level 0–50 Rows */}
+          <div className="space-y-1.5">
+            {filteredLevelNumbers.map((lv) => {
+              const key = String(lv);
+              const tier = getTierGroupForLevel(lv);
+              const rawVal = draftCoins[key] ?? '0';
+              const numericVal = Math.max(0, Math.floor(Number(rawVal) || 0));
+              const isDirty = lv > 0 && numericVal !== savedCoinsRef[key];
+              const unlockedVip =
+                lv > 0 && lv % draftVipStep === 0 && lv / draftVipStep <= MAX_VIP_TIER
+                  ? lv / draftVipStep
+                  : undefined;
+
+              return (
+                <div
+                  key={lv}
+                  className={`rounded-xl px-3 py-2.5 flex items-center justify-between gap-2.5 border transition ${
+                    isDirty
+                      ? 'bg-amber-500/[0.08] border-amber-400/45'
+                      : 'bg-[#131822] border-white/[0.07]'
+                  }`}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <div className="shrink-0">
+                      <LevelBadgeIcon level={lv} size="sm" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5 flex-wrap">
+                        <span className="text-xs font-bold text-white tabular-nums">Lv.{lv}</span>
+                        <span
+                          className="text-[10px] font-semibold px-1.5 py-0.5 rounded-md border"
+                          style={{
+                            color: tier.color,
+                            borderColor: `${tier.color}44`,
+                            backgroundColor: `${tier.color}16`,
+                          }}
+                        >
+                          {tier.name}
+                        </span>
+                        {unlockedVip && (
+                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded-md bg-amber-500/20 text-amber-300 border border-amber-400/35">
+                            VIP {unlockedVip}
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-slate-400 mt-0.5 tabular-nums">
+                        {lv === 0 ? 'Starting level (fixed at 0)' : `${formatCoinsCompact(numericVal)} coins gifting`}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    {lv === 0 ? (
+                      <div className="w-28 sm:w-36 h-9 px-3 rounded-lg bg-[#0B0E14]/60 border border-white/[0.06] flex items-center justify-end text-xs font-semibold text-slate-500 tabular-nums">
+                        0
+                      </div>
+                    ) : (
+                      <input
+                        type="number"
+                        min={0}
+                        step={1}
+                        value={rawVal}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          setDraftCoins((prev) => ({ ...prev, [key]: v }));
+                        }}
+                        aria-label={`Level ${lv} Coins Gifting`}
+                        className={`w-28 sm:w-36 h-9 px-2.5 text-right rounded-lg bg-[#0B0E14] border text-xs font-bold tabular-nums focus:outline-none focus:ring-1 focus:ring-amber-400 ${
+                          isDirty
+                            ? 'border-amber-400/70 text-amber-200'
+                            : 'border-white/[0.1] text-white'
+                        }`}
+                      />
+                    )}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Sticky-style bottom save banner when changes exist */}
+          {dirtyCount > 0 && (
+            <div className="sticky bottom-3 z-20 bg-[#131822]/95 backdrop-blur-md border border-amber-400/40 rounded-2xl p-3 flex items-center justify-between gap-3 shadow-2xl">
+              <div className="min-w-0">
+                <p className="text-xs font-bold text-amber-300">
+                  {dirtyCount} unsaved level change{dirtyCount === 1 ? '' : 's'}
+                </p>
+                <p className="text-[10px] text-slate-400 truncate">
+                  Publishes live to all users &amp; gift progression immediately
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => void handleSaveLevelSystem()}
+                disabled={savingLevels}
+                className="shrink-0 h-10 px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                {savingLevels ? 'Saving...' : 'Save All Live'}
+              </button>
+            </div>
+          )}
+        </div>
+      ) : (
         <div className="space-y-2">
           {badges.map((b) => (
             <div key={b.id} className="bg-[#131822] border border-white/[0.08] rounded-2xl p-3.5 flex items-center justify-between gap-3">
@@ -961,43 +1270,6 @@ export const BadgesLevelsModule: React.FC<{
             </div>
           )}
         </div>
-      ) : (
-        <div className="space-y-2">
-          {[...levels].sort((a, b) => a.level - b.level).map((lv) => (
-            <div key={lv.id} className="bg-[#131822] border border-white/[0.08] rounded-2xl p-3.5 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-500/15 text-amber-300 font-bold text-xs flex items-center justify-center tabular-nums">
-                  Lv.{lv.level}
-                </div>
-                <div>
-                  <p className="text-sm font-semibold text-white">{lv.badgeIcon} {lv.title}</p>
-                  <p className="text-xs text-slate-400 tabular-nums">
-                    {lv.requiredXp.toLocaleString()} XP · Reward {lv.rewardCoins.toLocaleString()} coins
-                  </p>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5">
-                <button type="button" onClick={() => setEditLevel(lv)} className="w-9 h-9 rounded-lg bg-white/[0.06] text-slate-200 flex items-center justify-center"><Edit3 className="w-4 h-4" /></button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void removeSuperAdminDoc('level_configs', lv.id, 'levels')
-                      .then(() => onToast('Level removed.', 'success'))
-                      .catch((err: any) => onToast(err?.message || 'Failed to delete level', 'error'))
-                  }
-                  className="w-9 h-9 rounded-lg bg-rose-500/15 text-rose-300 flex items-center justify-center"
-                >
-                  <Trash2 className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
-          ))}
-          {levels.length === 0 && (
-            <div className="bg-[#131822] border border-white/[0.08] rounded-2xl p-6 text-center text-xs text-slate-400">
-              No custom level thresholds saved yet. Tap "Add Level" to configure XP & coin rewards.
-            </div>
-          )}
-        </div>
       )}
 
       {editBadge && (
@@ -1020,7 +1292,7 @@ export const BadgesLevelsModule: React.FC<{
                 <option value="event">Event</option>
                 <option value="special">Special</option>
               </select>
-              <input type="number" min={1} value={editBadge.minLevel} onChange={(e) => setEditBadge({ ...editBadge, minLevel: Math.max(1, Number(e.target.value) || 1) })} placeholder="Min Level" className="h-11 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-sm text-white tabular-nums" />
+              <input type="number" min={0} max={MAX_LEVEL} value={editBadge.minLevel} onChange={(e) => setEditBadge({ ...editBadge, minLevel: Math.max(0, Math.min(MAX_LEVEL, Number(e.target.value) || 0)) })} placeholder="Min Level" className="h-11 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-sm text-white tabular-nums" />
             </div>
             <SwitchRow label="Active" checked={editBadge.isActive} onChange={(v) => setEditBadge({ ...editBadge, isActive: v })} />
             <button
@@ -1042,56 +1314,6 @@ export const BadgesLevelsModule: React.FC<{
               className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm disabled:opacity-50"
             >
               {saving ? 'Saving...' : 'Save Badge'}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {editLevel && (
-        <div className="fixed inset-0 z-[140] bg-black/80 flex items-end sm:items-center justify-center overflow-hidden">
-          <div className="w-full max-w-md max-h-[90dvh] overflow-y-auto overscroll-contain touch-pan-y [-webkit-overflow-scrolling:touch] bg-[#131822] border border-white/10 rounded-t-3xl sm:rounded-3xl p-5 pb-8 space-y-3.5">
-            <div className="flex items-center justify-between">
-              <h4 className="text-base font-semibold text-white">Configure Level</h4>
-              <button type="button" onClick={() => setEditLevel(null)} className="w-9 h-9 rounded-xl bg-white/[0.06] flex items-center justify-center text-slate-300"><X className="w-4 h-4" /></button>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Level #</label>
-                <input type="number" min={1} value={editLevel.level} onChange={(e) => setEditLevel({ ...editLevel, level: Math.max(1, Number(e.target.value) || 1) })} className="w-full h-11 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-sm text-white tabular-nums" />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Title</label>
-                <input value={editLevel.title} onChange={(e) => setEditLevel({ ...editLevel, title: e.target.value })} className="w-full h-11 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-sm text-white" />
-              </div>
-            </div>
-            <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Required XP</label>
-                <input type="number" min={0} value={editLevel.requiredXp} onChange={(e) => setEditLevel({ ...editLevel, requiredXp: Math.max(0, Number(e.target.value) || 0) })} className="w-full h-11 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-sm text-white tabular-nums" />
-              </div>
-              <div>
-                <label className="block text-xs text-slate-400 mb-1">Reward Coins</label>
-                <input type="number" min={0} value={editLevel.rewardCoins} onChange={(e) => setEditLevel({ ...editLevel, rewardCoins: Math.max(0, Number(e.target.value) || 0) })} className="w-full h-11 px-3 rounded-xl bg-[#0B0E14] border border-white/[0.08] text-sm text-white tabular-nums" />
-              </div>
-            </div>
-            <button
-              type="button"
-              disabled={saving}
-              onClick={async () => {
-                setSaving(true);
-                try {
-                  await upsertSuperAdminDoc('level_configs', editLevel, 'levels');
-                  onToast(`Level ${editLevel.level} saved.`, 'success');
-                  setEditLevel(null);
-                } catch (err: any) {
-                  onToast(err?.message || 'Failed to save level config', 'error');
-                } finally {
-                  setSaving(false);
-                }
-              }}
-              className="w-full h-12 rounded-xl bg-amber-500 text-slate-950 font-semibold text-sm disabled:opacity-50"
-            >
-              {saving ? 'Saving...' : 'Save Level Config'}
             </button>
           </div>
         </div>

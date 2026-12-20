@@ -1,5 +1,5 @@
 import React from 'react';
-import { getTierGroupForLevel } from '../../data/levelData';
+import { getTierGroupForLevel, MAX_LEVEL } from '../../data/levelData';
 
 export interface LevelBadgeIconProps {
   level: number;
@@ -226,9 +226,9 @@ export const LevelBadgeIcon: React.FC<LevelBadgeIconProps> = ({
   className = '',
   showShadow = true,
 }) => {
-  const safeLvl = Math.max(0, Math.min(100, Math.floor(level || 0)));
+  const safeLvl = Math.max(0, Math.min(MAX_LEVEL, Math.floor(level || 0)));
   const tierGroup = getTierGroupForLevel(safeLvl);
-  const theme = TIER_THEMES[tierGroup.name] || TIER_THEMES.Normal;
+  const theme = TIER_THEMES[tierGroup.name] || TIER_THEMES.Bronze;
 
   // Size configurations
   const dimensions = {
@@ -240,12 +240,12 @@ export const LevelBadgeIcon: React.FC<LevelBadgeIconProps> = ({
   }[size];
 
   const idPrefix = `lvl-${safeLvl}-${size}`;
-  const isMaster = safeLvl >= 90 && safeLvl <= 99;
-  const isLegend = safeLvl === 100;
+  const isMaster = safeLvl >= 40 && safeLvl <= 49;
+  const isLegend = safeLvl === MAX_LEVEL;
 
   // ViewBox:
   // Standard shields: 0 0 100 80
-  // Legend grand wings: 0 0 130 84
+  // Legend grand wings (Level 50): 0 0 130 84
   const viewBox = isLegend ? '0 0 130 84' : isMaster ? '0 0 100 86' : '0 0 100 80';
   const centerX = isLegend ? 65 : 50;
   const centerY = isLegend ? 46 : isMaster ? 49 : 42;
@@ -445,20 +445,14 @@ export const LevelBadgeIcon: React.FC<LevelBadgeIconProps> = ({
       {/* Crisp Level Number */}
       <text
         x={centerX}
-        y={centerY + (safeLvl === 100 ? 0.5 : 0.8)}
+        y={centerY + 0.8}
         textAnchor="middle"
         dominantBaseline="central"
         fill={theme.centerText}
-        fontSize={
-          safeLvl === 100
-            ? 12
-            : safeLvl >= 10
-            ? 15.5
-            : 17
-        }
+        fontSize={safeLvl >= 10 ? 15.5 : 17}
         fontWeight="900"
         fontFamily="ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, 'Helvetica Neue', Arial, sans-serif"
-        letterSpacing={safeLvl === 100 ? '-0.8px' : safeLvl >= 10 ? '-0.4px' : '0px'}
+        letterSpacing={safeLvl >= 10 ? '-0.4px' : '0px'}
         style={{
           fontVariantNumeric: 'tabular-nums',
         }}

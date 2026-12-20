@@ -940,15 +940,15 @@ export const UserProfileScreen: React.FC = () => {
                       <div>
                         <div className="flex items-center gap-1.5">
                           <span className="text-xs font-black text-white">Level {profileLevelStats.level}</span>
-                          <span className="text-[10px] text-zinc-400">/ 100</span>
+                          <span className="text-[10px] text-zinc-400">/ 50</span>
                           <span className="px-1.5 py-0.2 rounded bg-amber-400/20 text-amber-300 text-[9px] font-black border border-amber-400/30">
                             VIP {currentUser.vipTier}
                           </span>
                         </div>
                         <p className="text-[10px] text-[#C084FC] font-semibold">
-                          {profileLevelStats.level < 100
+                          {profileLevelStats.level < 50
                             ? `${profileLevelStats.coinsRemainingForNextLevel.toLocaleString()} coins to Level ${profileLevelStats.level + 1} (${profileLevelStats.progressPercent}%)`
-                            : 'Alpha Emperor Prestige Master'}
+                            : 'Final Level 50 Legend Master'}
                         </p>
                       </div>
                     </div>

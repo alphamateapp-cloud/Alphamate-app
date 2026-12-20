@@ -16,6 +16,12 @@ import {
   deleteUnifiedGiftFromFirestore,
 } from './giftAnimationEngine';
 import type { UnifiedGiftConfig, GiftMediaAnalysis } from '../types';
+import {
+  DEFAULT_VIP_LEVEL_STEP,
+  MAX_LEVEL,
+  applyRuntimeLevelSystemConfig,
+  getDefaultLevelCoinsMap,
+} from '../data/levelData';
 
 /**
  * STRICT IN-APP SUPER ADMIN ACCESS ALLOWLIST.
@@ -213,6 +219,21 @@ export interface SuperAdminLevelConfig {
   isActive: boolean;
   updatedAt?: string;
 }
+
+export interface SuperAdminLevelSystemSettings {
+  maxLevel: number;
+  vipLevelStep: number;
+  levelCoins: Record<string, number>;
+  updatedAt?: string;
+  updatedAtMs?: number;
+  updatedBy?: string;
+}
+
+export const DEFAULT_LEVEL_SYSTEM_SETTINGS: SuperAdminLevelSystemSettings = {
+  maxLevel: MAX_LEVEL,
+  vipLevelStep: DEFAULT_VIP_LEVEL_STEP,
+  levelCoins: getDefaultLevelCoinsMap(),
+};
 
 export interface SuperAdminVipTier {
   id: string;
@@ -1066,6 +1087,47 @@ export async function saveFeatureFlags(flags: SuperAdminFeatureFlags): Promise<v
     broadcastSuperAdminConfigUpdate('features', 'save', 'features'),
     logSuperAdminAuditAction('features', 'save', 'features', 'Updated Feature Management flags'),
   ]);
+}
+
+export async function saveLevelSystemSettings(
+  settings: SuperAdminLevelSystemSettings
+): Promise<SuperAdminLevelSystemSettings> {
+  const defaultCoins = getDefaultLevelCoinsMap();
+  const sanitizedCoins: Record<string, number> = { '0': 0 };
+  for (let lvl = 1; lvl <= MAX_LEVEL; lvl++) {
+    const raw = settings.levelCoins?.[String(lvl)];
+    const parsed = Number(raw);
+    sanitizedCoins[String(lvl)] =
+      Number.isFinite(parsed) && parsed >= 0 ? Math.floor(parsed) : defaultCoins[String(lvl)];
+  }
+  const safeVipStep = Math.max(
+    1,
+    Math.min(10, Math.floor(Number(settings.vipLevelStep) || DEFAULT_VIP_LEVEL_STEP))
+  );
+  const nowIso = new Date().toISOString();
+  const payload: SuperAdminLevelSystemSettings = {
+    maxLevel: MAX_LEVEL,
+    vipLevelStep: safeVipStep,
+    levelCoins: sanitizedCoins,
+    updatedAt: nowIso,
+    updatedAtMs: Date.now(),
+    updatedBy: auth.currentUser?.email || 'super_admin',
+  };
+
+  await setDoc(doc(db, 'app_settings', 'level_system'), payload, { merge: true });
+  applyRuntimeLevelSystemConfig(payload);
+
+  await Promise.all([
+    broadcastSuperAdminConfigUpdate('level_system', 'save', 'level_system'),
+    logSuperAdminAuditAction(
+      'badges_levels',
+      'save',
+      'level_system',
+      `Updated Level 0–${MAX_LEVEL} coin thresholds & VIP step (every ${safeVipStep} levels)`
+    ),
+  ]);
+
+  return payload;
 }
 
 export function formatBytesCompact(bytes: number): string {

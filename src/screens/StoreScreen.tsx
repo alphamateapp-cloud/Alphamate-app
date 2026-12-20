@@ -418,7 +418,7 @@ const CUSTOM_GIFT_ITEMS: StoreItem[] = [
     durationDays: 0,
     icon: '🐉',
     description: 'Gigantic oriental golden dragon spiraling upwards breathing lucky gold coins.',
-    privilege: 'Maximum tier room explosion & instant Level 100 fanfare.',
+    privilege: 'Maximum tier room explosion & instant Level 50 Legend fanfare.',
     soundType: 'dragon',
   },
   {

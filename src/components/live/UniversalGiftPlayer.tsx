@@ -115,17 +115,15 @@ const RADIAL_CORNER_FEATHER_MASK: React.CSSProperties = {
 };
 
 /**
- * Single-pass TikTok-style 4-edge feathered dissolve mask for PK / 1v1 lower gift viewport.
- * Softly blurs/feathers top (below MVP line), bottom, left, and right edges with zero hard box borders
- * on both desktop browsers and Android Chromium WebView.
+ * Vertical top/bottom feathered dissolve mask for PK / 1v1 / Multi-Guest lower gift viewport.
+ * Keeps 100% full edge-to-edge width (zero empty left/right gaps) while softly feathering
+ * the top edge (Cancel PK / MVP / Guest video divider) and bottom edge.
  */
 const PK_TIKTOK_FEATHER_MASK: React.CSSProperties = {
   WebkitMaskImage:
-    'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.42) 7%, #000 18%, #000 84%, rgba(0,0,0,0.42) 95%, transparent 100%), linear-gradient(to right, transparent 0%, rgba(0,0,0,0.52) 5%, #000 13%, #000 87%, rgba(0,0,0,0.52) 95%, transparent 100%)',
-  WebkitMaskComposite: 'source-in',
+    'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.48) 5%, #000 13%, #000 90%, rgba(0,0,0,0.58) 97%, transparent 100%)',
   maskImage:
-    'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.42) 7%, #000 18%, #000 84%, rgba(0,0,0,0.42) 95%, transparent 100%), linear-gradient(to right, transparent 0%, rgba(0,0,0,0.52) 5%, #000 13%, #000 87%, rgba(0,0,0,0.52) 95%, transparent 100%)',
-  maskComposite: 'intersect',
+    'linear-gradient(to bottom, transparent 0%, rgba(0,0,0,0.48) 5%, #000 13%, #000 90%, rgba(0,0,0,0.58) 97%, transparent 100%)',
 };
 
 /**
@@ -1249,9 +1247,9 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   const capsuleZIndexClass = renderForegroundOverComments ? 'z-[46]' : 'z-[36]';
   const sfxToggleZIndexClass = renderForegroundOverComments ? 'z-[47]' : 'z-[37]';
 
-  // In PK / 1v1 / Multi-Guest lower viewport, use object-contain (AspectFit) so tall & 16:9
-  // full-screen animations NEVER crop at the top/head while 4-edge feathered transparency melts
-  // seamlessly into the live screen with comments visible behind.
+  // In PK / 1v1 / Multi-Guest lower viewport, fill 100% edge-to-edge width & height (object-cover / AspectFill)
+  // with slight upper focal bias (center 20%) so full-screen animations span the entire lower screen with zero
+  // empty left/right sidebars while keeping comments softly visible behind.
   const isTransparentFloatingVideo = isNativeTransparentAsset || isChromaKeyWanted;
   const isFullViewportCover =
     !pkLowerViewport &&
@@ -1261,7 +1259,9 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       (isVideoFormat && videoAspect !== 'landscape'));
 
   const videoSizingClass = pkLowerViewport
-    ? 'w-full h-full object-contain object-center'
+    ? isTransparentFloatingVideo
+      ? 'w-full h-full object-contain object-center'
+      : 'w-full h-full object-cover object-[center_20%]'
     : isTransparentFloatingVideo
     ? 'w-full h-full object-contain'
     : isFullViewportCover
@@ -1269,7 +1269,9 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     : 'w-full h-auto max-h-full object-contain';
 
   const rasterSizingClass = pkLowerViewport
-    ? 'w-full h-full object-contain object-center'
+    ? isNativeTransparentAsset
+      ? 'w-full h-full object-contain object-center'
+      : 'w-full h-full object-cover object-[center_20%]'
     : position === 'fullscreen' || isOverlayBackgroundMode
     ? 'w-full h-full object-contain'
     : 'w-full h-full object-contain';
@@ -1287,7 +1289,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
           shouldLoop={shouldLoop}
           contentMode={
             pkLowerViewport
-              ? 'AspectFit'
+              ? 'AspectFill'
               : position === 'fullscreen' || isOverlayBackgroundMode
               ? 'AspectFill'
               : 'AspectFit'
@@ -1599,7 +1601,9 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
           style={{
             backgroundColor: 'transparent',
             transform: 'translateZ(0)',
-            ...(shouldFeatherEdges && !isChromaKeyWanted ? RADIAL_CORNER_FEATHER_MASK : undefined),
+            ...(!pkLowerViewport && shouldFeatherEdges && !isChromaKeyWanted
+              ? RADIAL_CORNER_FEATHER_MASK
+              : undefined),
           }}
         />
         {isChromaKeyWanted && (
@@ -1642,7 +1646,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
         style={{
           backgroundColor: 'transparent',
           transform: 'translateZ(0)',
-          ...(shouldFeatherEdges ? RADIAL_CORNER_FEATHER_MASK : undefined),
+          ...(!pkLowerViewport && shouldFeatherEdges ? RADIAL_CORNER_FEATHER_MASK : undefined),
         }}
       />
     );

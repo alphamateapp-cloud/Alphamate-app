@@ -6425,7 +6425,7 @@ export const LiveStreamScreen: React.FC = () => {
         <div
           className={`relative z-30 ${
             isInCoHost1v1 || isMultiGuestStageActive ? 'h-[26vh]' : 'h-[36vh]'
-          } flex flex-col mb-1.5 pointer-events-auto ${activeRole === 'host' ? 'pr-13' : ''}`}
+          } flex flex-col mb-1.5 pointer-events-auto ${activeRole === 'host' || Boolean(myGuestSeat) ? 'pr-13' : ''}`}
         >
           {/* Official Welcome Banner (auto-hides after 5s for Host & new Viewers) */}
           {showOfficialWelcome && (
@@ -6656,122 +6656,183 @@ export const LiveStreamScreen: React.FC = () => {
         )}
 
         {/* =========================================================================
-            SEATED GUEST MEDIA CONTROLS BAR (Mic, Cam, Flip, Gift, Share, Leave Seat)
+            BOTTOM CONTROLS HUD — VIEWER vs SEATED GUEST vs HOST
            ========================================================================= */}
-        {activeRole === 'viewer' && myGuestSeat && (
-          <div className="mb-1.5 grid grid-cols-6 gap-1 w-full">
-            {/* 1. Guest Mic ON/OFF (respects Host Lock) */}
-            <button
-              type="button"
-              onClick={handleGuestToggleMic}
-              className={`h-8.5 rounded-lg border flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer min-w-0 ${
-                myGuestSeat.hostMicLocked
-                  ? 'bg-rose-950/90 border-rose-400/60 text-rose-200'
-                  : myLocalGuestMicOn
-                  ? 'bg-emerald-950/75 border-emerald-400/45 text-emerald-200'
-                  : 'bg-black/70 border-white/15 text-zinc-300'
-              }`}
-              title={
-                myGuestSeat.hostMicLocked
-                  ? 'Microphone Locked by Host'
-                  : myLocalGuestMicOn
-                  ? 'Mute Microphone'
-                  : 'Unmute Microphone'
-              }
-            >
-              {myGuestSeat.hostMicLocked ? (
-                <Lock className="w-3 h-3 text-rose-400" />
-              ) : myLocalGuestMicOn ? (
-                <Mic className="w-3 h-3 text-emerald-400" />
-              ) : (
-                <MicOff className="w-3 h-3 text-rose-400" />
-              )}
-              <span className="text-[7.5px] font-bold truncate max-w-full">
-                {myGuestSeat.hostMicLocked ? 'Locked' : myLocalGuestMicOn ? 'Mic' : 'Muted'}
-              </span>
-            </button>
+        {activeRole === 'viewer' && myGuestSeat ? (
+          /* SEATED GUEST CONTROLS: Same sleek Right-Side Vertical Rail (Gift, Share, Leave) + Single Compact Bottom Row (Chat, Cam, Mic, Flip, Volume) as Host */
+          <div className="relative w-full">
+            {/* Right-Side Vertical Action Stack (Floating cleanly above the single bottom bar) */}
+            <div className="absolute right-0 bottom-11 z-[46] flex flex-col items-center gap-1.5 pointer-events-auto">
+              {/* 1. Gift Button */}
+              <button
+                type="button"
+                onClick={() => setShowGiftDrawer(true)}
+                className="w-11 py-1.5 rounded-xl bg-gradient-to-b from-[#7928CA]/95 via-[#EC4899]/95 to-amber-500/95 border border-amber-200/60 flex flex-col items-center justify-center gap-0.5 text-white shadow-lg active:scale-95 transition-all cursor-pointer"
+                title="Send Gift"
+              >
+                <GiftIcon className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+                <span className="text-[8px] font-black leading-none tracking-tight">Gift</span>
+              </button>
 
-            {/* 2. Guest Camera ON/OFF (respects Host Lock) */}
-            <button
-              type="button"
-              onClick={handleGuestToggleCamera}
-              className={`h-8.5 rounded-lg border flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer min-w-0 ${
-                myGuestSeat.hostCameraLocked
-                  ? 'bg-rose-950/90 border-rose-400/60 text-rose-200'
-                  : myLocalGuestVideoOn
-                  ? 'bg-emerald-950/75 border-emerald-400/45 text-emerald-200'
-                  : 'bg-black/70 border-white/15 text-zinc-300'
-              }`}
-              title={
-                myGuestSeat.hostCameraLocked
-                  ? 'Camera Disabled by Host'
-                  : myLocalGuestVideoOn
-                  ? 'Turn Off Camera'
-                  : 'Turn On Camera'
-              }
-            >
-              {myGuestSeat.hostCameraLocked ? (
-                <Lock className="w-3 h-3 text-rose-400" />
-              ) : myLocalGuestVideoOn ? (
-                <Video className="w-3 h-3 text-emerald-400" />
-              ) : (
-                <VideoOff className="w-3 h-3 text-rose-400" />
-              )}
-              <span className="text-[7.5px] font-bold truncate max-w-full">
-                {myGuestSeat.hostCameraLocked ? 'CamLock' : myLocalGuestVideoOn ? 'Cam' : 'Off'}
-              </span>
-            </button>
+              {/* 2. Share Live Button */}
+              <button
+                type="button"
+                onClick={handleShareBroadcast}
+                className="w-11 py-1.5 rounded-xl bg-[#160D2B]/88 backdrop-blur-md border border-white/15 flex flex-col items-center justify-center gap-0.5 text-zinc-100 hover:text-white shadow-lg active:scale-95 transition-all cursor-pointer"
+                title="Share Live"
+              >
+                <Share2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="text-[8px] font-bold leading-none tracking-tight">Share</span>
+              </button>
 
-            {/* 3. Flip Camera */}
-            <button
-              type="button"
-              onClick={handleGuestFlipCamera}
-              className="h-8.5 rounded-lg bg-black/70 border border-white/15 flex flex-col items-center justify-center p-0.5 text-zinc-200 hover:text-white active:scale-95 transition-all cursor-pointer min-w-0"
-              title="Flip Camera"
-            >
-              <RotateCcw className="w-3 h-3 text-[#C084FC]" />
-              <span className="text-[7.5px] font-bold truncate max-w-full">Flip</span>
-            </button>
+              {/* 3. Leave Guest Seat Button */}
+              <button
+                type="button"
+                onClick={handleGuestLeaveSeat}
+                className="w-11 py-1.5 rounded-xl bg-rose-600/90 hover:bg-rose-500 border border-rose-300/60 flex flex-col items-center justify-center gap-0.5 text-white shadow-lg active:scale-95 transition-all cursor-pointer"
+                title="Leave Guest Seat"
+              >
+                <LogOut className="w-3.5 h-3.5 text-white shrink-0" />
+                <span className="text-[8px] font-black leading-none tracking-tight">Leave</span>
+              </button>
+            </div>
 
-            {/* 4. Send Gift (Party-style Multi-Recipient Drawer) */}
-            <button
-              type="button"
-              onClick={() => setShowGiftDrawer(true)}
-              className="h-8.5 rounded-lg bg-gradient-to-tr from-[#7928CA]/85 to-[#EC4899]/85 border border-pink-400/50 flex flex-col items-center justify-center p-0.5 text-white active:scale-95 transition-all cursor-pointer min-w-0"
-              title="Send Gift"
-            >
-              <GiftIcon className="w-3 h-3 text-amber-300" />
-              <span className="text-[7.5px] font-bold truncate max-w-full">Gift</span>
-            </button>
+            {/* Single Compact Bottom Row: Chat Input + 4 Small Controls (Cam, Mic, Rotate, Room Volume) */}
+            <div className="flex items-center gap-1.5 w-full">
+              <form onSubmit={handleSendComment} className="flex-1 min-w-0 flex items-center relative">
+                {GEMINI_CHATBOT_ENABLED && (
+                  <button
+                    type="button"
+                    onClick={() => setAskAiMode((v) => !v)}
+                    className={`absolute left-1 h-6 px-2 rounded-full text-[10px] font-bold transition-colors cursor-pointer ${
+                      askAiMode
+                        ? 'bg-indigo-600 text-white'
+                        : 'bg-white/10 text-zinc-300 hover:bg-white/20'
+                    }`}
+                    title="Toggle Ask Alpha AI mode (or type @ai)"
+                  >
+                    AI
+                  </button>
+                )}
+                <input
+                  ref={liveCommentInputRef}
+                  type="text"
+                  autoCorrect="on"
+                  spellCheck={true}
+                  autoCapitalize="sentences"
+                  placeholder={
+                    GEMINI_CHATBOT_ENABLED
+                      ? askAiMode
+                        ? 'Ask Alpha AI...'
+                        : 'Chat as Guest...'
+                      : 'Chat as Guest...'
+                  }
+                  value={inputComment}
+                  onChange={(e) => setInputComment(e.target.value)}
+                  className={`w-full h-9 ${GEMINI_CHATBOT_ENABLED ? 'pl-10' : 'pl-3'} pr-14 rounded-full bg-[#190F2E]/92 backdrop-blur-md border border-purple-400/40 text-white placeholder-zinc-300 text-[12px] font-medium caret-pink-400 focus:outline-none focus:border-[#EC4899]`}
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowLiveEmojiPicker((prev) => !prev)}
+                  className="absolute right-8 w-6 h-6 rounded-full flex items-center justify-center text-amber-300 hover:bg-white/10 transition-colors cursor-pointer"
+                  title="Emoji"
+                >
+                  <Smile className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="submit"
+                  className="absolute right-1 w-6.5 h-6.5 rounded-full bg-[#7928CA] flex items-center justify-center text-white hover:bg-[#A855F7] transition-colors cursor-pointer"
+                >
+                  <Send className="w-2.5 h-2.5" />
+                </button>
+              </form>
 
-            {/* 5. Share Live */}
-            <button
-              type="button"
-              onClick={handleShareBroadcast}
-              className="h-8.5 rounded-lg bg-black/70 border border-white/15 flex flex-col items-center justify-center p-0.5 text-zinc-200 hover:text-white active:scale-95 transition-all cursor-pointer min-w-0"
-              title="Share Live"
-            >
-              <Share2 className="w-3 h-3 text-amber-300" />
-              <span className="text-[7.5px] font-bold truncate max-w-full">Share</span>
-            </button>
+              {/* 1. Guest Camera ON/OFF (respects Host Lock) */}
+              <button
+                type="button"
+                onClick={handleGuestToggleCamera}
+                className={`w-8.5 h-8.5 rounded-full border backdrop-blur-md flex items-center justify-center shrink-0 active:scale-95 transition-all cursor-pointer ${
+                  myGuestSeat.hostCameraLocked
+                    ? 'bg-rose-950/90 border-rose-400/60 text-rose-400'
+                    : myLocalGuestVideoOn
+                    ? 'bg-black/65 border-white/15 text-emerald-400 hover:bg-black/80'
+                    : 'bg-rose-950/90 border-rose-500/60 text-rose-400'
+                }`}
+                title={
+                  myGuestSeat.hostCameraLocked
+                    ? 'Camera Disabled by Host'
+                    : myLocalGuestVideoOn
+                    ? 'Turn Off Camera'
+                    : 'Turn On Camera'
+                }
+              >
+                {myGuestSeat.hostCameraLocked ? (
+                  <Lock className="w-4 h-4" />
+                ) : myLocalGuestVideoOn ? (
+                  <Video className="w-4 h-4" />
+                ) : (
+                  <VideoOff className="w-4 h-4" />
+                )}
+              </button>
 
-            {/* 6. Leave Guest Seat */}
-            <button
-              type="button"
-              onClick={handleGuestLeaveSeat}
-              className="h-8.5 rounded-lg bg-rose-600/85 hover:bg-rose-500 border border-rose-300/50 flex flex-col items-center justify-center p-0.5 text-white active:scale-95 transition-all cursor-pointer min-w-0"
-              title="Leave Guest Seat"
-            >
-              <LogOut className="w-3 h-3 text-white" />
-              <span className="text-[7.5px] font-black truncate max-w-full">Leave</span>
-            </button>
+              {/* 2. Guest Mic ON/OFF (respects Host Lock) */}
+              <button
+                type="button"
+                onClick={handleGuestToggleMic}
+                className={`w-8.5 h-8.5 rounded-full border backdrop-blur-md flex items-center justify-center shrink-0 active:scale-95 transition-all cursor-pointer ${
+                  myGuestSeat.hostMicLocked
+                    ? 'bg-rose-950/90 border-rose-400/60 text-rose-400'
+                    : myLocalGuestMicOn
+                    ? 'bg-black/65 border-white/15 text-emerald-400 hover:bg-black/80'
+                    : 'bg-rose-950/90 border-rose-500/60 text-rose-400'
+                }`}
+                title={
+                  myGuestSeat.hostMicLocked
+                    ? 'Microphone Locked by Host'
+                    : myLocalGuestMicOn
+                    ? 'Mute Microphone'
+                    : 'Unmute Microphone'
+                }
+              >
+                {myGuestSeat.hostMicLocked ? (
+                  <Lock className="w-4 h-4" />
+                ) : myLocalGuestMicOn ? (
+                  <Mic className="w-4 h-4" />
+                ) : (
+                  <MicOff className="w-4 h-4" />
+                )}
+              </button>
+
+              {/* 3. Rotate / Flip Guest Camera */}
+              <button
+                type="button"
+                onClick={handleGuestFlipCamera}
+                className="w-8.5 h-8.5 rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex items-center justify-center text-[#C084FC] hover:text-white shrink-0 active:scale-95 transition-all cursor-pointer"
+                title="Rotate / Flip Camera"
+              >
+                <RotateCcw className="w-4 h-4" />
+              </button>
+
+              {/* 4. Room Speaker Volume Toggle */}
+              <button
+                type="button"
+                onClick={() => {
+                  const nextMute = !isRemoteAudioMuted;
+                  setIsRemoteAudioMuted(nextMute);
+                  showToast(nextMute ? 'Room Audio Muted 🔇' : 'Room Audio Playing 🔊');
+                }}
+                className={`w-8.5 h-8.5 rounded-full border backdrop-blur-md flex items-center justify-center shrink-0 active:scale-95 transition-all cursor-pointer ${
+                  isRemoteAudioMuted
+                    ? 'bg-rose-950/90 border-rose-500/60 text-rose-400'
+                    : 'bg-black/65 border-white/15 text-[#C084FC] hover:text-white'
+                }`}
+                title={isRemoteAudioMuted ? 'Unmute Room Audio' : 'Mute Room Audio'}
+              >
+                {isRemoteAudioMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
+              </button>
+            </div>
           </div>
-        )}
-
-        {/* =========================================================================
-            BOTTOM CONTROLS HUD — STRICT HOST VS VIEWER DIFFERENTIATION
-           ========================================================================= */}
-        {activeRole === 'viewer' ? (
+        ) : activeRole === 'viewer' ? (
           /* VIEWER BOTTOM BAR: Share, Volume, Comment Input, Gift Box */
           <div className="flex items-center gap-1.5">
             {/* 1. Share Broadcast */}

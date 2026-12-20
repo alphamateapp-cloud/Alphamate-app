@@ -49,16 +49,19 @@ import { syncAdminGiftsCache } from '../services/giftMediaCache';
 import {
   DEFAULT_APP_CONFIG,
   DEFAULT_FEATURE_FLAGS,
+  DEFAULT_LEVEL_SYSTEM_SETTINGS,
   DEFAULT_LIVE_ROOM_SETTINGS,
   DEFAULT_PARTY_ROOM_SETTINGS,
   SuperAdminAppConfig,
   SuperAdminBannerItem,
   SuperAdminFeatureFlags,
+  SuperAdminLevelSystemSettings,
   SuperAdminLiveRoomSettings,
   SuperAdminPartyRoomSettings,
   subscribeToSuperAdminCollection,
   subscribeToSuperAdminSingleton,
 } from '../services/superAdminService';
+import { applyRuntimeLevelSystemConfig } from '../data/levelData';
 import {
   CURRENT_USER,
   MOCK_CONVERSATIONS,
@@ -2373,6 +2376,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       'banners',
       (items) => setSuperAdminBanners(items.filter((b) => b.isActive))
     );
+    const unsubLevelSystem = subscribeToSuperAdminSingleton<SuperAdminLevelSystemSettings>(
+      'app_settings',
+      'level_system',
+      DEFAULT_LEVEL_SYSTEM_SETTINGS,
+      (cfg) => {
+        applyRuntimeLevelSystemConfig(cfg);
+      }
+    );
     return () => {
       unsub?.();
       unsubParty?.();
@@ -2380,6 +2391,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubApp?.();
       unsubFeatures?.();
       unsubBanners?.();
+      unsubLevelSystem?.();
     };
   }, [firebaseAuthLoading, firebaseUser?.uid]);
 

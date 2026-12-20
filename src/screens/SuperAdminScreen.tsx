@@ -37,6 +37,7 @@ import {
   DEFAULT_APP_CONFIG,
   DEFAULT_FEATURE_FLAGS,
   DEFAULT_GIFT_CATEGORIES,
+  DEFAULT_LEVEL_SYSTEM_SETTINGS,
   DEFAULT_LIVE_ROOM_SETTINGS,
   DEFAULT_PARTY_ROOM_SETTINGS,
   SuperAdminAppConfig,
@@ -47,6 +48,7 @@ import {
   SuperAdminFrameItem,
   SuperAdminGiftCategory,
   SuperAdminLevelConfig,
+  SuperAdminLevelSystemSettings,
   SuperAdminLiveRoomSettings,
   SuperAdminPartyRoomSettings,
   SuperAdminStoreItem,
@@ -59,6 +61,7 @@ import {
   toggleSuperAdminGiftActive,
   verifySuperAdminAccess,
 } from '../services/superAdminService';
+import { applyRuntimeLevelSystemConfig } from '../data/levelData';
 import { GiftEditorModal } from '../components/superadmin/GiftEditorModal';
 import { MediaLibraryModule } from '../components/superadmin/MediaLibraryModule';
 import {
@@ -117,7 +120,7 @@ const MODULES: ModuleNavItem[] = [
   { id: 'media_library', label: 'Media Library', shortLabel: 'Media', desc: 'PNG, WebM, SVG, Anim SVG & MP4', icon: Images },
   { id: 'entry_effects', label: 'Entry Effects', shortLabel: 'Entry FX', desc: 'Room entrance rides & animations', icon: Wand2 },
   { id: 'frames', label: 'Frames & Decorations', shortLabel: 'Frames', desc: 'Avatar frames, rings & bubbles', icon: Crown },
-  { id: 'badges_levels', label: 'Badges & Levels', shortLabel: 'Badges', desc: 'Level XP thresholds & badges', icon: Award },
+  { id: 'badges_levels', label: 'Badges & Levels', shortLabel: 'Levels', desc: 'Edit Levels 0–50 coins, VIP step & badges', icon: Award },
   { id: 'vip_svip', label: 'VIP / SVIP Settings', shortLabel: 'VIP/SVIP', desc: 'VIP tiers, perks & monthly cost', icon: Gem },
   { id: 'store', label: 'Store Management', shortLabel: 'Store', desc: 'Publish & feature store cosmetics', icon: ShoppingBag },
   { id: 'banners', label: 'Banners & Promo', shortLabel: 'Banners', desc: 'Home, Party & Live promo banners', icon: Megaphone },
@@ -177,6 +180,9 @@ export const SuperAdminScreen: React.FC = () => {
   const [liveSettings, setLiveSettings] = useState<SuperAdminLiveRoomSettings>(DEFAULT_LIVE_ROOM_SETTINGS);
   const [appConfig, setAppConfig] = useState<SuperAdminAppConfig>(DEFAULT_APP_CONFIG);
   const [featureFlags, setFeatureFlags] = useState<SuperAdminFeatureFlags>(DEFAULT_FEATURE_FLAGS);
+  const [levelSystemSettings, setLevelSystemSettings] = useState<SuperAdminLevelSystemSettings>(
+    DEFAULT_LEVEL_SYSTEM_SETTINGS
+  );
 
   // Gifts Management filters & modals
   const [giftSearch, setGiftSearch] = useState('');
@@ -256,6 +262,15 @@ export const SuperAdminScreen: React.FC = () => {
         'features',
         DEFAULT_FEATURE_FLAGS,
         setFeatureFlags
+      ),
+      subscribeToSuperAdminSingleton<SuperAdminLevelSystemSettings>(
+        'app_settings',
+        'level_system',
+        DEFAULT_LEVEL_SYSTEM_SETTINGS,
+        (cfg) => {
+          setLevelSystemSettings(cfg);
+          applyRuntimeLevelSystemConfig(cfg);
+        }
       ),
     ];
 
@@ -689,7 +704,12 @@ export const SuperAdminScreen: React.FC = () => {
         )}
         {activeModule === 'frames' && <FramesModule items={frames} onToast={showToast} />}
         {activeModule === 'badges_levels' && (
-          <BadgesLevelsModule badges={badges} levels={levels} onToast={showToast} />
+          <BadgesLevelsModule
+            badges={badges}
+            levels={levels}
+            levelSystemSettings={levelSystemSettings}
+            onToast={showToast}
+          />
         )}
         {activeModule === 'vip_svip' && <VipSvipModule tiers={vipTiers} onToast={showToast} />}
         {activeModule === 'store' && <StoreManagementModule items={storeItems} onToast={showToast} />}
