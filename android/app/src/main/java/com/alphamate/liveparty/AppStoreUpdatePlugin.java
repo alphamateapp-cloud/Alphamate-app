@@ -1,5 +1,6 @@
 package com.alphamate.liveparty;
 
+import android.app.Activity;
 import android.content.ActivityNotFoundException;
 import android.content.Context;
 import android.content.Intent;
@@ -24,9 +25,14 @@ public class AppStoreUpdatePlugin extends Plugin {
     private static final String TAG = "AlphaMateStoreUpdate";
 
     @PluginMethod
+    @SuppressWarnings("deprecation")
     public void getInstalledVersion(PluginCall call) {
         try {
             Context ctx = getContext();
+            if (ctx == null) {
+                call.reject("Android context unavailable");
+                return;
+            }
             String packageName = ctx.getPackageName();
             PackageManager pm = ctx.getPackageManager();
             PackageInfo info = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
@@ -50,8 +56,13 @@ public class AppStoreUpdatePlugin extends Plugin {
 
     @PluginMethod
     public void openPlayStore(PluginCall call) {
-        Context ctx = getContext();
-        String defaultPkg = ctx != null ? ctx.getPackageName() : "com.alphamate.liveparty";
+        Activity activity = getActivity();
+        Context ctx = activity != null ? activity : getContext();
+        if (ctx == null) {
+            call.reject("Android context unavailable");
+            return;
+        }
+        String defaultPkg = ctx.getPackageName();
         String pkg = call.getString("packageName", defaultPkg);
         if (pkg == null || pkg.trim().isEmpty()) {
             pkg = defaultPkg;
@@ -66,14 +77,14 @@ public class AppStoreUpdatePlugin extends Plugin {
             Intent marketIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(marketUrl));
             marketIntent.setPackage("com.android.vending");
             marketIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getActivity().startActivity(marketIntent);
+            ctx.startActivity(marketIntent);
             JSObject ret = new JSObject();
             ret.put("opened", true);
             ret.put("target", "play_store_app");
             call.resolve(ret);
             return;
         } catch (ActivityNotFoundException ignored) {
-            // Fall through to generic market/HTTPS browser intent
+            // Fall through to HTTPS browser intent
         } catch (Exception e) {
             Log.w(TAG, "Direct Play Store app intent failed, falling back: " + e.getMessage());
         }
@@ -81,7 +92,7 @@ public class AppStoreUpdatePlugin extends Plugin {
         try {
             Intent webIntent = new Intent(Intent.ACTION_VIEW, Uri.parse(httpsUrl));
             webIntent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            getActivity().startActivity(webIntent);
+            ctx.startActivity(webIntent);
             JSObject ret = new JSObject();
             ret.put("opened", true);
             ret.put("target", "browser_fallback");

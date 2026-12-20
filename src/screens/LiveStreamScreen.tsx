@@ -80,7 +80,6 @@ import { UserActionSheetModal } from '../components/live/UserActionSheetModal';
 import { RoomViewersModal } from '../components/live/RoomViewersModal';
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
 import { FastGiftDrawer, FastGiftRecipient, GiftPlaybackMode } from '../components/live/FastGiftDrawer';
-import { LiveGiftComboCounter, LiveGiftComboState } from '../components/live/LiveGiftComboCounter';
 import { TopGiversLeaderboard, SessionGiver } from '../components/live/TopGiversLeaderboard';
 import { LuckyDrawModal } from '../components/live/LuckyDrawModal';
 import {
@@ -346,8 +345,6 @@ export const LiveStreamScreen: React.FC = () => {
   const liveGiftStartedAtRef = useRef<Map<string, number>>(new Map());
   const liveGiftHeartbeatsRef = useRef<Map<string, number>>(new Map());
   const liveGiftDurationMapRef = useRef<Map<string, number>>(new Map());
-  const [activeGiftCombo, setActiveGiftCombo] = useState<LiveGiftComboState | null>(null);
-  const [comboRemainingMs, setComboRemainingMs] = useState<number>(0);
   const [giftQuantityMultiplier, setGiftQuantityMultiplier] = useState<number>(1);
   const streamJoinedAtRef = useRef<number>(Date.now());
   const seenGiftBannerIdsRef = useRef<Set<string>>(new Set());
@@ -849,6 +846,8 @@ export const LiveStreamScreen: React.FC = () => {
   const remoteStreamRef = useRef<MediaStream | null>(null);
   const subscribedSfuKeyRef = useRef<string | null>(null);
   const liveRootRef = useRef<HTMLDivElement>(null);
+  const pkStageBoundaryRef = useRef<HTMLDivElement>(null);
+  const [pkLowerTopPx, setPkLowerTopPx] = useState<number>(0);
   const lastHandledRefreshTickRef = useRef<number>(liveRefreshTick);
   const lastTapRef = useRef<number>(0);
   const lastHeartSentAtRef = useRef<number>(0);
@@ -909,6 +908,42 @@ export const LiveStreamScreen: React.FC = () => {
 
   const isInCoHost1v1 = Boolean(coHostState?.partnerStreamId);
   const isPkActive = Boolean(pkState?.status === 'active' && pkRemainingSec > 0);
+
+  // Measure the exact pixel bottom border of the 1v1 split stage + PK MVP/Top-3 strip so PK/1v1
+  // gifts begin precisely beneath that divider line with zero upward bleed on any device.
+  useEffect(() => {
+    if (!isInCoHost1v1 && !isPkActive) {
+      setPkLowerTopPx(0);
+      return;
+    }
+    const measureBoundary = () => {
+      const rootEl = liveRootRef.current;
+      const stageEl = pkStageBoundaryRef.current;
+      if (!rootEl || !stageEl) return;
+      const rootRect = rootEl.getBoundingClientRect();
+      const stageRect = stageEl.getBoundingClientRect();
+      const nextTop = Math.max(0, Math.round(stageRect.bottom - rootRect.top));
+      if (nextTop > 40) {
+        setPkLowerTopPx((prev) => (Math.abs(prev - nextTop) >= 1 ? nextTop : prev));
+      }
+    };
+    measureBoundary();
+    const rafId = window.requestAnimationFrame(measureBoundary);
+    const timerId = window.setTimeout(measureBoundary, 180);
+    let ro: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      ro = new ResizeObserver(measureBoundary);
+      if (pkStageBoundaryRef.current) ro.observe(pkStageBoundaryRef.current);
+      if (liveRootRef.current) ro.observe(liveRootRef.current);
+    }
+    window.addEventListener('resize', measureBoundary);
+    return () => {
+      window.cancelAnimationFrame(rafId);
+      window.clearTimeout(timerId);
+      ro?.disconnect();
+      window.removeEventListener('resize', measureBoundary);
+    };
+  }, [isInCoHost1v1, isPkActive, Boolean(pkState?.startedAtMs)]);
   const myGuestSeat = useMemo(
     () => (!isHost ? liveGuests.find((g) => g.userId === myEffectiveUid) || null : null),
     [isHost, liveGuests, myEffectiveUid]
@@ -4359,6 +4394,8 @@ export const LiveStreamScreen: React.FC = () => {
         }
 
         const postJoinRemoteComments = visibleRemoteComments.filter((rc: any) => {
+          // Gift events render strictly via the top sliding gift banner — never inside the bottom comment area
+          if (rc.isGiftHighlight || rc.giftId || rc.giftName) return false;
           const rcId = String(rc.id || '');
           if (!rcId || ignoredHistoricalMsgIdsRef.current.has(rcId)) return false;
           if (!acceptedLiveMsgIdsRef.current.has(rcId)) {
@@ -4542,8 +4579,6 @@ export const LiveStreamScreen: React.FC = () => {
     setReplyingToLiveComment(null);
     setShowOfficialWelcome(true);
     setActiveGiftAnimations([]);
-    setActiveGiftCombo(null);
-    setComboRemainingMs(0);
     clearActiveGiftBanner();
     audioManager.stopAll();
 
@@ -4557,8 +4592,6 @@ export const LiveStreamScreen: React.FC = () => {
       giftQueueRef.current = [];
       comboTrackingRef.current = null;
       setActiveGiftAnimations([]);
-      setActiveGiftCombo(null);
-      setComboRemainingMs(0);
       clearActiveGiftBanner();
       audioManager.stopAll();
     };
@@ -4610,47 +4643,6 @@ export const LiveStreamScreen: React.FC = () => {
       document.removeEventListener('visibilitychange', pruneExpired);
     };
   }, [activeGiftAnimations, handleGiftOverlayComplete]);
-
-  // Smooth rapid-combo countdown timer that auto-resets when window expires
-  useEffect(() => {
-    if (!activeGiftCombo) {
-      setComboRemainingMs(0);
-      return;
-    }
-
-    const updateRemaining = () => {
-      const left = activeGiftCombo.expiresAt - Date.now();
-      if (left <= 0) {
-        comboTrackingRef.current = null;
-        setActiveGiftCombo(null);
-        setComboRemainingMs(0);
-        return false;
-      }
-      setComboRemainingMs(left);
-      return true;
-    };
-
-    if (!updateRemaining()) return;
-    const timer = setInterval(() => {
-      if (!updateRemaining()) {
-        clearInterval(timer);
-      }
-    }, 80);
-
-    const onResume = () => {
-      updateRemaining();
-    };
-    window.addEventListener('focus', onResume);
-    window.addEventListener('pageshow', onResume);
-    document.addEventListener('visibilitychange', onResume);
-
-    return () => {
-      clearInterval(timer);
-      window.removeEventListener('focus', onResume);
-      window.removeEventListener('pageshow', onResume);
-      document.removeEventListener('visibilitychange', onResume);
-    };
-  }, [activeGiftCombo]);
 
   // Sync incoming external gift banner ONLY if strictly scoped to this live stream and fresh
   useEffect(() => {
@@ -4778,19 +4770,6 @@ export const LiveStreamScreen: React.FC = () => {
       lastTapAt: now,
     };
 
-    setActiveGiftCombo({
-      gift: giftToSend,
-      recipientId,
-      recipientName,
-      comboCount: nextCombo,
-      unitQuantity: qty * succeededTargets.length,
-      totalCoins: nextTotalCoins,
-      startedAt,
-      lastSentAt: now,
-      expiresAt: now + GIFT_COMBO_WINDOW_MS,
-    });
-    setComboRemainingMs(GIFT_COMBO_WINDOW_MS);
-
     const giftEventId = `live_gift_${now}_${Math.random().toString(36).slice(2, 7)}`;
     seenLiveGiftEventIdsRef.current.add(giftEventId);
 
@@ -4835,21 +4814,9 @@ export const LiveStreamScreen: React.FC = () => {
       nextCombo > 1 ? ` [Combo x${nextCombo} 🔥]` : ''
     }`;
 
-    // Add Highlighted Gift Notification into Live Chat Stream & sync gift metadata to Firestore
+    // Sync gift metadata to Firestore for remote animation fallback ONLY
+    // (never appended to the bottom comment list — gifts display strictly via the top sliding gift banner)
     const senderUid = auth.currentUser?.uid || currentUser.id;
-    setComments((prev) => [
-      ...prev,
-      {
-        id: giftEventId,
-        senderId: senderUid,
-        user: currentUser.displayName,
-        avatar: currentUser.avatar,
-        text: giftChatText,
-        vipLevel: currentUser.vipTier ?? 0,
-        level: currentUser.level ?? 0,
-        isGiftHighlight: true,
-      },
-    ]);
     sendLiveStreamMessage(activeStream.id, {
       user: currentUser.displayName,
       avatar: currentUser.avatar,
@@ -4980,37 +4947,29 @@ export const LiveStreamScreen: React.FC = () => {
   const hostVipTier = activeStream.host.vipTier ?? 0;
   const hostLevel = activeStream.host.level ?? 0;
 
-  // Compute Left (Host A) & Right (Host B) display metadata for 1v1 split-screen
-  const leftCoHostMeta =
-    coHostState && coHostState.role === 'hostB'
-      ? {
-          user: coHostState.partnerHost,
-          isPrimary: false,
-          isVideoOn: partnerIsVideoOn,
-          isMicOn: partnerIsMicOn,
-        }
-      : {
-          user: activeStream.host,
-          isPrimary: true,
-          isVideoOn: isCameraActive,
-          isMicOn: isMicActive,
-        };
-  const rightCoHostMeta =
-    coHostState && coHostState.role === 'hostB'
-      ? {
-          user: activeStream.host,
-          isPrimary: true,
-          isVideoOn: isCameraActive,
-          isMicOn: isMicActive,
-        }
-      : {
-          user: coHostState?.partnerHost || activeStream.host,
-          isPrimary: false,
-          isVideoOn: partnerIsVideoOn,
-          isMicOn: partnerIsMicOn,
-        };
-  const pkLeftScoreVal = pkState?.hostAScore ?? 0;
-  const pkRightScoreVal = pkState?.hostBScore ?? 0;
+  // LOCKED PERSPECTIVE FOR 1v1 & PK:
+  // Whose broadcast this is (`activeStream.host`) ALWAYS stays fixed on the LEFT (first) side
+  // and NEVER shifts to the right side — whether this host sent the invite (hostA) or accepted it (hostB).
+  // The partner / opponent host ALWAYS appears on the RIGHT (next to it) side.
+  const isThisBroadcastHostB = coHostState?.role === 'hostB';
+  const leftCoHostMeta = {
+    user: activeStream.host,
+    isPrimary: true,
+    isVideoOn: isCameraActive,
+    isMicOn: isMicActive,
+  };
+  const rightCoHostMeta = {
+    user: coHostState?.partnerHost || activeStream.host,
+    isPrimary: false,
+    isVideoOn: partnerIsVideoOn,
+    isMicOn: partnerIsMicOn,
+  };
+  const pkLeftScoreVal = isThisBroadcastHostB
+    ? pkState?.hostBScore ?? 0
+    : pkState?.hostAScore ?? 0;
+  const pkRightScoreVal = isThisBroadcastHostB
+    ? pkState?.hostAScore ?? 0
+    : pkState?.hostBScore ?? 0;
   const pkTotalPoints = pkLeftScoreVal + pkRightScoreVal;
   const pkLeftPct =
     pkTotalPoints > 0
@@ -5026,10 +4985,30 @@ export const LiveStreamScreen: React.FC = () => {
           pkState.hostBFirst2MinCoins || 0
         )
       : null;
-  const pkLeftContributors = pkState?.hostAContributors || [];
-  const pkRightContributors = pkState?.hostBContributors || [];
-  const pkLeftFirst2MinCoins = pkState?.hostAFirst2MinCoins || 0;
-  const pkRightFirst2MinCoins = pkState?.hostBFirst2MinCoins || 0;
+  const pkLeftContributors = isThisBroadcastHostB
+    ? pkState?.hostBContributors || []
+    : pkState?.hostAContributors || [];
+  const pkRightContributors = isThisBroadcastHostB
+    ? pkState?.hostAContributors || []
+    : pkState?.hostBContributors || [];
+  const pkLeftFirst2MinCoins = isThisBroadcastHostB
+    ? pkState?.hostBFirst2MinCoins || 0
+    : pkState?.hostAFirst2MinCoins || 0;
+  const pkRightFirst2MinCoins = isThisBroadcastHostB
+    ? pkState?.hostAFirst2MinCoins || 0
+    : pkState?.hostBFirst2MinCoins || 0;
+  const pkLeftActiveMult = isThisBroadcastHostB
+    ? pkPhase?.activeMultiplierB ?? 1
+    : pkPhase?.activeMultiplierA ?? 1;
+  const pkRightActiveMult = isThisBroadcastHostB
+    ? pkPhase?.activeMultiplierA ?? 1
+    : pkPhase?.activeMultiplierB ?? 1;
+  const pkLeftQualifiedMult = isThisBroadcastHostB
+    ? pkPhase?.qualifiedB ?? 1
+    : pkPhase?.qualifiedA ?? 1;
+  const pkRightQualifiedMult = isThisBroadcastHostB
+    ? pkPhase?.qualifiedA ?? 1
+    : pkPhase?.qualifiedB ?? 1;
 
   return (
     <div
@@ -5221,7 +5200,9 @@ export const LiveStreamScreen: React.FC = () => {
             slotIndex={idx}
             preserveVoiceAudio={true}
             roomSpeakerMuted={activeRole === 'viewer' && isRemoteAudioMuted}
-            pkLowerViewport={isPkActive}
+            pkLowerViewport={isInCoHost1v1 || isPkActive}
+            pkLowerTopPx={pkLowerTopPx}
+            foregroundOverComments={true}
             currentEvent={giftEv}
             onComplete={handleGiftOverlayComplete}
             onDurationDetected={handleLiveGiftDurationDetected}
@@ -5318,7 +5299,7 @@ export const LiveStreamScreen: React.FC = () => {
         ))}
       </div>
 
-      {/* LAYER 5 (z-[35]): Foreground Gift Animation Layers (confined to lower 55% uncropped during PK) */}
+      {/* LAYER 5 (z-[42]): Foreground Gift Animation Layers (IN FRONT OF comments z-30, strictly below MVP divider line in 1v1/PK) */}
       {activeGiftAnimations
         .filter((ev) => ev.streamId === activeStream.id)
         .map((giftEv, idx) => (
@@ -5328,38 +5309,15 @@ export const LiveStreamScreen: React.FC = () => {
             slotIndex={idx}
             preserveVoiceAudio={true}
             roomSpeakerMuted={activeRole === 'viewer' && isRemoteAudioMuted}
-            pkLowerViewport={isPkActive}
+            pkLowerViewport={isInCoHost1v1 || isPkActive}
+            pkLowerTopPx={pkLowerTopPx}
+            foregroundOverComments={true}
             currentEvent={giftEv}
             onComplete={handleGiftOverlayComplete}
             onDurationDetected={handleLiveGiftDurationDetected}
             onProgress={handleLiveGiftPlaybackProgress}
           />
         ))}
-
-      {/* Interactive Rapid-Succession Gift Combo Counter HUD */}
-      {!showGiftDrawer && !isBroadcastEnded && (
-        <LiveGiftComboCounter
-          combo={activeGiftCombo}
-          remainingMs={comboRemainingMs}
-          windowMs={GIFT_COMBO_WINDOW_MS}
-          canAffordNext={
-            activeGiftCombo
-              ? coins >= activeGiftCombo.gift.coins * activeGiftCombo.unitQuantity
-              : false
-          }
-          isHostBarLayout={activeRole === 'host'}
-          onRapidSend={() => {
-            if (activeGiftCombo) {
-              handleSendSelectedGift(activeGiftCombo.unitQuantity, activeGiftCombo.gift);
-            }
-          }}
-          onDismiss={() => {
-            comboTrackingRef.current = null;
-            setActiveGiftCombo(null);
-            setComboRemainingMs(0);
-          }}
-        />
-      )}
 
       {/* LAYER 7 (z-[45]): Top Overlay Bar
           - In 1v1 / PK mode: Strictly 2 compact horizontal rows with ZERO wrapping into 3 lines and ZERO gap above the PK box
@@ -5691,8 +5649,10 @@ export const LiveStreamScreen: React.FC = () => {
          ========================================================================= */}
       {isInCoHost1v1 && coHostState && (
         <div className="relative z-20 w-full shrink-0 mt-0 flex flex-col">
-          {/* Upper 43vh 1v1 / PK Video Split Frame */}
-          <div className="relative w-full h-[43vh] bg-[#140926] border-y border-purple-500/40 overflow-hidden shadow-2xl">
+          {/* Measured upper boundary (Split Stage + PK Top-3 / MVP Strip): PK/1v1 gifts start strictly below this line */}
+          <div ref={pkStageBoundaryRef} className="w-full flex flex-col">
+            {/* Upper 43vh 1v1 / PK Video Split Frame */}
+            <div className="relative w-full h-[43vh] bg-[#140926] border-y border-purple-500/40 overflow-hidden shadow-2xl">
             {/* Active 5-Minute PK Top Progress Bar & Match Timer (TOP) */}
             {isPkActive && (
               <div className="absolute top-0 inset-x-0 z-30 pointer-events-none">
@@ -5723,7 +5683,27 @@ export const LiveStreamScreen: React.FC = () => {
 
             {/* PK Match End: Winner Celebration (Laughing/Happy Emoji + Confetti + Big Score + Spinning MVP DP)
                 vs Loser Crying Animation (Crying Emoji + Falling Teardrops + Big Score) — Visible to Both Hosts & Viewers */}
-            {pkWinnerBanner && (
+            {pkWinnerBanner && (() => {
+              const bannerLeftScore = isThisBroadcastHostB
+                ? pkWinnerBanner.rightScore
+                : pkWinnerBanner.leftScore;
+              const bannerRightScore = isThisBroadcastHostB
+                ? pkWinnerBanner.leftScore
+                : pkWinnerBanner.rightScore;
+              const bannerLeftHostName = isThisBroadcastHostB
+                ? pkWinnerBanner.rightHostName
+                : pkWinnerBanner.leftHostName;
+              const bannerRightHostName = isThisBroadcastHostB
+                ? pkWinnerBanner.leftHostName
+                : pkWinnerBanner.rightHostName;
+              const bannerWinnerSide: 'left' | 'right' | 'draw' = pkWinnerBanner.isDraw
+                ? 'draw'
+                : isThisBroadcastHostB
+                ? pkWinnerBanner.winnerSide === 'left'
+                  ? 'right'
+                  : 'left'
+                : pkWinnerBanner.winnerSide;
+              return (
               <div className="absolute inset-0 z-40 pointer-events-none overflow-hidden">
                 {pkWinnerBanner.isDraw ? (
                   <div className="w-full h-full bg-black/65 flex items-center justify-center p-4 text-center">
@@ -5731,22 +5711,22 @@ export const LiveStreamScreen: React.FC = () => {
                       <div className="text-3xl mb-1">🤝✨</div>
                       <p className="text-base font-black text-white tracking-wide">PK MATCH DRAW!</p>
                       <div className="mt-1.5 flex items-center justify-center gap-3 text-lg font-black text-amber-300 tabular-nums">
-                        <span>{pkWinnerBanner.leftScore.toLocaleString()}</span>
+                        <span>{bannerLeftScore.toLocaleString()}</span>
                         <span className="text-xs text-zinc-400">VS</span>
-                        <span>{pkWinnerBanner.rightScore.toLocaleString()}</span>
+                        <span>{bannerRightScore.toLocaleString()}</span>
                       </div>
                     </div>
                   </div>
                 ) : (
                   <div className="w-full h-full grid grid-cols-2">
                     {(['left', 'right'] as const).map((panelSide) => {
-                      const isWinnerPanel = pkWinnerBanner.winnerSide === panelSide;
+                      const isWinnerPanel = bannerWinnerSide === panelSide;
                       const sideScore =
-                        panelSide === 'left' ? pkWinnerBanner.leftScore : pkWinnerBanner.rightScore;
+                        panelSide === 'left' ? bannerLeftScore : bannerRightScore;
                       const sideHostName =
                         panelSide === 'left'
-                          ? pkWinnerBanner.leftHostName
-                          : pkWinnerBanner.rightHostName;
+                          ? bannerLeftHostName
+                          : bannerRightHostName;
                       return (
                         <div
                           key={panelSide}
@@ -5876,24 +5856,25 @@ export const LiveStreamScreen: React.FC = () => {
                   </div>
                 )}
               </div>
-            )}
+              );
+            })()}
 
-            {/* 50/50 Dual Host Split Grid */}
+            {/* 50/50 Dual Host Split Grid (Left = Always THIS broadcast's Host, Right = Always Partner/Opponent Host) */}
             <div className="w-full h-full grid grid-cols-2 gap-[2px] bg-purple-500/30">
               {[
                 {
                   side: 'left' as const,
                   meta: leftCoHostMeta,
                   score: pkLeftScoreVal,
-                  activeMult: pkPhase?.activeMultiplierA ?? 1,
-                  qualifiedMult: pkPhase?.qualifiedA ?? 1,
+                  activeMult: pkLeftActiveMult,
+                  qualifiedMult: pkLeftQualifiedMult,
                 },
                 {
                   side: 'right' as const,
                   meta: rightCoHostMeta,
                   score: pkRightScoreVal,
-                  activeMult: pkPhase?.activeMultiplierB ?? 1,
-                  qualifiedMult: pkPhase?.qualifiedB ?? 1,
+                  activeMult: pkRightActiveMult,
+                  qualifiedMult: pkRightQualifiedMult,
                 },
               ].map(({ side, meta, score, activeMult, qualifiedMult }) => {
                 const tileVideoReady = meta.isPrimary
@@ -6162,14 +6143,14 @@ export const LiveStreamScreen: React.FC = () => {
                       </span>
                     </>
                   ) : pkPhase.phase === 'bonus' ? (
-                    pkPhase.activeMultiplierA > 1 || pkPhase.activeMultiplierB > 1 ? (
+                    pkLeftActiveMult > 1 || pkRightActiveMult > 1 ? (
                       <>
                         <div className="flex items-center gap-1 text-[9.5px] font-black text-amber-300 whitespace-nowrap tabular-nums">
                           <Flame className="w-3 h-3 text-orange-400 shrink-0" />
                           <span>
-                            {pkPhase.activeMultiplierA > 1 ? `${pkPhase.activeMultiplierA}X` : '1x'}
+                            {pkLeftActiveMult > 1 ? `${pkLeftActiveMult}X` : '1x'}
                             {' / '}
-                            {pkPhase.activeMultiplierB > 1 ? `${pkPhase.activeMultiplierB}X` : '1x'}
+                            {pkRightActiveMult > 1 ? `${pkRightActiveMult}X` : '1x'}
                             {' · '}
                             {formatTime(pkPhase.phaseRemainingSec)}
                           </span>
@@ -6246,14 +6227,15 @@ export const LiveStreamScreen: React.FC = () => {
               </div>
             </div>
           )}
+          </div>
 
           {/* =====================================================================
               OPPONENT GIFT NOTIFICATION STRIP ("Patti"):
-              When Opponent Host receives a gift in PK, show a sleek strip to THIS host
-              & THIS host's viewers (NO opponent video animation, NO opponent gift sound).
+              When Opponent Host receives a gift in PK, show a sleek TOP strip to THIS host
+              & THIS host's viewers (NEVER inside the bottom comment area; NO opponent animation/sound).
              ===================================================================== */}
           {isPkActive && pkOpponentGiftNotices.length > 0 && (
-            <div className="w-full px-2 pt-1 flex flex-col gap-1 pointer-events-none z-30">
+            <div className="fixed top-[74px] inset-x-2.5 flex flex-col gap-1 pointer-events-none z-[46]">
               {pkOpponentGiftNotices.map((notice) => (
                 <div
                   key={notice.id}
@@ -6271,12 +6253,13 @@ export const LiveStreamScreen: React.FC = () => {
                         {notice.senderName}
                       </span>
                       <span className="text-zinc-300 shrink-0">sent</span>
-                      <span className="font-bold text-pink-200 truncate max-w-[85px]">
+                      <span className="font-bold text-pink-200 truncate max-w-[82px]">
                         {notice.giftName}
                         {notice.quantity > 1 ? ` x${notice.quantity}` : ''}
                       </span>
-                      <span className="text-zinc-400 truncate max-w-[68px]">
-                        → {notice.recipientName}
+                      <span className="text-zinc-300 shrink-0">to</span>
+                      <span className="font-black text-white truncate max-w-[74px]">
+                        {notice.recipientName}
                       </span>
                     </div>
                   </div>
@@ -6388,16 +6371,16 @@ export const LiveStreamScreen: React.FC = () => {
         </div>
       )}
 
-      {/* LAYERS 6 & 7 (z-40 / z-50): Lower 35% Comments Feed & Bottom Controls HUD — Keyboard-aware */}
+      {/* LAYERS 6 & 7: Comments Feed (z-30, BEHIND foreground gifts z-[42]) & Bottom Controls HUD (z-[45], ABOVE gifts) — Keyboard-aware */}
       <div
-        className="relative z-40 mt-auto px-2.5 shrink-0 flex flex-col justify-end pointer-events-auto"
+        className="mt-auto px-2.5 shrink-0 flex flex-col justify-end pointer-events-none"
         style={{ paddingBottom: 'calc(var(--app-keyboard-inset, 0px) + max(0.625rem, var(--app-safe-bottom, 0px)))' }}
       >
-        {/* Dedicated Lower 35% Area Above Comment Bar:
-            - Welcome Message starts right at the top of the 35% zone
+        {/* Dedicated Lower Area Above Comment Bar (z-30 so semi-transparent gifts play cleanly IN FRONT OF comments):
+            - Welcome Message starts right at the top of the zone
             - All Comments & Joinings stream underneath with Latest Comment always anchored at the bottom */}
         <div
-          className={`${
+          className={`relative z-30 ${
             isInCoHost1v1 || isMultiGuestStageActive ? 'h-[24vh]' : 'h-[35vh]'
           } flex flex-col mb-1.5 pointer-events-auto`}
         >
@@ -6410,10 +6393,10 @@ export const LiveStreamScreen: React.FC = () => {
             </div>
           )}
 
-          {/* Scrollable Compact Comments & Joinings Stream — Latest always anchored at bottom */}
+          {/* Scrollable Compact Comments & Joinings Stream — Latest always anchored at bottom (NO gift entries) */}
           <div className="flex-1 min-h-0 overflow-y-auto pr-1 scrollbar-none flex flex-col pointer-events-auto">
             <div className="mt-auto space-y-1 flex flex-col items-start">
-              {comments.map((msg) => {
+              {comments.filter((msg) => !msg.isGiftHighlight).map((msg) => {
                 const isOwnEditableComment = Boolean(
                   msg.senderId &&
                     (msg.senderId === myEffectiveUid || msg.senderId === currentUser.id) &&
@@ -6581,6 +6564,8 @@ export const LiveStreamScreen: React.FC = () => {
           </div>
         </div>
 
+        {/* Bottom Interactive Controls Layer (z-[45] — always stays crisp & interactive ABOVE foreground gift animations z-[42]) */}
+        <div className="relative z-[45] pointer-events-auto">
         {editingLiveComment && (
           <div className="mb-1.5 flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-amber-950/90 border border-amber-400/45 text-[10px] text-amber-100">
             <span className="truncate flex items-center gap-1">
@@ -7029,6 +7014,7 @@ export const LiveStreamScreen: React.FC = () => {
             </div>
           </div>
         )}
+        </div>
       </div>
 
       {/* Ultra-Fast Isolated Virtual Gifts Drawer Modal (Party-Style Multi-Recipient + Select All in Guest Mode) */}
@@ -7397,18 +7383,6 @@ export const LiveStreamScreen: React.FC = () => {
         onWinCoins={(amount, rewardName) => {
           addCoins(amount, `Lucky Draw: Won ${rewardName} (${amount} Coins)`);
           showToast(`Won ${amount.toLocaleString()} Coins from Lucky Draw! 🪙✨`);
-
-          // Insert congratulatory comment in chat
-          setComments((prev) => [
-            ...prev,
-            {
-              id: `comment_luck_${Date.now()}`,
-              user: currentUser.displayName,
-              text: `🎉 Won ${amount.toLocaleString()} Coins in Lucky Draw!`,
-              vipLevel: currentUser.vipTier,
-              isGiftHighlight: true,
-            },
-          ]);
         }}
         onSendBonusGiftToHost={(coinsWon) => {
           const halfCoins = Math.floor(coinsWon / 2);

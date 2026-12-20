@@ -315,24 +315,36 @@ export default defineConfig(() => {
       cssCodeSplit: true,
       sourcemap: false,
       reportCompressedSize: false,
-      chunkSizeWarningLimit: 900,
-      rollupOptions: {
+      chunkSizeWarningLimit: 1700,
+      rolldownOptions: {
+        onwarn(warning, defaultHandler) {
+          // Third-party svgaplayerweb minified bundle uses eval internally for protobuf decoding
+          if (
+            warning.code === 'EVAL' &&
+            String(warning.id || warning.message || '').includes('svgaplayerweb')
+          ) {
+            return;
+          }
+          defaultHandler(warning);
+        },
         output: {
-          manualChunks(id) {
-            if (!id.includes('node_modules')) return undefined;
-            if (id.includes('agora-rtc-sdk-ng')) return 'vendor-agora';
-            if (id.includes('firebase') || id.includes('@firebase')) return 'vendor-firebase';
-            if (id.includes('react-dom') || id.includes('/react/') || id.includes('scheduler')) {
-              return 'vendor-react';
-            }
-            if (id.includes('lucide-react')) return 'vendor-icons';
-            if (id.includes('motion') || id.includes('framer-motion')) return 'vendor-motion';
-            if (id.includes('i18next')) return 'vendor-i18n';
-            if (id.includes('svgaplayerweb') || id.includes('pako') || id.includes('protobufjs')) {
-              return 'vendor-svga';
-            }
-            if (id.includes('@capacitor')) return 'vendor-capacitor';
-            return undefined;
+          codeSplitting: {
+            groups: [
+              { name: 'vendor-agora', test: /node_modules[\\/]agora-rtc-sdk-ng/ },
+              { name: 'vendor-firebase', test: /node_modules[\\/](@?firebase)/ },
+              {
+                name: 'vendor-react',
+                test: /node_modules[\\/](react-dom|react|scheduler)[\\/]/,
+              },
+              { name: 'vendor-icons', test: /node_modules[\\/]lucide-react/ },
+              { name: 'vendor-motion', test: /node_modules[\\/](motion|framer-motion)/ },
+              { name: 'vendor-i18n', test: /node_modules[\\/](i18next|react-i18next)/ },
+              {
+                name: 'vendor-svga',
+                test: /node_modules[\\/](svgaplayerweb|pako|protobufjs)/,
+              },
+              { name: 'vendor-capacitor', test: /node_modules[\\/]@capacitor/ },
+            ],
           },
         },
       },

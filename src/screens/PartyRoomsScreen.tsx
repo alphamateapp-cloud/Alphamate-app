@@ -1562,7 +1562,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     giftTransactions,
   ]);
   const [toastMessage, setToastMessage] = useState<string | null>(null);
-  const [chatFilter, setChatFilter] = useState<'all' | 'chat' | 'gift'>('all');
+  const [chatFilter, setChatFilter] = useState<'all' | 'chat'>('all');
   const [chatCollapsed, setChatCollapsed] = useState<boolean>(false);
 
   // Room vs Room PK Battle States
@@ -5190,25 +5190,27 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       currentRoomId,
       (messages) => {
         if (unsubscribed) return;
-        const mapped: ChatItem[] = messages.map((message: any, idx: number) => ({
-          id: message.id,
-          sender: {
-            ...message.sender,
-            id: message.sender?.id || message.senderId,
-          },
-          text: message.text,
-          type: message.type,
-          giftName: message.giftName,
-          giftIcon: message.giftIcon,
-          giftCoins: message.giftCoins,
-          timestamp: message.createdAt?.toDate
-            ? message.createdAt.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-            : 'Just now',
-          createdAtMs: message.createdAt?.toMillis
-            ? message.createdAt.toMillis()
-            : partyJoinedAtRef.current + idx,
-          replyTo: message.replyTo && message.replyTo.messageId ? message.replyTo : undefined,
-        }));
+        const mapped: ChatItem[] = messages
+          .filter((message: any) => message.type !== 'gift')
+          .map((message: any, idx: number) => ({
+            id: message.id,
+            sender: {
+              ...message.sender,
+              id: message.sender?.id || message.senderId,
+            },
+            text: message.text,
+            type: message.type,
+            giftName: message.giftName,
+            giftIcon: message.giftIcon,
+            giftCoins: message.giftCoins,
+            timestamp: message.createdAt?.toDate
+              ? message.createdAt.toDate().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+              : 'Just now',
+            createdAtMs: message.createdAt?.toMillis
+              ? message.createdAt.toMillis()
+              : partyJoinedAtRef.current + idx,
+            replyTo: message.replyTo && message.replyTo.messageId ? message.replyTo : undefined,
+          }));
         setChatItems((prev) => {
           const localAi = prev.filter((item) => item.isAiBot);
           if (localAi.length === 0) return mapped;
@@ -5587,25 +5589,10 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     const giftMsgId = giftEventId;
     const comboSuffix = comboNum > 1 ? ` (Combo x${comboNum})` : '';
     const multiPrefix = succeededTargets.length > 1 ? `${succeededTargets.length}× ` : '';
-    const giftMsg: ChatItem = {
-      id: giftMsgId,
-      sender: {
-        id: auth.currentUser?.uid || currentUser.id,
-        displayName: currentUser.displayName,
-        avatar: currentUser.avatar,
-        vipTier: currentUser.vipTier ?? 0,
-        level: currentUser.level ?? 0,
-      },
-      text: `sent ${multiPrefix}${selectedGift.name} to ${recipientSummary}${comboSuffix}`,
-      type: 'gift',
-      giftName: selectedGift.name,
-      giftIcon: selectedGift.icon,
-      giftCoins: totalChargedCoins,
-      timestamp: 'Just now',
-    };
+    const giftSyncText = `sent ${multiPrefix}${selectedGift.name} to ${recipientSummary}${comboSuffix}`;
 
-    setChatItems((prev) => [...prev.slice(-149), giftMsg]);
-
+    // Persist gift event to Firestore for cross-device gift animation sync & session leaderboard ONLY
+    // (never displayed inside the bottom comment feed — shown exclusively via the top sliding gift banner)
     sendPartyRoomMessage(
       activePartyRoom.id,
       {
@@ -5617,7 +5604,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           vipTier: currentUser.vipTier ?? 0,
           level: currentUser.level ?? 0,
         },
-        text: giftMsg.text,
+        text: giftSyncText,
         type: 'gift',
         giftId: selectedGift.id,
         giftName: selectedGift.name,
@@ -5786,13 +5773,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }
   };
 
-  // Filter chat feed by tab
+  // Filter chat feed by tab (gift events are shown only via top sliding gift banner, never in comment feed)
   const filteredChatItems = useMemo(() => {
-    if (chatTab === 'ALL') return chatItems;
-    if (chatTab === 'ROOM') return chatItems.filter((c) => c.type === 'room');
-    if (chatTab === 'HOST') return chatItems.filter((c) => c.type === 'host');
-    if (chatTab === 'SYSTEM') return chatItems.filter((c) => c.type === 'system' || c.type === 'gift');
-    return chatItems;
+    const nonGiftItems = chatItems.filter((c) => c.type !== 'gift');
+    if (chatTab === 'ALL') return nonGiftItems;
+    if (chatTab === 'ROOM') return nonGiftItems.filter((c) => c.type === 'room');
+    if (chatTab === 'HOST') return nonGiftItems.filter((c) => c.type === 'host');
+    if (chatTab === 'SYSTEM') return nonGiftItems.filter((c) => c.type === 'system');
+    return nonGiftItems;
   }, [chatItems, chatTab]);
 
   // =========================================================================
@@ -6584,8 +6572,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             (vipGuestSeat?.user ? 1 : 0);
           const isMicLive = canUseSpeakerMic && (isHost ? !isHostMicMuted : !isMicMuted);
           const filteredChatItems = chatItems.filter((item) => {
+            if (item.type === 'gift') return false;
             if (chatFilter === 'chat') return item.type === 'room' || item.type === 'host' || item.isAiBot;
-            if (chatFilter === 'gift') return item.type === 'gift';
             return true;
           });
 
@@ -6629,7 +6617,6 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                     [
                       { id: 'all', label: 'All' },
                       { id: 'chat', label: 'Chat' },
-                      { id: 'gift', label: 'Gift' },
                     ] as const
                   ).map((tab) => {
                     const active = chatFilter === tab.id;

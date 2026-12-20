@@ -44,8 +44,12 @@ interface GiftAnimationOverlayProps {
   roomSpeakerMuted?: boolean;
   onDurationDetected?: (eventId: string, durationMs: number) => void;
   onProgress?: (eventId: string, currentTimeMs: number, durationMs: number) => void;
-  /** Confines gift animation cleanly to the lower 55% of the screen during PK battles */
+  /** Confines gift animation strictly below the 1v1/PK stage & MVP line */
   pkLowerViewport?: boolean;
+  /** Exact measured pixel Y-coordinate of the bottom border of the 1v1/PK stage + MVP strip */
+  pkLowerTopPx?: number;
+  /** Render foreground gift layer IN FRONT OF live comments (z-[42]) */
+  foregroundOverComments?: boolean;
 }
 
 export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.memo(({
@@ -58,6 +62,8 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
   onDurationDetected,
   onProgress,
   pkLowerViewport = false,
+  pkLowerTopPx,
+  foregroundOverComments = false,
 }) => {
   const [isMuted, setIsMuted] = useState(() => audioManager.getIsMuted());
   const [shakeScreen, setShakeScreen] = useState(false);
@@ -305,6 +311,8 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
         voiceSafeAudio={preserveVoiceAudio}
         roomSpeakerMuted={roomSpeakerMuted}
         pkLowerViewport={pkLowerViewport}
+        pkLowerTopPx={pkLowerTopPx}
+        foregroundOverComments={foregroundOverComments}
         onComplete={handleUniversalGiftComplete}
         onDurationDetected={onDurationDetected}
         onProgress={onProgress}
@@ -343,19 +351,23 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
       : '';
   const primaryAnimClass = gift.animationClassName;
 
+  const hasMeasuredPkTop = Boolean(pkLowerViewport && pkLowerTopPx && pkLowerTopPx > 0);
+  const resolvedPkTopCss = hasMeasuredPkTop ? `${Math.ceil(pkLowerTopPx!)}px` : '49%';
+  const resolvedRecipientName = (recipientName || '').trim() || 'Host';
+
   // =========================================================================
   // SMALL GIFTS (<= 100 COINS, e.g. Flowers / Heart 100):
   // Clean top strip notification banner ONLY — appears & auto-disappears in ~2s!
   // =========================================================================
   if (isSmallBannerOnly) {
     const bannerTopStyle: React.CSSProperties = pkLowerViewport
-      ? { top: `calc(46% + ${Math.max(0, slotIndex) * 52}px)` }
+      ? { top: `${74 + Math.max(0, slotIndex) * 52}px` }
       : { top: `${64 + Math.max(0, slotIndex) * 56}px` };
     return (
       <div
         key={currentEvent.id}
         style={bannerTopStyle}
-        className={`fixed inset-x-0 z-[55] pointer-events-none px-3 sm:px-6 transition-all duration-300 ${
+        className={`fixed inset-x-0 z-[46] pointer-events-none px-3 sm:px-6 transition-all duration-300 ${
           isExiting ? 'opacity-0 -translate-y-2 scale-95' : 'opacity-100 translate-y-0 scale-100'
         }`}
       >
@@ -372,16 +384,16 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
               />
               <div className="min-w-0">
                 <div className="flex items-center gap-1 text-[11px] truncate">
-                  <span className="font-black text-amber-300 truncate max-w-[105px]">
+                  <span className="font-black text-amber-300 truncate max-w-[100px]">
                     {senderName}
                   </span>
-                  <span className="text-zinc-400 text-[10px]">sent</span>
-                  <span className="font-bold text-pink-200 truncate max-w-[95px]">
-                    {gift.name}
+                  <span className="text-zinc-300 text-[10px] shrink-0">sent to</span>
+                  <span className="font-black text-white truncate max-w-[100px]">
+                    {resolvedRecipientName}
                   </span>
                 </div>
-                <div className="flex items-center gap-1.5 text-[10px] text-zinc-300 truncate">
-                  <span>to {recipientName}</span>
+                <div className="flex items-center gap-1.5 text-[10px] text-pink-200 font-bold truncate">
+                  <span className="truncate">{gift.name}</span>
                   {quantity > 1 && (
                     <span className="px-1.5 rounded-full bg-pink-500/25 text-pink-200 font-black">
                       x{quantity}
@@ -421,113 +433,120 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
   // 5–7.5s non-looping full-screen showcase that cleanly finishes & unmounts!
   // =========================================================================
   return (
-    <div
-      key={currentEvent.id}
-      className={`fixed ${
-        pkLowerViewport ? 'inset-x-0 bottom-0 top-[45%]' : 'inset-0'
-      } z-[55] pointer-events-none flex flex-col justify-between overflow-hidden transition-opacity duration-400 ${
-        isExiting ? 'opacity-0' : 'opacity-100'
-      } ${shakeClassName}`}
-    >
-      {/* Sound Mute/Unmute Float Toggle (accessible in Party Rooms & Live Streams so muted users can unmute anytime) */}
-      {!roomSpeakerMuted && slotIndex === 0 && (
-        <div
-          className={`absolute ${pkLowerViewport ? 'top-2 right-3' : 'top-24 right-4'} z-50 pointer-events-auto`}
-        >
-          <button
-            onClick={handleToggleMute}
-            title={isMuted ? 'Unmute Gift SFX' : 'Mute Gift SFX'}
-            className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-white text-xs font-semibold hover:bg-black/80 transition-all cursor-pointer shadow-lg"
-          >
-            {isMuted ? (
-              <>
-                <VolumeX className="w-3.5 h-3.5 text-zinc-400" />
-                <span className="text-[10px] text-zinc-300">SFX Off</span>
-              </>
-            ) : (
-              <>
-                <Volume2 className="w-3.5 h-3.5 text-amber-400" />
-                <span className="text-[10px] text-amber-300 font-bold">SFX On</span>
-              </>
-            )}
-          </button>
-        </div>
-      )}
-
-      {/* 1. TOP VIP SENDER CAPSULE BANNER */}
+    <>
+      {/* 1. TOP VIP SENDER CAPSULE BANNER — ALWAYS at the TOP of the screen, never inside the bottom comment area */}
       <div
-        className="px-3 sm:px-6 w-full max-w-lg mx-auto"
+        key={`banner_${currentEvent.id}`}
         style={{
-          paddingTop: pkLowerViewport
-            ? `${8 + Math.max(0, slotIndex) * 56}px`
+          top: pkLowerViewport
+            ? `${74 + Math.max(0, slotIndex) * 60}px`
             : `${64 + Math.max(0, slotIndex) * 68}px`,
         }}
+        className={`fixed inset-x-0 z-[46] pointer-events-none px-3 sm:px-6 transition-opacity duration-400 ${
+          isExiting ? 'opacity-0' : 'opacity-100'
+        }`}
       >
-        <div className="relative rounded-2xl p-[2px] bg-gradient-to-r from-amber-400 via-[#EC4899] to-[#7928CA] shadow-[0_0_30px_rgba(236,72,153,0.55)] animate-slide-up">
-          <div className="rounded-[14px] bg-[#120B24]/95 backdrop-blur-xl px-3.5 py-2.5 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="relative flex-shrink-0">
-                <img
-                  src={
-                    senderAvatar ||
-                    'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80'
-                  }
-                  alt={senderName}
-                  className="w-10 h-10 rounded-full object-cover border-2 border-amber-400 shadow-md"
-                />
-                <div className="absolute -bottom-1 -right-1 px-1 rounded bg-gradient-to-r from-amber-500 to-amber-700 text-[8px] font-black text-black shadow">
-                  VIP {senderVipTier}
+        <div className="w-full max-w-lg mx-auto">
+          <div className="relative rounded-2xl p-[2px] bg-gradient-to-r from-amber-400 via-[#EC4899] to-[#7928CA] shadow-[0_0_30px_rgba(236,72,153,0.55)] animate-slide-up">
+            <div className="rounded-[14px] bg-[#120B24]/95 backdrop-blur-xl px-3.5 py-2.5 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="relative flex-shrink-0">
+                  <img
+                    src={
+                      senderAvatar ||
+                      'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=150&q=80'
+                    }
+                    alt={senderName}
+                    className="w-10 h-10 rounded-full object-cover border-2 border-amber-400 shadow-md"
+                  />
+                  <div className="absolute -bottom-1 -right-1 px-1 rounded bg-gradient-to-r from-amber-500 to-amber-700 text-[8px] font-black text-black shadow">
+                    VIP {senderVipTier}
+                  </div>
                 </div>
-              </div>
 
-              <div className="min-w-0">
-                <div className="flex items-center gap-1.5 flex-wrap">
-                  <span className="text-xs font-black text-amber-300 truncate max-w-[120px]">
-                    {senderName}
-                  </span>
-                  <span className="text-[10px] text-zinc-400">sent to</span>
-                  <span className="text-xs font-bold text-white truncate max-w-[100px]">
-                    {recipientName}
-                  </span>
-                </div>
-                <div className="flex items-center gap-1.5 mt-0.5">
-                  <span className="text-xs font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-pink-300 to-purple-200">
-                    {gift.name}
-                  </span>
-                  {quantity > 1 && (
-                    <span className="text-[10px] font-black px-1.5 py-0.2 rounded-full bg-pink-500/30 text-pink-300 border border-pink-500/40">
-                      x{quantity}
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <span className="text-xs font-black text-amber-300 truncate max-w-[120px]">
+                      {senderName}
                     </span>
-                  )}
+                    <span className="text-[10px] text-zinc-400">sent to</span>
+                    <span className="text-xs font-bold text-white truncate max-w-[100px]">
+                      {resolvedRecipientName}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-1.5 mt-0.5">
+                    <span className="text-xs font-extrabold text-transparent bg-clip-text bg-gradient-to-r from-pink-300 to-purple-200">
+                      {gift.name}
+                    </span>
+                    {quantity > 1 && (
+                      <span className="text-[10px] font-black px-1.5 py-0.2 rounded-full bg-pink-500/30 text-pink-300 border border-pink-500/40">
+                        x{quantity}
+                      </span>
+                    )}
+                  </div>
                 </div>
               </div>
-            </div>
 
-            <div className="flex items-center gap-2 flex-shrink-0">
-              {gift.thumbnailUrl ? (
-                <img
-                  src={gift.thumbnailUrl}
-                  alt={gift.name}
-                  className="w-10 h-10 rounded-xl object-contain drop-shadow-[0_0_10px_rgba(255,215,0,0.65)]"
-                />
-              ) : (
-                <span className="text-3xl drop-shadow-[0_0_10px_rgba(255,215,0,0.65)]">
-                  {gift.icon}
-                </span>
-              )}
-              <div className="text-right">
-                <div className="text-xs font-black text-amber-400 flex items-center gap-0.5 justify-end">
-                  <span>+{totalCoins.toLocaleString()}</span>
-                  <span className="text-[10px]">💰</span>
-                </div>
-                <div className="text-[9px] text-zinc-400 font-semibold uppercase tracking-wider">
-                  {gift.tier}
+              <div className="flex items-center gap-2 flex-shrink-0">
+                {gift.thumbnailUrl ? (
+                  <img
+                    src={gift.thumbnailUrl}
+                    alt={gift.name}
+                    className="w-10 h-10 rounded-xl object-contain drop-shadow-[0_0_10px_rgba(255,215,0,0.65)]"
+                  />
+                ) : (
+                  <span className="text-3xl drop-shadow-[0_0_10px_rgba(255,215,0,0.65)]">
+                    {gift.icon}
+                  </span>
+                )}
+                <div className="text-right">
+                  <div className="text-xs font-black text-amber-400 flex items-center gap-0.5 justify-end">
+                    <span>+{totalCoins.toLocaleString()}</span>
+                    <span className="text-[10px]">💰</span>
+                  </div>
+                  <div className="text-[9px] text-zinc-400 font-semibold uppercase tracking-wider">
+                    {gift.tier}
+                  </div>
                 </div>
               </div>
             </div>
           </div>
         </div>
       </div>
+
+      <div
+        key={currentEvent.id}
+        style={pkLowerViewport ? { top: resolvedPkTopCss } : undefined}
+        className={`fixed ${
+          pkLowerViewport ? 'inset-x-0 bottom-0' : 'inset-0'
+        } ${foregroundOverComments || pkLowerViewport ? 'z-[42]' : 'z-[55]'} pointer-events-none flex flex-col justify-between overflow-hidden transition-opacity duration-400 ${
+          isExiting ? 'opacity-0' : 'opacity-100'
+        } ${shakeClassName}`}
+      >
+        {/* Sound Mute/Unmute Float Toggle (accessible in Party Rooms & Live Streams so muted users can unmute anytime) */}
+        {!roomSpeakerMuted && slotIndex === 0 && (
+          <div
+            className={`absolute ${pkLowerViewport ? 'top-2 right-3' : 'top-24 right-4'} z-50 pointer-events-auto`}
+          >
+            <button
+              onClick={handleToggleMute}
+              title={isMuted ? 'Unmute Gift SFX' : 'Mute Gift SFX'}
+              className="flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-white text-xs font-semibold hover:bg-black/80 transition-all cursor-pointer shadow-lg"
+            >
+              {isMuted ? (
+                <>
+                  <VolumeX className="w-3.5 h-3.5 text-zinc-400" />
+                  <span className="text-[10px] text-zinc-300">SFX Off</span>
+                </>
+              ) : (
+                <>
+                  <Volume2 className="w-3.5 h-3.5 text-amber-400" />
+                  <span className="text-[10px] text-amber-300 font-bold">SFX On</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
 
       {/* 2. COMBO MULTIPLIER COUNTER */}
       {comboCount > 1 && (
@@ -570,12 +589,15 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
       {/* 3. FINITE NON-BLINKING FULL-SCREEN 3D VISUAL ANIMATION EFFECTS (5s - 7.5s) */}
       <div
         className={`relative flex-1 flex items-center justify-center pointer-events-none ${
-          pkLowerViewport ? 'scale-[0.82]' : ''
+          pkLowerViewport ? 'scale-[0.86]' : ''
         }`}
         style={{
-          opacity: Number.isFinite(Number(currentEvent.gift?.opacity))
-            ? Math.min(1, Math.max(0, Number(currentEvent.gift?.opacity) / 100))
-            : 1,
+          opacity: (() => {
+            const baseOpacity = Number.isFinite(Number(currentEvent.gift?.opacity))
+              ? Math.min(1, Math.max(0, Number(currentEvent.gift?.opacity) / 100))
+              : 1;
+            return pkLowerViewport ? Math.min(baseOpacity, 0.82) : baseOpacity;
+          })(),
         }}
       >
         {gift.animationType === 'heart' && (
@@ -791,6 +813,7 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
 
       {/* Footer Spacing for stream controls */}
       <div className="h-24 w-full pointer-events-none" />
-    </div>
+      </div>
+    </>
   );
 });

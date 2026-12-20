@@ -78,21 +78,21 @@ define(['./workbox-39895644'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "cce3cc35fe321da99985e1ca019ff15f"
+    "revision": "fe26d49d118d98135298047545e5312e"
   }, {
     "url": "assets/gifts/sample_alpha_crown.svg",
     "revision": null
   }, {
-    "url": "assets/index-DZ7fGwx-.js",
+    "url": "assets/index-oy4dMC9C.js",
     "revision": null
   }, {
-    "url": "assets/index-DNvt4BEP.css",
+    "url": "assets/index-DSfxjfOs.css",
     "revision": null
   }, {
-    "url": "assets/vendor-react-CdeJL8LK.js",
+    "url": "assets/vendor-react-bRoSq-2W.js",
     "revision": null
   }, {
-    "url": "assets/vendor-firebase-llED9Ikm.js",
+    "url": "assets/vendor-firebase-DJN6wtFs.js",
     "revision": null
   }, {
     "url": "alpha-mate-logo-emblem.webp",
