@@ -1,6 +1,7 @@
 import { agoraPartyEngine, type PartyCallbacks, type PartyProfile } from './agoraPartyEngine';
 import { p2pStreamingEngine } from './webrtcService';
 import { rtcEngineManager } from './rtcEngineManager';
+import { rtcUsageTracker } from './rtcUsageService';
 import type { VoiceFilterPresetId } from './audioFilter';
 import type { RtcEngineId } from '../types';
 
@@ -165,25 +166,30 @@ class PartyRtcRouter {
         ...options,
         onConnectionStateChange: (state, meta) => {
           if (state === 'connected') {
+            rtcUsageTracker.startSession(`party:${roomId}`, 'party_audio', 'agora');
             rtcEngineManager.reportTelemetry({
               engine: 'agora',
               sessionType: 'party',
               event: 'connect_success',
               roomId,
             });
-          } else if (state === 'failed') {
-            rtcEngineManager.reportTelemetry({
-              engine: 'agora',
-              sessionType: 'party',
-              event: 'connect_fail',
-              roomId,
-              errorCode: 'AGORA_PARTY_FAILED',
-              errorMessage: meta?.reason || 'Agora Party connection failed',
-            });
+          } else if (state === 'failed' || state === 'disconnected') {
+            rtcUsageTracker.stopSession(`party:${roomId}`);
+            if (state === 'failed') {
+              rtcEngineManager.reportTelemetry({
+                engine: 'agora',
+                sessionType: 'party',
+                event: 'connect_fail',
+                roomId,
+                errorCode: 'AGORA_PARTY_FAILED',
+                errorMessage: meta?.reason || 'Agora Party connection failed',
+              });
+            }
           }
           options.onConnectionStateChange?.(state, meta);
         },
       });
+      rtcUsageTracker.startSession(`party:${roomId}`, 'party_audio', 'agora');
       return;
     }
 
@@ -211,21 +217,25 @@ class PartyRtcRouter {
       onError: options.onError,
       onConnectionStateChange: (state) => {
         if (state === 'connected') {
+          rtcUsageTracker.startSession(`party:${roomId}`, 'party_audio', 'cloudflare_sfu');
           rtcEngineManager.reportTelemetry({
             engine: 'cloudflare_sfu',
             sessionType: 'party',
             event: 'connect_success',
             roomId,
           });
-        } else if (state === 'failed') {
-          rtcEngineManager.reportTelemetry({
-            engine: 'cloudflare_sfu',
-            sessionType: 'party',
-            event: 'connect_fail',
-            roomId,
-            errorCode: 'SFU_PARTY_FAILED',
-            errorMessage: 'Cloudflare SFU Party voice connection failed',
-          });
+        } else if (state === 'failed' || state === 'disconnected') {
+          rtcUsageTracker.stopSession(`party:${roomId}`);
+          if (state === 'failed') {
+            rtcEngineManager.reportTelemetry({
+              engine: 'cloudflare_sfu',
+              sessionType: 'party',
+              event: 'connect_fail',
+              roomId,
+              errorCode: 'SFU_PARTY_FAILED',
+              errorMessage: 'Cloudflare SFU Party voice connection failed',
+            });
+          }
         }
         options.onConnectionStateChange?.(state);
       },
@@ -235,6 +245,7 @@ class PartyRtcRouter {
       },
     });
 
+    rtcUsageTracker.startSession(`party:${roomId}`, 'party_audio', 'cloudflare_sfu');
     this.startSfuAuxiliaryBridges(roomId);
     this.notifyAudioTrackListeners();
   }
@@ -323,8 +334,11 @@ class PartyRtcRouter {
     const targetRoomId = roomId || this.currentRoomId || undefined;
     const activeEngine = targetRoomId ? this.activeEngineByRoom.get(targetRoomId) : undefined;
     if (targetRoomId) {
+      rtcUsageTracker.stopSession(`party:${targetRoomId}`);
       this.activeEngineByRoom.delete(targetRoomId);
       this.sfuLatencyByRoom.delete(targetRoomId);
+    } else {
+      rtcUsageTracker.stopSessionsByPrefix('party:');
     }
     if (!targetRoomId || targetRoomId === this.currentRoomId) {
       this.currentRoomId = null;

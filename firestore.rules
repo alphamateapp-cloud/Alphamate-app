@@ -73,6 +73,46 @@ service cloud.firestore {
         );
     }
 
+    // Strict single-email Master Admin RBAC exclusively for Set-to-Zero Factory Reset
+    function isFactoryResetMasterAdmin() {
+      return request.auth != null
+        && request.auth.token.email is string
+        && request.auth.token.email_verified == true
+        && request.auth.token.email.lower() == 'saifkhokhar657@gmail.com';
+    }
+
+    function isValidDateKey(dateKey) {
+      return dateKey is string && dateKey.matches('^\\d{4}-\\d{2}-\\d{2}$');
+    }
+
+    function isNonNegativeNumberField(data, fieldName) {
+      return !(fieldName in data) || (data[fieldName] is number && data[fieldName] >= 0);
+    }
+
+    function isValidRtcUsageDailyPayload(data, dateKey) {
+      return data.keys().hasOnly([
+        'dateKey', 'monthKey',
+        'partyAudioMinutes', 'partyAgoraMinutes', 'partyCloudflareMinutes',
+        'liveVideoMinutes', 'liveAgoraMinutes', 'liveCloudflareMinutes',
+        'totalMinutes', 'partySessionsCount', 'liveSessionsCount',
+        'updatedAt', 'updatedAtMs'
+      ])
+        && data.dateKey == dateKey
+        && data.monthKey is string
+        && data.monthKey == dateKey[0:7]
+        && isNonNegativeNumberField(data, 'partyAudioMinutes')
+        && isNonNegativeNumberField(data, 'partyAgoraMinutes')
+        && isNonNegativeNumberField(data, 'partyCloudflareMinutes')
+        && isNonNegativeNumberField(data, 'liveVideoMinutes')
+        && isNonNegativeNumberField(data, 'liveAgoraMinutes')
+        && isNonNegativeNumberField(data, 'liveCloudflareMinutes')
+        && isNonNegativeNumberField(data, 'totalMinutes')
+        && isNonNegativeNumberField(data, 'partySessionsCount')
+        && isNonNegativeNumberField(data, 'liveSessionsCount')
+        && (!('updatedAt' in data) || (data.updatedAt is string && data.updatedAt.size() <= 64))
+        && (!('updatedAtMs' in data) || (data.updatedAtMs is number && data.updatedAtMs >= 0));
+    }
+
     function adminProtectedUserFields() {
       return [
         'isBlocked', 'blocked', 'isBanned', 'banned', 'blockReason', 'banReason',
@@ -503,6 +543,24 @@ service cloud.firestore {
           ) == getAfter(/databases/$(database)/documents/agencyTransactions/$(request.resource.data.lastAgencyCreditTxId)).data.coins
           && request.resource.data.updatedAt is string
           && request.resource.data.updatedAt.size() <= 64
+        )
+        || (
+          // Master-admin-only Set to Zero reset: strictly zeros economic/progression/VIP/SVIP/store/badge fields
+          // while cryptographically forbidding changes to identity fields (displayName, username, uniqueId, email, avatar, bio)
+          isFactoryResetMasterAdmin()
+          && isValidId(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'coins', 'diamonds', 'heldDiamonds', 'storeCoins', 'earningsBalance',
+            'level', 'xp', 'totalXp', 'totalCoinsSpent', 'nextLevelXp', 'wealthLevel', 'charmLevel',
+            'vipTier', 'vipLevel', 'svipTier', 'svipLevel', 'isVip', 'isSvip', 'vipExpiresAt', 'svipExpiresAt',
+            'vipFrame', 'entranceAnimation', 'chatBubble', 'activeFrame', 'activeHonorTitle',
+            'ownedItems', 'ownedItemIds', 'equippedBadgeIds', 'badges',
+            'updatedAt', 'lastFactoryResetAt'
+          ])
+          && request.resource.data.coins == 0
+          && request.resource.data.diamonds == 0
+          && request.resource.data.level == 0
+          && request.resource.data.vipTier == 0
         );
       allow read, write: if isAdmin();
       allow delete: if isAdmin();
@@ -631,17 +689,17 @@ service cloud.firestore {
       // Per-user historical achievement counters and earned/equipped User Badges
       match /badgeStats/{docId} {
         allow get: if isValidId(userId) && isValidId(docId) && isSignedIn();
-        allow list: if isOwner(userId) || isOfficialAdmin();
+        allow list: if isOwner(userId) || isOfficialAdmin() || isFactoryResetMasterAdmin();
         allow create: if isValidId(userId)
           && isValidId(docId)
-          && isOwner(userId)
+          && (isOwner(userId) || isFactoryResetMasterAdmin())
           && isValidBadgeStats(request.resource.data, userId);
         allow update: if isValidId(userId)
           && isValidId(docId)
-          && isOwner(userId)
+          && (isOwner(userId) || isFactoryResetMasterAdmin())
           && isValidBadgeStats(request.resource.data, userId)
           && request.resource.data.uid == resource.data.uid;
-        allow delete: if isAdmin();
+        allow delete: if isAdmin() || isFactoryResetMasterAdmin();
       }
 
       // Per-user device sessions & user-scoped content subcollections (full Admin Panel + owner access)
@@ -971,12 +1029,14 @@ service cloud.firestore {
           || resource.data.status in ['active', 'Active', 'ACTIVE']
           || isAgencyOwner(resource.data)
           || isOfficialAdmin()
+          || isFactoryResetMasterAdmin()
         );
       allow list: if isSignedIn()
         && (
           resource.data.status in ['active', 'Active', 'ACTIVE']
           || isAgencyOwner(resource.data)
           || isOfficialAdmin()
+          || isFactoryResetMasterAdmin()
         );
       allow create: if isValidId(agencyId)
         && isOfficialAdmin()
@@ -988,6 +1048,14 @@ service cloud.firestore {
         && (
           // Action 1: Official Admin management & stock allocation
           isOfficialAdmin()
+          || (
+            // Action 1B: Master-admin-only Set to Zero coin store balance reset
+            isFactoryResetMasterAdmin()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'agencyBalance', 'coinBalance', 'coins', 'coinStock', 'stock', 'updatedAt'
+            ])
+            && request.resource.data.agencyBalance == 0
+          )
           || (
             // Action 2: Agency Owner settings update (cannot alter balance or status)
             isAgencyOwner(resource.data)
@@ -1110,7 +1178,7 @@ service cloud.firestore {
             && request.resource.data.giftsCount >= resource.data.giftsCount
           )
         );
-      allow delete: if isOfficialAdmin();
+      allow delete: if isOfficialAdmin() || isFactoryResetMasterAdmin();
     }
 
 
@@ -2648,6 +2716,56 @@ service cloud.firestore {
     match /appSettings/{docId} {
       allow read, write: if isAdmin() || isInAppSuperAdmin();
       allow get, list: if isSignedIn() && isValidId(docId);
+    }
+
+    // Unified Daily RTC Participant-Minute Accounting (Party Audio + Live Video across Agora & Cloudflare SFU)
+    match /rtcUsageDaily/{dateKey} {
+      allow get, list: if isAdmin() || isInAppSuperAdmin();
+      allow create: if isSignedIn()
+        && isValidDateKey(dateKey)
+        && isValidRtcUsageDailyPayload(request.resource.data, dateKey)
+        && (!('totalMinutes' in request.resource.data) || request.resource.data.totalMinutes <= 15)
+        && (!('partyAudioMinutes' in request.resource.data) || request.resource.data.partyAudioMinutes <= 15)
+        && (!('liveVideoMinutes' in request.resource.data) || request.resource.data.liveVideoMinutes <= 15);
+      allow update: if isValidDateKey(dateKey) && (
+        isAdmin()
+        || isInAppSuperAdmin()
+        || (
+          isSignedIn()
+          && isValidRtcUsageDailyPayload(request.resource.data, dateKey)
+          && (
+            !('totalMinutes' in request.resource.data)
+            || (
+              request.resource.data.totalMinutes >= (('totalMinutes' in resource.data && resource.data.totalMinutes is number) ? resource.data.totalMinutes : 0)
+              && request.resource.data.totalMinutes <= (('totalMinutes' in resource.data && resource.data.totalMinutes is number) ? resource.data.totalMinutes : 0) + 15
+            )
+          )
+        )
+      );
+      allow delete: if isAdmin();
+    }
+
+    // Master-Admin-Only Factory Reset ("Set to Zero") Immutable Audit Log
+    match /factoryResetLogs/{logId} {
+      allow get, list: if isFactoryResetMasterAdmin();
+      allow create: if isFactoryResetMasterAdmin()
+        && isValidId(logId)
+        && request.resource.data.keys().hasOnly([
+          'id', 'operatorUid', 'operatorEmail', 'reason',
+          'usersReset', 'badgeStatsReset', 'leaderboardsCleared', 'agenciesReset',
+          'status', 'createdAt', 'createdAtMs'
+        ])
+        && request.resource.data.id == logId
+        && request.resource.data.operatorUid == request.auth.uid
+        && request.resource.data.operatorEmail == 'saifkhokhar657@gmail.com'
+        && request.resource.data.usersReset is number && request.resource.data.usersReset >= 0
+        && request.resource.data.badgeStatsReset is number && request.resource.data.badgeStatsReset >= 0
+        && request.resource.data.leaderboardsCleared is number && request.resource.data.leaderboardsCleared >= 0
+        && request.resource.data.agenciesReset is number && request.resource.data.agenciesReset >= 0
+        && request.resource.data.status in ['completed', 'partial_error']
+        && request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 64
+        && request.resource.data.createdAtMs is number && request.resource.data.createdAtMs > 0;
+      allow update, delete: if false;
     }
   }
 }

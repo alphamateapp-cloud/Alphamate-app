@@ -26,6 +26,8 @@ import {
   AlertTriangle,
   LayoutGrid,
   Cpu,
+  Clock,
+  RotateCcw,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { auth } from '../services/firebase';
@@ -74,6 +76,9 @@ import {
   VipSvipModule,
 } from '../components/superadmin/AppConfigModules';
 import { RtcEngineManagementPanel } from '../components/admin/RtcEngineManagementPanel';
+import { RtcUsageMinutesModule } from '../components/superadmin/RtcUsageMinutesModule';
+import { FactoryResetModule } from '../components/superadmin/FactoryResetModule';
+import { isFactoryResetMasterEmail } from '../services/factoryResetService';
 
 type SuperAdminModuleId =
   | 'overview'
@@ -90,8 +95,10 @@ type SuperAdminModuleId =
   | 'party_settings'
   | 'live_settings'
   | 'rtc_engine'
+  | 'usage_minutes'
   | 'app_config'
-  | 'features';
+  | 'features'
+  | 'factory_reset';
 
 interface ModuleNavItem {
   id: SuperAdminModuleId;
@@ -99,6 +106,7 @@ interface ModuleNavItem {
   shortLabel: string;
   desc: string;
   icon: React.FC<{ className?: string }>;
+  masterOnly?: boolean;
 }
 
 const MODULES: ModuleNavItem[] = [
@@ -116,8 +124,17 @@ const MODULES: ModuleNavItem[] = [
   { id: 'party_settings', label: 'Party Room Settings', shortLabel: 'Party', desc: 'Seats, mic policy, music & rules', icon: Radio },
   { id: 'live_settings', label: 'Live Room Settings', shortLabel: 'Live', desc: 'PK duration, 1v1 & stream quality', icon: Video },
   { id: 'rtc_engine', label: 'RTC Engine Management', shortLabel: 'RTC Engine', desc: 'Agora & Cloudflare SFU live switching', icon: Cpu },
+  { id: 'usage_minutes', label: 'RTC Minutes & Usage', shortLabel: 'Minutes', desc: 'Daily, monthly & date-range RTC minutes', icon: Clock },
   { id: 'app_config', label: 'App Configuration', shortLabel: 'App Config', desc: 'Maintenance, notices & defaults', icon: Settings2 },
   { id: 'features', label: 'Feature Management', shortLabel: 'Features', desc: 'Enable or pause app features live', icon: SlidersHorizontal },
+  {
+    id: 'factory_reset',
+    label: 'Set to Zero (Reset)',
+    shortLabel: 'Set to Zero',
+    desc: 'Reset wallets, levels, VIP/SVIP & badges to 0',
+    icon: RotateCcw,
+    masterOnly: true,
+  },
 ];
 
 export const SuperAdminScreen: React.FC = () => {
@@ -394,9 +411,10 @@ export const SuperAdminScreen: React.FC = () => {
 
         {/* Horizontal Module Quick-Switch Strip */}
         <div className="px-3 pb-2.5 flex items-center gap-1.5 overflow-x-auto no-scrollbar">
-          {MODULES.map((m) => {
+          {MODULES.filter((m) => !m.masterOnly || isFactoryResetMasterEmail(verifiedEmail)).map((m) => {
             const Icon = m.icon;
             const active = activeModule === m.id;
+            const isDanger = m.masterOnly === true;
             return (
               <button
                 key={m.id}
@@ -404,7 +422,11 @@ export const SuperAdminScreen: React.FC = () => {
                 onClick={() => setActiveModule(m.id)}
                 className={`h-9 px-3 rounded-xl text-xs font-medium flex items-center gap-1.5 whitespace-nowrap shrink-0 transition ${
                   active
-                    ? 'bg-amber-500 text-slate-950 font-semibold'
+                    ? isDanger
+                      ? 'bg-red-600 text-white font-semibold'
+                      : 'bg-amber-500 text-slate-950 font-semibold'
+                    : isDanger
+                    ? 'bg-red-950/50 text-red-200 border border-red-500/35'
                     : 'bg-[#131822] text-slate-300 border border-white/[0.07]'
                 }`}
               >
@@ -484,14 +506,20 @@ export const SuperAdminScreen: React.FC = () => {
                 All App Control Modules
               </h2>
               <div className="grid grid-cols-2 gap-2.5">
-                {MODULES.filter((m) => m.id !== 'overview').map((m) => {
+                {MODULES.filter(
+                  (m) => m.id !== 'overview' && (!m.masterOnly || isFactoryResetMasterEmail(verifiedEmail))
+                ).map((m) => {
                   const Icon = m.icon;
                   return (
                     <button
                       key={m.id}
                       type="button"
                       onClick={() => setActiveModule(m.id)}
-                      className="bg-[#131822] border border-white/[0.08] rounded-2xl p-3.5 text-left space-y-2 active:scale-[0.98] transition hover:border-amber-500/30"
+                      className={`rounded-2xl p-3.5 text-left space-y-2 active:scale-[0.98] transition ${
+                        m.masterOnly
+                          ? 'bg-red-950/35 border border-red-500/35 hover:border-red-400/60'
+                          : 'bg-[#131822] border border-white/[0.08] hover:border-amber-500/30'
+                      }`}
                     >
                       <div className="w-9 h-9 rounded-xl bg-amber-500/12 border border-amber-500/20 flex items-center justify-center text-amber-400">
                         <Icon className="w-4 h-4" />
@@ -675,9 +703,15 @@ export const SuperAdminScreen: React.FC = () => {
         {activeModule === 'rtc_engine' && (
           <RtcEngineManagementPanel onToast={showToast} />
         )}
+        {activeModule === 'usage_minutes' && (
+          <RtcUsageMinutesModule verifiedEmail={verifiedEmail} onToast={showToast} />
+        )}
         {activeModule === 'app_config' && <AppConfigModule config={appConfig} onToast={showToast} />}
         {activeModule === 'features' && (
           <FeatureManagementModule flags={featureFlags} onToast={showToast} />
+        )}
+        {activeModule === 'factory_reset' && isFactoryResetMasterEmail(verifiedEmail) && (
+          <FactoryResetModule verifiedEmail={verifiedEmail} onToast={showToast} />
         )}
         </div>
       </main>

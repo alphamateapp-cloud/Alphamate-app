@@ -46,8 +46,10 @@ interface GiftAnimationOverlayProps {
   onProgress?: (eventId: string, currentTimeMs: number, durationMs: number) => void;
   /** Confines gift animation strictly below the 1v1/PK stage & MVP line */
   pkLowerViewport?: boolean;
-  /** Exact measured pixel Y-coordinate of the bottom border of the 1v1/PK stage + MVP strip */
+  /** Exact measured pixel Y-coordinate where lower-viewport gift stage begins (PK / 1v1 / Multi-Guest) */
   pkLowerTopPx?: number;
+  /** Optional exact pixel Y-coordinate for the top sliding gift banner & SFX toggle */
+  bannerTopPx?: number;
   /** Render foreground gift layer IN FRONT OF live comments (z-[42]) */
   foregroundOverComments?: boolean;
 }
@@ -63,6 +65,7 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
   onProgress,
   pkLowerViewport = false,
   pkLowerTopPx,
+  bannerTopPx,
   foregroundOverComments = false,
 }) => {
   const [isMuted, setIsMuted] = useState(() => audioManager.getIsMuted());
@@ -312,6 +315,7 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
         roomSpeakerMuted={roomSpeakerMuted}
         pkLowerViewport={pkLowerViewport}
         pkLowerTopPx={pkLowerTopPx}
+        bannerTopPx={bannerTopPx}
         foregroundOverComments={foregroundOverComments}
         onComplete={handleUniversalGiftComplete}
         onDurationDetected={onDurationDetected}
@@ -352,27 +356,33 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
   const primaryAnimClass = gift.animationClassName;
 
   const hasMeasuredPkTop = Boolean(pkLowerViewport && pkLowerTopPx && pkLowerTopPx > 0);
-  const resolvedPkTopCss = hasMeasuredPkTop ? `${Math.ceil(pkLowerTopPx!)}px` : '49%';
+  const resolvedPkTopCss = hasMeasuredPkTop ? `${Math.ceil(pkLowerTopPx!)}px` : '44%';
+  const resolvedBaseBannerTop =
+    typeof bannerTopPx === 'number' && bannerTopPx > 0
+      ? Math.round(bannerTopPx)
+      : pkLowerViewport
+      ? 106
+      : 68;
   const resolvedRecipientName = (recipientName || '').trim() || 'Host';
 
   // =========================================================================
   // SMALL GIFTS (<= 100 COINS, e.g. Flowers / Heart 100):
-  // Clean top strip notification banner ONLY — appears & auto-disappears in ~2s!
+  // Clean compact top strip notification banner ONLY — strictly below PK Score Bar!
   // =========================================================================
   if (isSmallBannerOnly) {
-    const bannerTopStyle: React.CSSProperties = pkLowerViewport
-      ? { top: `${74 + Math.max(0, slotIndex) * 52}px` }
-      : { top: `${64 + Math.max(0, slotIndex) * 56}px` };
+    const bannerTopStyle: React.CSSProperties = {
+      top: `${resolvedBaseBannerTop + Math.max(0, slotIndex) * 44}px`,
+    };
     return (
       <div
         key={currentEvent.id}
         style={bannerTopStyle}
-        className={`fixed inset-x-0 z-[46] pointer-events-none px-3 sm:px-6 transition-all duration-300 ${
+        className={`fixed inset-x-0 z-[46] pointer-events-none px-2.5 sm:px-6 transition-all duration-300 ${
           isExiting ? 'opacity-0 -translate-y-2 scale-95' : 'opacity-100 translate-y-0 scale-100'
         }`}
       >
-        <div className="w-full max-w-md mx-auto rounded-2xl p-[1.5px] bg-gradient-to-r from-amber-400/90 via-[#EC4899] to-[#7928CA] shadow-[0_6px_24px_rgba(236,72,153,0.45)] animate-slide-up">
-          <div className="rounded-[14.5px] bg-[#120B24]/95 backdrop-blur-xl px-3 py-2 flex items-center justify-between gap-2.5">
+        <div className="w-full max-w-[310px] mx-auto rounded-full p-[1.5px] bg-gradient-to-r from-amber-400/90 via-[#EC4899] to-[#7928CA] shadow-[0_4px_18px_rgba(236,72,153,0.45)] animate-slide-up">
+          <div className="rounded-full bg-[#120B24]/95 backdrop-blur-xl px-2.5 py-1 flex items-center justify-between gap-2">
             <div className="flex items-center gap-2 min-w-0">
               <img
                 src={
@@ -434,21 +444,19 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
   // =========================================================================
   return (
     <>
-      {/* 1. TOP VIP SENDER CAPSULE BANNER — ALWAYS at the TOP of the screen, never inside the bottom comment area */}
+      {/* 1. COMPACT TOP VIP SENDER CAPSULE BANNER — positioned strictly below PK Score Bar */}
       <div
         key={`banner_${currentEvent.id}`}
         style={{
-          top: pkLowerViewport
-            ? `${74 + Math.max(0, slotIndex) * 60}px`
-            : `${64 + Math.max(0, slotIndex) * 68}px`,
+          top: `${resolvedBaseBannerTop + Math.max(0, slotIndex) * 50}px`,
         }}
-        className={`fixed inset-x-0 z-[46] pointer-events-none px-3 sm:px-6 transition-opacity duration-400 ${
+        className={`fixed inset-x-0 z-[46] pointer-events-none px-2.5 sm:px-6 transition-opacity duration-400 ${
           isExiting ? 'opacity-0' : 'opacity-100'
         }`}
       >
-        <div className="w-full max-w-lg mx-auto">
-          <div className="relative rounded-2xl p-[2px] bg-gradient-to-r from-amber-400 via-[#EC4899] to-[#7928CA] shadow-[0_0_30px_rgba(236,72,153,0.55)] animate-slide-up">
-            <div className="rounded-[14px] bg-[#120B24]/95 backdrop-blur-xl px-3.5 py-2.5 flex items-center justify-between gap-3">
+        <div className="w-full max-w-[330px] mx-auto">
+          <div className="relative rounded-full p-[1.5px] bg-gradient-to-r from-amber-400 via-[#EC4899] to-[#7928CA] shadow-[0_4px_22px_rgba(236,72,153,0.5)] animate-slide-up">
+            <div className="rounded-full bg-[#120B24]/95 backdrop-blur-xl px-2.5 py-1.5 flex items-center justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
                 <div className="relative flex-shrink-0">
                   <img

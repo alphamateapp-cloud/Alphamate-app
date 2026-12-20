@@ -1187,6 +1187,46 @@
         "updatedAtMs": { "type": "number" }
       },
       "required": ["slotIndex", "streamId", "hostId", "userId", "displayName", "publishStreamId", "isMicOn", "isVideoOn", "hostMicLocked", "hostCameraLocked", "spotlightStatus", "connectionStatus", "giftCoinsReceived", "joinedAtMs", "lastHeartbeatMs", "updatedAtMs"]
+    },
+    "RtcUsageDaily": {
+      "title": "RtcUsageDaily",
+      "description": "Daily aggregated RTC participant-minute usage across Party Audio and Live Video on Agora RTC and Cloudflare SFU",
+      "type": "object",
+      "properties": {
+        "dateKey": { "type": "string", "maxLength": 16 },
+        "monthKey": { "type": "string", "maxLength": 12 },
+        "partyAudioMinutes": { "type": "number" },
+        "partyAgoraMinutes": { "type": "number" },
+        "partyCloudflareMinutes": { "type": "number" },
+        "liveVideoMinutes": { "type": "number" },
+        "liveAgoraMinutes": { "type": "number" },
+        "liveCloudflareMinutes": { "type": "number" },
+        "totalMinutes": { "type": "number" },
+        "partySessionsCount": { "type": "number" },
+        "liveSessionsCount": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["dateKey", "monthKey", "updatedAt", "updatedAtMs"]
+    },
+    "FactoryResetLog": {
+      "title": "FactoryResetLog",
+      "description": "Immutable audit record for master-admin-only Set to Zero resets",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "operatorUid": { "type": "string", "maxLength": 128 },
+        "operatorEmail": { "type": "string", "format": "email", "maxLength": 128 },
+        "reason": { "type": "string", "maxLength": 300 },
+        "usersReset": { "type": "number" },
+        "badgeStatsReset": { "type": "number" },
+        "leaderboardsCleared": { "type": "number" },
+        "agenciesReset": { "type": "number" },
+        "status": { "type": "string", "enum": ["completed", "partial_error"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "operatorUid", "operatorEmail", "usersReset", "badgeStatsReset", "leaderboardsCleared", "agenciesReset", "status", "createdAt", "createdAtMs"]
     }
   },
   "firestore": {
@@ -1385,6 +1425,14 @@
     "/super_admin_audit_logs/{logId}": {
       "schema": "SuperAdminAuditLog",
       "description": "Audit log of In-App Super Admin actions"
+    },
+    "/rtcUsageDaily/{dateKey}": {
+      "schema": "RtcUsageDaily",
+      "description": "Daily aggregated RTC participant minutes for Party Audio and Live Video across Agora and Cloudflare SFU"
+    },
+    "/factoryResetLogs/{logId}": {
+      "schema": "FactoryResetLog",
+      "description": "Immutable audit log for master-admin Set to Zero resets (restricted strictly to saifkhokhar657@gmail.com)"
     }
   }
 }

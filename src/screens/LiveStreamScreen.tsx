@@ -72,6 +72,7 @@ import {
   Lock,
   LogOut,
   Pencil,
+  LayoutGrid,
 } from 'lucide-react';
 import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
 import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
@@ -847,7 +848,12 @@ export const LiveStreamScreen: React.FC = () => {
   const subscribedSfuKeyRef = useRef<string | null>(null);
   const liveRootRef = useRef<HTMLDivElement>(null);
   const pkStageBoundaryRef = useRef<HTMLDivElement>(null);
+  const pkVideoFrameRef = useRef<HTMLDivElement>(null);
+  const guestStageBoundaryRef = useRef<HTMLDivElement>(null);
   const [pkLowerTopPx, setPkLowerTopPx] = useState<number>(0);
+  const [guestLowerTopPx, setGuestLowerTopPx] = useState<number>(0);
+  const [giftBannerTopPx, setGiftBannerTopPx] = useState<number>(0);
+  const [showHostToolsMenu, setShowHostToolsMenu] = useState<boolean>(false);
   const lastHandledRefreshTickRef = useRef<number>(liveRefreshTick);
   const lastTapRef = useRef<number>(0);
   const lastHeartSentAtRef = useRef<number>(0);
@@ -909,22 +915,60 @@ export const LiveStreamScreen: React.FC = () => {
   const isInCoHost1v1 = Boolean(coHostState?.partnerStreamId);
   const isPkActive = Boolean(pkState?.status === 'active' && pkRemainingSec > 0);
 
-  // Measure the exact pixel bottom border of the 1v1 split stage + PK MVP/Top-3 strip so PK/1v1
-  // gifts begin precisely beneath that divider line with zero upward bleed on any device.
+  const myGuestSeat = useMemo(
+    () => (!isHost ? liveGuests.find((g) => g.userId === myEffectiveUid) || null : null),
+    [isHost, liveGuests, myEffectiveUid]
+  );
+  const myGuestSeatRef = useRef(myGuestSeat);
+  myGuestSeatRef.current = myGuestSeat;
+  const isMultiGuestStageActive = !isInCoHost1v1 && liveGuests.length > 0;
+
+  // Measure exact stage pixel boundaries for PK/1v1 and Multi-Guest:
+  // - Gift banner + SFX sit strictly BELOW the PK score bar (never overlapping score/timer)
+  // - PK/1v1 gift animations start up at the Cancel PK line (uncropped full animation height)
+  // - Multi-Guest gift animations start strictly BELOW the guest video stage
   useEffect(() => {
-    if (!isInCoHost1v1 && !isPkActive) {
+    if (!isInCoHost1v1 && !isPkActive && !isMultiGuestStageActive) {
       setPkLowerTopPx(0);
+      setGuestLowerTopPx(0);
+      setGiftBannerTopPx(0);
       return;
     }
     const measureBoundary = () => {
       const rootEl = liveRootRef.current;
-      const stageEl = pkStageBoundaryRef.current;
-      if (!rootEl || !stageEl) return;
+      if (!rootEl) return;
       const rootRect = rootEl.getBoundingClientRect();
-      const stageRect = stageEl.getBoundingClientRect();
-      const nextTop = Math.max(0, Math.round(stageRect.bottom - rootRect.top));
-      if (nextTop > 40) {
-        setPkLowerTopPx((prev) => (Math.abs(prev - nextTop) >= 1 ? nextTop : prev));
+
+      if (isInCoHost1v1 || isPkActive) {
+        const videoEl = pkVideoFrameRef.current || pkStageBoundaryRef.current;
+        if (videoEl) {
+          const videoRect = videoEl.getBoundingClientRect();
+          // Start PK/1v1 lower gift viewport right at the Cancel PK button line (~26px above video frame bottom)
+          const nextPkLowerTop = Math.max(0, Math.round(videoRect.bottom - rootRect.top - 26));
+          if (nextPkLowerTop > 40) {
+            setPkLowerTopPx((prev) => (Math.abs(prev - nextPkLowerTop) >= 1 ? nextPkLowerTop : prev));
+          }
+          // Keep top gift banner & SFX strictly below the 20px PK Score Bar (+6px breathing gap)
+          const nextBannerTop = Math.max(
+            40,
+            Math.round(videoRect.top - rootRect.top + (isPkActive ? 26 : 8))
+          );
+          setGiftBannerTopPx((prev) => (Math.abs(prev - nextBannerTop) >= 1 ? nextBannerTop : prev));
+        }
+      } else if (isMultiGuestStageActive) {
+        const guestEl = guestStageBoundaryRef.current;
+        if (guestEl) {
+          const guestRect = guestEl.getBoundingClientRect();
+          // Confine Multi-Guest gifts strictly below the guest video window
+          const nextGuestLowerTop = Math.max(0, Math.round(guestRect.bottom - rootRect.top));
+          if (nextGuestLowerTop > 40) {
+            setGuestLowerTopPx((prev) =>
+              Math.abs(prev - nextGuestLowerTop) >= 1 ? nextGuestLowerTop : prev
+            );
+          }
+          const nextBannerTop = Math.max(40, Math.round(guestRect.top - rootRect.top + 6));
+          setGiftBannerTopPx((prev) => (Math.abs(prev - nextBannerTop) >= 1 ? nextBannerTop : prev));
+        }
       }
     };
     measureBoundary();
@@ -933,7 +977,9 @@ export const LiveStreamScreen: React.FC = () => {
     let ro: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
       ro = new ResizeObserver(measureBoundary);
+      if (pkVideoFrameRef.current) ro.observe(pkVideoFrameRef.current);
       if (pkStageBoundaryRef.current) ro.observe(pkStageBoundaryRef.current);
+      if (guestStageBoundaryRef.current) ro.observe(guestStageBoundaryRef.current);
       if (liveRootRef.current) ro.observe(liveRootRef.current);
     }
     window.addEventListener('resize', measureBoundary);
@@ -943,14 +989,7 @@ export const LiveStreamScreen: React.FC = () => {
       ro?.disconnect();
       window.removeEventListener('resize', measureBoundary);
     };
-  }, [isInCoHost1v1, isPkActive, Boolean(pkState?.startedAtMs)]);
-  const myGuestSeat = useMemo(
-    () => (!isHost ? liveGuests.find((g) => g.userId === myEffectiveUid) || null : null),
-    [isHost, liveGuests, myEffectiveUid]
-  );
-  const myGuestSeatRef = useRef(myGuestSeat);
-  myGuestSeatRef.current = myGuestSeat;
-  const isMultiGuestStageActive = !isInCoHost1v1 && liveGuests.length > 0;
+  }, [isInCoHost1v1, isPkActive, isMultiGuestStageActive, Boolean(pkState?.startedAtMs)]);
   const handleGuestAudioAutoplayBlocked = useCallback(() => {
     setAutoplayBlocked(true);
   }, []);
@@ -5190,7 +5229,7 @@ export const LiveStreamScreen: React.FC = () => {
         )}
       </div>
 
-      {/* LAYER 2 (z-[5]): Background Gift Animation Layers (confined to lower 55% uncropped during PK) */}
+      {/* LAYER 2 (z-[5]): Background Gift Animation Layers (confined below stage in PK/1v1 & Multi-Guest) */}
       {activeGiftAnimations
         .filter((ev) => ev.streamId === activeStream.id)
         .map((giftEv, idx) => (
@@ -5200,8 +5239,9 @@ export const LiveStreamScreen: React.FC = () => {
             slotIndex={idx}
             preserveVoiceAudio={true}
             roomSpeakerMuted={activeRole === 'viewer' && isRemoteAudioMuted}
-            pkLowerViewport={isInCoHost1v1 || isPkActive}
-            pkLowerTopPx={pkLowerTopPx}
+            pkLowerViewport={isInCoHost1v1 || isPkActive || isMultiGuestStageActive}
+            pkLowerTopPx={isMultiGuestStageActive ? guestLowerTopPx : pkLowerTopPx}
+            bannerTopPx={giftBannerTopPx > 0 ? giftBannerTopPx : undefined}
             foregroundOverComments={true}
             currentEvent={giftEv}
             onComplete={handleGiftOverlayComplete}
@@ -5299,7 +5339,7 @@ export const LiveStreamScreen: React.FC = () => {
         ))}
       </div>
 
-      {/* LAYER 5 (z-[42]): Foreground Gift Animation Layers (IN FRONT OF comments z-30, strictly below MVP divider line in 1v1/PK) */}
+      {/* LAYER 5 (z-[42]): Foreground Gift Animation Layers (IN FRONT OF comments z-30, rising up to Cancel PK line in PK/1v1 and strictly below Guest window in Multi-Guest) */}
       {activeGiftAnimations
         .filter((ev) => ev.streamId === activeStream.id)
         .map((giftEv, idx) => (
@@ -5309,8 +5349,9 @@ export const LiveStreamScreen: React.FC = () => {
             slotIndex={idx}
             preserveVoiceAudio={true}
             roomSpeakerMuted={activeRole === 'viewer' && isRemoteAudioMuted}
-            pkLowerViewport={isInCoHost1v1 || isPkActive}
-            pkLowerTopPx={pkLowerTopPx}
+            pkLowerViewport={isInCoHost1v1 || isPkActive || isMultiGuestStageActive}
+            pkLowerTopPx={isMultiGuestStageActive ? guestLowerTopPx : pkLowerTopPx}
+            bannerTopPx={giftBannerTopPx > 0 ? giftBannerTopPx : undefined}
             foregroundOverComments={true}
             currentEvent={giftEv}
             onComplete={handleGiftOverlayComplete}
@@ -5438,18 +5479,16 @@ export const LiveStreamScreen: React.FC = () => {
             </div>
 
             <div className="flex items-center gap-1 shrink-0 flex-nowrap">
-              {activeRole === 'host' && (
+              {activeRole === 'host' && !isPkActive && (
                 <button
                   type="button"
-                  disabled={isPkActive || pkRequestPending}
+                  disabled={pkRequestPending}
                   onClick={(e) => {
                     e.stopPropagation();
                     handleRequestPkMatch();
                   }}
                   className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-black shadow-md transition-all shrink-0 whitespace-nowrap ${
-                    isPkActive
-                      ? 'bg-gradient-to-r from-amber-500 to-rose-600 text-white border border-amber-300/60'
-                      : pkRequestPending
+                    pkRequestPending
                       ? 'bg-amber-500/25 text-amber-200 border border-amber-400/40 cursor-wait'
                       : 'bg-gradient-to-r from-rose-500 via-pink-500 to-amber-500 text-white border border-white/30 active:scale-95 cursor-pointer'
                   }`}
@@ -5457,7 +5496,7 @@ export const LiveStreamScreen: React.FC = () => {
                 >
                   <Swords className="w-3 h-3 shrink-0" />
                   <span className="tabular-nums">
-                    {isPkActive ? formatTime(pkRemainingSec) : pkRequestPending ? 'PK...' : 'PK'}
+                    {pkRequestPending ? 'PK...' : 'PK'}
                   </span>
                 </button>
               )}
@@ -5652,7 +5691,10 @@ export const LiveStreamScreen: React.FC = () => {
           {/* Measured upper boundary (Split Stage + PK Top-3 / MVP Strip): PK/1v1 gifts start strictly below this line */}
           <div ref={pkStageBoundaryRef} className="w-full flex flex-col">
             {/* Upper 43vh 1v1 / PK Video Split Frame */}
-            <div className="relative w-full h-[43vh] bg-[#140926] border-y border-purple-500/40 overflow-hidden shadow-2xl">
+            <div
+              ref={pkVideoFrameRef}
+              className="relative w-full h-[43vh] bg-[#140926] border-y border-purple-500/40 overflow-hidden shadow-2xl"
+            >
             {/* Active 5-Minute PK Top Progress Bar & Match Timer (TOP) */}
             {isPkActive && (
               <div className="absolute top-0 inset-x-0 z-30 pointer-events-none">
@@ -5947,7 +5989,7 @@ export const LiveStreamScreen: React.FC = () => {
                   )}
 
                   {/* One-Sided Opponent Mute Control (On Opponent's Video Frame ONLY):
-                      Host A can mute Host B for Host A + Host A's viewers without affecting Host B's broadcast */}
+                      Positioned cleanly above the opponent's bottom name bar so it never collides with the PK Score Bar or below-bar Gift Banner / SFX */}
                   {!meta.isPrimary && activeRole === 'host' && (
                     <button
                       type="button"
@@ -5955,11 +5997,9 @@ export const LiveStreamScreen: React.FC = () => {
                         e.stopPropagation();
                         handleToggleMutePartnerHost();
                       }}
-                      className={`absolute ${
-                        isPkActive ? 'top-6' : 'top-2'
-                      } ${
+                      className={`absolute bottom-8 ${
                         side === 'left' ? 'left-1.5' : 'right-1.5'
-                      } z-30 flex items-center gap-1 px-2 py-1 rounded-full text-[9.5px] font-black shadow-lg border transition-all active:scale-95 cursor-pointer ${
+                      } z-30 flex items-center gap-1 px-2 py-0.5 rounded-full text-[9px] font-black shadow-lg border transition-all active:scale-95 cursor-pointer ${
                         isPartnerMutedByHost
                           ? 'bg-rose-600/95 text-white border-rose-300/60'
                           : 'bg-black/70 text-zinc-100 border-white/20 hover:bg-black/85'
@@ -5987,9 +6027,7 @@ export const LiveStreamScreen: React.FC = () => {
                   {/* Viewer indicator when their Host has muted the Opponent's audio for this side */}
                   {!meta.isPrimary && activeRole === 'viewer' && isPartnerMutedByHost && (
                     <div
-                      className={`absolute ${
-                        isPkActive ? 'top-6' : 'top-2'
-                      } ${
+                      className={`absolute bottom-8 ${
                         side === 'left' ? 'left-1.5' : 'right-1.5'
                       } z-20 flex items-center gap-1 px-2 py-0.5 rounded-full bg-rose-600/90 border border-rose-300/50 text-[9px] font-black text-white pointer-events-none shadow-md`}
                     >
@@ -6235,47 +6273,49 @@ export const LiveStreamScreen: React.FC = () => {
               & THIS host's viewers (NEVER inside the bottom comment area; NO opponent animation/sound).
              ===================================================================== */}
           {isPkActive && pkOpponentGiftNotices.length > 0 && (
-            <div className="fixed top-[74px] inset-x-2.5 flex flex-col gap-1 pointer-events-none z-[46]">
+            <div
+              className="fixed left-2 right-2 flex flex-col items-start gap-1 pointer-events-none z-[46]"
+              style={{ top: `${giftBannerTopPx > 0 ? giftBannerTopPx : 106}px` }}
+            >
               {pkOpponentGiftNotices.map((notice) => (
                 <div
                   key={notice.id}
-                  className="animate-pk-opponent-strip flex items-center justify-between gap-2 px-2.5 py-1 rounded-xl bg-gradient-to-r from-[#24103F]/95 via-[#3B1254]/92 to-[#1A0D2E]/95 border border-amber-400/50 shadow-[0_4px_16px_rgba(0,0,0,0.45)]"
+                  className="animate-pk-opponent-strip inline-flex items-center justify-between gap-1.5 max-w-[310px] px-2 py-0.5 rounded-full bg-gradient-to-r from-[#24103F]/92 via-[#3B1254]/90 to-[#1A0D2E]/92 border border-amber-400/50 shadow-[0_3px_12px_rgba(0,0,0,0.45)]"
                 >
-                  <div className="flex items-center gap-1.5 min-w-0">
+                  <div className="flex items-center gap-1 min-w-0">
                     <img
                       src={safeImageSrc(notice.senderAvatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL}
                       alt={notice.senderName}
                       referrerPolicy="no-referrer"
-                      className="w-5 h-5 rounded-full object-cover border border-amber-300/70 shrink-0"
+                      className="w-4.5 h-4.5 rounded-full object-cover border border-amber-300/70 shrink-0"
                     />
-                    <div className="flex items-center gap-1 min-w-0 text-[10px]">
-                      <span className="font-black text-amber-300 truncate max-w-[78px]">
+                    <div className="flex items-center gap-1 min-w-0 text-[9.5px]">
+                      <span className="font-black text-amber-300 truncate max-w-[66px]">
                         {notice.senderName}
                       </span>
-                      <span className="text-zinc-300 shrink-0">sent</span>
-                      <span className="font-bold text-pink-200 truncate max-w-[82px]">
+                      <span className="text-zinc-300 shrink-0">→</span>
+                      <span className="font-black text-white truncate max-w-[64px]">
+                        {notice.recipientName}
+                      </span>
+                      <span className="font-bold text-pink-200 truncate max-w-[68px]">
                         {notice.giftName}
                         {notice.quantity > 1 ? ` x${notice.quantity}` : ''}
                       </span>
-                      <span className="text-zinc-300 shrink-0">to</span>
-                      <span className="font-black text-white truncate max-w-[74px]">
-                        {notice.recipientName}
-                      </span>
                     </div>
                   </div>
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div className="flex items-center gap-1 shrink-0">
                     {notice.giftThumbnailUrl ? (
                       <img
                         src={notice.giftThumbnailUrl}
                         alt={notice.giftName}
                         referrerPolicy="no-referrer"
-                        className="w-5 h-5 rounded object-contain"
+                        className="w-4.5 h-4.5 rounded object-contain"
                       />
                     ) : (
-                      <span className="text-sm leading-none">{notice.giftIcon}</span>
+                      <span className="text-xs leading-none">{notice.giftIcon}</span>
                     )}
-                    <span className="text-[10px] font-black text-amber-300 tabular-nums whitespace-nowrap">
-                      +{notice.actualCoins.toLocaleString()} 💰
+                    <span className="text-[9.5px] font-black text-amber-300 tabular-nums whitespace-nowrap">
+                      +{notice.actualCoins.toLocaleString()}
                       {notice.multiplier > 1 ? ` · ${notice.multiplier}x` : ''}
                     </span>
                   </div>
@@ -6288,10 +6328,13 @@ export const LiveStreamScreen: React.FC = () => {
 
       {/* =========================================================================
           SOLO LIVE MULTI-GUEST DYNAMIC VIDEO STAGE (HOST + UP TO 8 GUESTS = 9)
-          Strictly confined to upper 43% (h-[43vh]) below top header so comments & bars stay clear
+          Strictly confined to upper 43% (h-[43vh]) below top header so comments & gifts stay strictly below
          ========================================================================= */}
       {isMultiGuestStageActive && (
-        <div className="relative z-20 w-full h-[43vh] shrink-0 mt-1 border-y border-purple-500/35 overflow-hidden shadow-2xl">
+        <div
+          ref={guestStageBoundaryRef}
+          className="relative z-20 w-full h-[43vh] shrink-0 mt-1 border-y border-purple-500/35 overflow-hidden shadow-2xl"
+        >
           <SoloLiveGuestStage
             hostUser={activeStream.host}
             hostVideoStream={
@@ -6381,8 +6424,8 @@ export const LiveStreamScreen: React.FC = () => {
             - All Comments & Joinings stream underneath with Latest Comment always anchored at the bottom */}
         <div
           className={`relative z-30 ${
-            isInCoHost1v1 || isMultiGuestStageActive ? 'h-[24vh]' : 'h-[35vh]'
-          } flex flex-col mb-1.5 pointer-events-auto`}
+            isInCoHost1v1 || isMultiGuestStageActive ? 'h-[26vh]' : 'h-[36vh]'
+          } flex flex-col mb-1.5 pointer-events-auto ${activeRole === 'host' ? 'pr-13' : ''}`}
         >
           {/* Official Welcome Banner (auto-hides after 5s for Host & new Viewers) */}
           {showOfficialWelcome && (
@@ -6829,9 +6872,124 @@ export const LiveStreamScreen: React.FC = () => {
             </button>
           </div>
         ) : (
-          /* HOST BOTTOM BAR: Shortened Comment input + Co-Host & Guest Invite Buttons + 6 Direct Action Buttons */
-          <div className="flex flex-col gap-1.5">
-            {/* Top row: Shortened Comment Input + Co-Host Invite + Guest Invite */}
+          /* HOST CONTROLS: Right-Side Vertical Rail (Co-Host, Guests, Share [+Gift]) + Single Compact Party-Style Bottom Row */
+          <div className="relative w-full">
+            {/* Right-Side Vertical Action Stack (Floating cleanly above the single bottom bar, Host Side ONLY) */}
+            <div className="absolute right-0 bottom-11 z-[46] flex flex-col items-center gap-1.5 pointer-events-auto">
+              {/* 1. Co-Host / 1v1 Button */}
+              <button
+                type="button"
+                onClick={() => setShowCoHostModal(true)}
+                className={`relative w-11 py-1.5 rounded-xl border backdrop-blur-md flex flex-col items-center justify-center gap-0.5 shadow-lg active:scale-95 transition-all cursor-pointer ${
+                  isInCoHost1v1
+                    ? 'bg-gradient-to-b from-emerald-600/95 to-teal-600/95 border-emerald-300/60 text-white'
+                    : 'bg-gradient-to-b from-[#7928CA]/90 to-[#EC4899]/90 border-pink-300/50 text-white'
+                }`}
+                title="Invite Co-Host (1v1 Live)"
+              >
+                <Users className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-[8px] font-black leading-none tracking-tight">
+                  {isInCoHost1v1 ? '1v1' : 'Co-Host'}
+                </span>
+                {!isInCoHost1v1 && freeSoloHosts.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-emerald-500 border border-[#120824] text-[8px] font-black text-white flex items-center justify-center shadow">
+                    {freeSoloHosts.length}
+                  </span>
+                )}
+              </button>
+
+              {/* 2. Guests Button (Host + up to 8 Guests) */}
+              <button
+                type="button"
+                disabled={isInCoHost1v1}
+                onClick={() => {
+                  setTargetInviteSlotIndex(null);
+                  setShowMultiGuestPanel(true);
+                }}
+                className={`w-11 py-1.5 rounded-xl border backdrop-blur-md flex flex-col items-center justify-center gap-0.5 shadow-lg active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
+                  liveGuests.length > 0
+                    ? 'bg-gradient-to-b from-cyan-600/95 to-purple-600/95 border-cyan-300/60 text-white'
+                    : 'bg-[#160D2B]/88 border-cyan-400/40 text-cyan-200 hover:text-white'
+                }`}
+                title="Manage & Invite up to 8 Video Guests"
+              >
+                <UserPlus className="w-3.5 h-3.5 shrink-0" />
+                <span className="text-[8px] font-black leading-none tracking-tight">
+                  {liveGuests.length > 0 ? `${liveGuests.length}/8` : 'Guests'}
+                </span>
+              </button>
+
+              {/* 3. Share Broadcast Button */}
+              <button
+                type="button"
+                onClick={handleShareBroadcast}
+                className="w-11 py-1.5 rounded-xl bg-[#160D2B]/88 backdrop-blur-md border border-white/15 flex flex-col items-center justify-center gap-0.5 text-zinc-100 hover:text-white shadow-lg active:scale-95 transition-all cursor-pointer"
+                title="Share Broadcast"
+              >
+                <Share2 className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+                <span className="text-[8px] font-bold leading-none tracking-tight">Share</span>
+              </button>
+
+              {/* 4. Host Gift Button (when Guests are on Stage) */}
+              {isMultiGuestStageActive && (
+                <button
+                  type="button"
+                  onClick={() => setShowGiftDrawer(true)}
+                  className="w-11 py-1.5 rounded-xl bg-gradient-to-b from-[#7928CA]/95 via-[#EC4899]/95 to-amber-500/95 border border-amber-200/60 flex flex-col items-center justify-center gap-0.5 text-white shadow-lg active:scale-95 transition-all cursor-pointer"
+                  title="Send Gift to Guests or All"
+                >
+                  <GiftIcon className="w-3.5 h-3.5 text-amber-200 shrink-0" />
+                  <span className="text-[8px] font-black leading-none tracking-tight">Gift</span>
+                </button>
+              )}
+            </div>
+
+            {/* 4-Square Host Tools Popover (Beauty & Filters + Stream Config) */}
+            {showHostToolsMenu && (
+              <>
+                <div
+                  className="fixed inset-0 z-[55]"
+                  onClick={() => setShowHostToolsMenu(false)}
+                />
+                <div className="absolute right-0 bottom-11 z-[60] w-44 rounded-2xl bg-[#160B2A]/95 backdrop-blur-xl border border-purple-400/35 shadow-[0_12px_36px_rgba(0,0,0,0.7)] p-1.5 flex flex-col gap-1 animate-in fade-in zoom-in-95 duration-150">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHostToolsMenu(false);
+                      setFilterDrawerInitialTab('beauty');
+                      setShowFilterDrawer(true);
+                    }}
+                    className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                      isBeautyOrZoomActive
+                        ? 'bg-gradient-to-r from-amber-500/25 to-pink-500/25 border border-amber-300/40 text-amber-200'
+                        : 'hover:bg-white/10 text-zinc-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Wand2 className="w-4 h-4 text-amber-300 shrink-0" />
+                      <span className="text-xs font-bold truncate">Beauty & Filters</span>
+                    </div>
+                    {isBeautyOrZoomActive && (
+                      <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHostToolsMenu(false);
+                      setShowSettingsModal(true);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-xl flex items-center gap-2 text-left text-zinc-100 hover:bg-white/10 transition-colors cursor-pointer"
+                  >
+                    <Settings className="w-4 h-4 text-[#C084FC] shrink-0" />
+                    <span className="text-xs font-bold truncate">Stream Settings</span>
+                  </button>
+                </div>
+              </>
+            )}
+
+            {/* Single Compact Bottom Row: Chat Input + 4 Small Controls (Cam, Mic, Rotate, 4-Square Menu) */}
             <div className="flex items-center gap-1.5 w-full">
               <form onSubmit={handleSendComment} className="flex-1 min-w-0 flex items-center relative">
                 {GEMINI_CHATBOT_ENABLED && (
@@ -6863,12 +7021,12 @@ export const LiveStreamScreen: React.FC = () => {
                   }
                   value={inputComment}
                   onChange={(e) => setInputComment(e.target.value)}
-                  className={`w-full h-8.5 ${GEMINI_CHATBOT_ENABLED ? 'pl-10' : 'pl-3'} pr-14 rounded-full bg-[#190F2E]/95 backdrop-blur-md border border-purple-400/40 text-white placeholder-zinc-300 text-[12.5px] font-medium caret-pink-400 focus:outline-none focus:border-[#EC4899]`}
+                  className={`w-full h-9 ${GEMINI_CHATBOT_ENABLED ? 'pl-10' : 'pl-3'} pr-14 rounded-full bg-[#190F2E]/92 backdrop-blur-md border border-purple-400/40 text-white placeholder-zinc-300 text-[12px] font-medium caret-pink-400 focus:outline-none focus:border-[#EC4899]`}
                 />
                 <button
                   type="button"
                   onClick={() => setShowLiveEmojiPicker((prev) => !prev)}
-                  className="absolute right-7.5 w-6 h-6 rounded-full flex items-center justify-center text-amber-300 hover:bg-white/10 transition-colors cursor-pointer"
+                  className="absolute right-8 w-6 h-6 rounded-full flex items-center justify-center text-amber-300 hover:bg-white/10 transition-colors cursor-pointer"
                   title="Emoji"
                 >
                   <Smile className="w-3.5 h-3.5" />
@@ -6881,135 +7039,59 @@ export const LiveStreamScreen: React.FC = () => {
                 </button>
               </form>
 
-              {/* 1. Co-Host Invite Button (right beside comment bar) */}
+              {/* 1. Camera On/Off */}
               <button
                 type="button"
-                onClick={() => setShowCoHostModal(true)}
-                className={`relative h-8.5 px-2.5 rounded-full border flex items-center gap-1 text-[10px] font-black shrink-0 active:scale-95 transition-all cursor-pointer ${
-                  isInCoHost1v1
-                    ? 'bg-gradient-to-r from-emerald-600 to-teal-500 border-emerald-300/60 text-white shadow-md'
-                    : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] border-pink-400/50 text-white shadow-md'
-                }`}
-                title="Invite Co-Host (1v1 Live)"
-              >
-                <Users className="w-3.5 h-3.5 shrink-0" />
-                <span>{isInCoHost1v1 ? '1v1' : 'Co-Host'}</span>
-                {!isInCoHost1v1 && freeSoloHosts.length > 0 && (
-                  <span className="ml-0.5 px-1 rounded-full bg-black/40 text-[8.5px] font-black text-emerald-300">
-                    {freeSoloHosts.length}
-                  </span>
-                )}
-              </button>
-
-              {/* 2. Multi-Guest Video Stage Button (Host + up to 8 Guests) */}
-              <button
-                type="button"
-                disabled={isInCoHost1v1}
-                onClick={() => {
-                  setTargetInviteSlotIndex(null);
-                  setShowMultiGuestPanel(true);
-                }}
-                className={`h-8.5 px-2.5 rounded-full border flex items-center gap-1 text-[10px] font-black shrink-0 active:scale-95 transition-all cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed ${
-                  liveGuests.length > 0
-                    ? 'bg-gradient-to-r from-cyan-600 to-purple-600 border-cyan-300/60 text-white shadow-md'
-                    : 'bg-[#1A1030]/95 border-cyan-400/45 text-cyan-200 hover:text-white'
-                }`}
-                title="Manage & Invite up to 8 Video Guests"
-              >
-                <UserPlus className="w-3.5 h-3.5 shrink-0" />
-                <span>{liveGuests.length > 0 ? `Guests ${liveGuests.length}/8` : 'Guests'}</span>
-              </button>
-
-              {/* 3. Host Gift Button when Guests are on Stage */}
-              {isMultiGuestStageActive && (
-                <button
-                  type="button"
-                  onClick={() => setShowGiftDrawer(true)}
-                  className="w-8.5 h-8.5 rounded-full bg-gradient-to-tr from-[#7928CA] via-[#EC4899] to-amber-400 p-[1.5px] shadow-md active:scale-95 transition-transform cursor-pointer shrink-0"
-                  title="Send Gift to Guests or All"
-                >
-                  <div className="w-full h-full rounded-full bg-[#180E2B] flex items-center justify-center">
-                    <GiftIcon className="w-3.5 h-3.5 text-amber-300" />
-                  </div>
-                </button>
-              )}
-            </div>
-
-            {/* Bottom Row: 6 Direct Host Action Buttons — Compact & Mobile-fitting */}
-            <div className="grid grid-cols-6 gap-1 w-full">
-              {/* 1. Real-Time GPU Beauty Engine & Zoom Studio Button */}
-              <button
-                onClick={() => {
-                  setFilterDrawerInitialTab('beauty');
-                  setShowFilterDrawer(true);
-                }}
-                className={`h-8.5 rounded-lg border flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer min-w-0 ${
-                  isBeautyOrZoomActive
-                    ? 'bg-gradient-to-tr from-amber-500 to-pink-500 border-amber-300 text-black shadow-md'
-                    : 'bg-black/65 backdrop-blur-md border-white/15 text-zinc-300 hover:text-white'
-                }`}
-                title="Beauty Engine & Zoom"
-              >
-                <Wand2 className={`w-3 h-3 ${isBeautyOrZoomActive ? 'text-black' : 'text-amber-300'}`} />
-                <span className="text-[7.5px] font-bold tracking-tight truncate max-w-full">Beauty</span>
-              </button>
-
-              {/* 2. Cam On / Off Toggle Button */}
-              <button
                 onClick={handleToggleHostVideo}
-                className={`h-8.5 rounded-lg border flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer min-w-0 ${
+                className={`w-8.5 h-8.5 rounded-full border backdrop-blur-md flex items-center justify-center shrink-0 active:scale-95 transition-all cursor-pointer ${
                   isHostVideoOn
-                    ? 'bg-black/65 backdrop-blur-md border-white/15 text-white'
-                    : 'bg-rose-950/80 border-rose-500/50 text-rose-300'
+                    ? 'bg-black/65 border-white/15 text-emerald-400 hover:bg-black/80'
+                    : 'bg-rose-950/90 border-rose-500/60 text-rose-400'
                 }`}
-                title="Toggle Video Camera"
+                title={isHostVideoOn ? 'Turn Camera Off' : 'Turn Camera On'}
               >
-                {isHostVideoOn ? <Video className="w-3 h-3 text-emerald-400" /> : <VideoOff className="w-3 h-3 text-rose-400" />}
-                <span className="text-[7.5px] font-bold tracking-tight truncate max-w-full">{isHostVideoOn ? 'Cam' : 'Off'}</span>
+                {isHostVideoOn ? <Video className="w-4 h-4" /> : <VideoOff className="w-4 h-4" />}
               </button>
 
-              {/* 3. Mic On / Off Toggle Button */}
+              {/* 2. Mic On/Off */}
               <button
+                type="button"
                 onClick={handleToggleHostMic}
-                className={`h-8.5 rounded-lg border flex flex-col items-center justify-center p-0.5 transition-all cursor-pointer min-w-0 ${
+                className={`w-8.5 h-8.5 rounded-full border backdrop-blur-md flex items-center justify-center shrink-0 active:scale-95 transition-all cursor-pointer ${
                   isHostMicOn
-                    ? 'bg-black/65 backdrop-blur-md border-white/15 text-white'
-                    : 'bg-rose-950/80 border-rose-500/50 text-rose-300'
+                    ? 'bg-black/65 border-white/15 text-emerald-400 hover:bg-black/80'
+                    : 'bg-rose-950/90 border-rose-500/60 text-rose-400'
                 }`}
-                title="Toggle Microphone"
+                title={isHostMicOn ? 'Mute Microphone' : 'Unmute Microphone'}
               >
-                {isHostMicOn ? <Mic className="w-3 h-3 text-emerald-400" /> : <MicOff className="w-3 h-3 text-rose-400" />}
-                <span className="text-[7.5px] font-bold tracking-tight truncate max-w-full">{isHostMicOn ? 'Mic' : 'Muted'}</span>
+                {isHostMicOn ? <Mic className="w-4 h-4" /> : <MicOff className="w-4 h-4" />}
               </button>
 
-              {/* 4. Rotate / Flip Cam Button */}
+              {/* 3. Rotate Camera */}
               <button
+                type="button"
                 onClick={handleFlipCamera}
-                className="h-8.5 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 flex flex-col items-center justify-center p-0.5 text-zinc-200 hover:text-white active:scale-95 transition-all cursor-pointer min-w-0"
+                className="w-8.5 h-8.5 rounded-full bg-black/65 backdrop-blur-md border border-white/15 flex items-center justify-center text-[#C084FC] hover:text-white shrink-0 active:scale-95 transition-all cursor-pointer"
                 title="Rotate / Flip Camera"
               >
-                <RotateCcw className="w-3 h-3 text-[#C084FC]" />
-                <span className="text-[7.5px] font-bold tracking-tight truncate max-w-full">Rotate</span>
+                <RotateCcw className="w-4 h-4" />
               </button>
 
-              {/* 5. Share Broadcast Button */}
+              {/* 4. 4-Square Host Menu (Beauty / Settings) */}
               <button
-                onClick={handleShareBroadcast}
-                className="h-8.5 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 flex flex-col items-center justify-center p-0.5 text-zinc-200 hover:text-white active:scale-95 transition-all cursor-pointer min-w-0"
-                title="Share Broadcast"
+                type="button"
+                onClick={() => setShowHostToolsMenu((prev) => !prev)}
+                className={`relative w-8.5 h-8.5 rounded-full border backdrop-blur-md flex items-center justify-center shrink-0 active:scale-95 transition-all cursor-pointer ${
+                  showHostToolsMenu || isBeautyOrZoomActive
+                    ? 'bg-gradient-to-tr from-[#7928CA] to-[#EC4899] border-pink-300/60 text-white shadow-md'
+                    : 'bg-black/65 border-white/15 text-zinc-200 hover:text-white'
+                }`}
+                title="Beauty & Stream Settings"
               >
-                <Share2 className="w-3 h-3 text-amber-300" />
-                <span className="text-[7.5px] font-bold tracking-tight truncate max-w-full">Share</span>
-              </button>
-
-              {/* 6. Settings Button */}
-              <button
-                onClick={() => setShowSettingsModal(true)}
-                className="h-8.5 rounded-lg bg-black/65 backdrop-blur-md border border-white/15 flex flex-col items-center justify-center p-0.5 text-zinc-200 hover:text-white active:scale-95 transition-all cursor-pointer min-w-0"
-                title="Settings"
-              >
-                <Settings className="w-3 h-3 text-zinc-300" />
-                <span className="text-[7.5px] font-bold tracking-tight truncate max-w-full">Config</span>
+                <LayoutGrid className="w-4 h-4" />
+                {isBeautyOrZoomActive && !showHostToolsMenu && (
+                  <span className="absolute top-0.5 right-0.5 w-2 h-2 rounded-full bg-amber-400 ring-1 ring-black" />
+                )}
               </button>
             </div>
           </div>

@@ -1,6 +1,7 @@
 import { p2pStreamingEngine, type ConnectionState, type BroadcastState } from './webrtcService';
 import { agoraLiveEngine } from './agoraLiveEngine';
 import { rtcEngineManager } from './rtcEngineManager';
+import { rtcUsageTracker } from './rtcUsageService';
 import type { RtcEngineId } from '../types';
 
 export interface LiveRouterPublishedTrack {
@@ -175,6 +176,7 @@ class LiveRtcRouter {
       }
 
       const syntheticSessionId = `agora:${res.channelName}`;
+      rtcUsageTracker.startSession(`live_host:${streamId}`, 'live_video', 'agora');
       return {
         stream: res.stream,
         sfuSessionId: syntheticSessionId,
@@ -242,6 +244,7 @@ class LiveRtcRouter {
     });
 
     this.startSfuHostStatsTelemetry(streamId);
+    rtcUsageTracker.startSession(`live_host:${streamId}`, 'live_video', 'cloudflare_sfu');
 
     const hasLiveVideo = res.stream.getVideoTracks().some((t) => t.readyState === 'live');
     const hasLiveAudio = res.stream.getAudioTracks().some((t) => t.readyState === 'live');
@@ -344,6 +347,7 @@ class LiveRtcRouter {
         onTrackAdded: options.onTrackAdded,
       });
 
+      rtcUsageTracker.startSession(`live_viewer:${streamId}`, 'live_video', 'agora');
       return {
         stream: res.stream,
         isVideoOn: res.isVideoOn,
@@ -391,6 +395,7 @@ class LiveRtcRouter {
       onStateChange
     );
 
+    rtcUsageTracker.startSession(`live_viewer:${streamId}`, 'live_video', 'cloudflare_sfu');
     return {
       stream: res.stream,
       isVideoOn: res.isVideoOn,
@@ -463,6 +468,7 @@ class LiveRtcRouter {
   }
 
   public async stopHostBroadcast(streamId: string, keepalive = false): Promise<void> {
+    rtcUsageTracker.stopSession(`live_host:${streamId}`);
     const active = this.hostEngineByStream.get(streamId);
     this.hostEngineByStream.delete(streamId);
     this.clearSfuStatsTimer(streamId);
@@ -478,6 +484,7 @@ class LiveRtcRouter {
   }
 
   public async unsubscribeFromRemoteBroadcast(streamId: string, keepalive = false): Promise<void> {
+    rtcUsageTracker.stopSession(`live_viewer:${streamId}`);
     const active = this.viewerEngineByStream.get(streamId);
     this.viewerEngineByStream.delete(streamId);
 

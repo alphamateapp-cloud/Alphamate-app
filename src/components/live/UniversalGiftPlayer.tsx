@@ -73,8 +73,10 @@ interface UniversalGiftPlayerProps {
    * full-width edge-to-edge, semi-transparent with TikTok-style soft feathered edges.
    */
   pkLowerViewport?: boolean;
-  /** Exact measured pixel Y-coordinate of the bottom border of the 1v1/PK stage + MVP strip */
+  /** Exact measured pixel Y-coordinate where the lower-viewport gift stage begins (PK / 1v1 / Multi-Guest) */
   pkLowerTopPx?: number;
+  /** Optional exact pixel Y-coordinate for the top sliding gift banner & SFX toggle (e.g. strictly below PK score bar) */
+  bannerTopPx?: number;
   /** Render foreground gift layer IN FRONT OF live comments (z-[42]) while keeping controls above (z-[45]) */
   foregroundOverComments?: boolean;
 }
@@ -284,6 +286,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   onChromaKeyDetected,
   pkLowerViewport = false,
   pkLowerTopPx,
+  bannerTopPx,
   foregroundOverComments = false,
 }) => {
   const videoRef = useRef<HTMLVideoElement | null>(null);
@@ -1246,9 +1249,9 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   const capsuleZIndexClass = renderForegroundOverComments ? 'z-[46]' : 'z-[36]';
   const sfxToggleZIndexClass = renderForegroundOverComments ? 'z-[47]' : 'z-[37]';
 
-  // In PK / 1v1 lower viewport, ALWAYS fill edge-to-edge full width (object-cover / AspectFill)
-  // so there are ZERO empty side margins while TikTok-style 4-edge feathering + semi-transparency
-  // keep the animation sleek and live comments visible behind.
+  // In PK / 1v1 / Multi-Guest lower viewport, use object-contain (AspectFit) so tall & 16:9
+  // full-screen animations NEVER crop at the top/head while 4-edge feathered transparency melts
+  // seamlessly into the live screen with comments visible behind.
   const isTransparentFloatingVideo = isNativeTransparentAsset || isChromaKeyWanted;
   const isFullViewportCover =
     !pkLowerViewport &&
@@ -1258,15 +1261,15 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       (isVideoFormat && videoAspect !== 'landscape'));
 
   const videoSizingClass = pkLowerViewport
-    ? 'w-full h-full object-cover object-center'
+    ? 'w-full h-full object-contain object-center'
     : isTransparentFloatingVideo
     ? 'w-full h-full object-contain'
     : isFullViewportCover
     ? 'w-full h-full object-cover'
-    : 'w-full h-auto max-h-full object-cover';
+    : 'w-full h-auto max-h-full object-contain';
 
   const rasterSizingClass = pkLowerViewport
-    ? 'w-full h-full object-cover object-center'
+    ? 'w-full h-full object-contain object-center'
     : position === 'fullscreen' || isOverlayBackgroundMode
     ? 'w-full h-full object-contain'
     : 'w-full h-full object-contain';
@@ -1284,7 +1287,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
           shouldLoop={shouldLoop}
           contentMode={
             pkLowerViewport
-              ? 'AspectFill'
+              ? 'AspectFit'
               : position === 'fullscreen' || isOverlayBackgroundMode
               ? 'AspectFill'
               : 'AspectFit'
@@ -1646,12 +1649,18 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
   };
 
   const hasMeasuredPkTop = Boolean(pkLowerViewport && pkLowerTopPx && pkLowerTopPx > 0);
-  const resolvedPkTopCss = hasMeasuredPkTop ? `${Math.ceil(pkLowerTopPx!)}px` : '49%';
+  const resolvedPkTopCss = hasMeasuredPkTop ? `${Math.ceil(pkLowerTopPx!)}px` : '44%';
 
-  // Top sliding gift banner ALWAYS slides at the top of the screen — NEVER inside the bottom comment bar area
-  const capsuleTopStyle: React.CSSProperties = pkLowerViewport
-    ? { top: `${74 + Math.max(0, slotIndex) * 48}px` }
-    : { top: `${108 + Math.max(0, slotIndex) * 52}px` };
+  // Top sliding gift banner & SFX toggle sit strictly below the PK score bar when bannerTopPx is provided
+  const resolvedBaseBannerTop =
+    typeof bannerTopPx === 'number' && bannerTopPx > 0
+      ? Math.round(bannerTopPx)
+      : pkLowerViewport
+      ? 106
+      : 108;
+  const capsuleTopStyle: React.CSSProperties = {
+    top: `${resolvedBaseBannerTop + Math.max(0, slotIndex) * 42}px`,
+  };
 
   const viewportBoundsClass = pkLowerViewport
     ? 'absolute inset-x-0 bottom-0'
@@ -1661,12 +1670,12 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     ? { top: resolvedPkTopCss }
     : undefined;
 
-  // In PK / 1v1 lower viewport, apply subtle TikTok-style semi-transparency (~0.82)
-  // so live comments running behind remain gently visible through the gift animation.
+  // In PK / 1v1 / Guest lower viewport, apply clean semi-transparency (~0.84)
+  // so live comments & MVP bar remain gently visible through the soft feathered gift animation.
   const effectiveAnimatedOpacity = pkLowerViewport
     ? slotIndex > 0
       ? Math.min(animatedOpacity, 0.72)
-      : Math.min(animatedOpacity, 0.82)
+      : Math.min(animatedOpacity, 0.84)
     : slotIndex > 0
     ? Math.min(animatedOpacity, 0.78)
     : animatedOpacity;
@@ -1762,55 +1771,55 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
         </div>
       )}
 
-      {/* Non-Blocking Top Sliding Gift Capsule — ALWAYS displays Sender -> Recipient + Gift Name */}
+      {/* Compact Non-Blocking Gift Capsule — ALWAYS displays Sender -> Recipient + Gift Name, positioned cleanly below PK Score Bar */}
       {shouldRenderSenderCapsule && (
         <div
           data-keep-dark="true"
           style={capsuleTopStyle}
-          className={`absolute left-2.5 ${capsuleZIndexClass} pointer-events-none transition-all duration-300 ${
+          className={`absolute left-2 ${capsuleZIndexClass} pointer-events-none transition-all duration-300 ${
             phase === 'visible' ? 'opacity-100 translate-x-0' : 'opacity-0 -translate-x-4'
           }`}
         >
-          <div className="inline-flex items-center gap-2 px-2.5 py-1.5 rounded-full bg-gradient-to-r from-[#190B31]/92 via-[#2E1059]/88 to-[#EC4899]/78 border border-amber-400/55 shadow-[0_6px_22px_rgba(121,40,202,0.55)] backdrop-blur-md max-w-[calc(100vw-88px)] sm:max-w-[350px]">
+          <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-full bg-gradient-to-r from-[#190B31]/92 via-[#2E1059]/88 to-[#EC4899]/78 border border-amber-400/55 shadow-[0_4px_16px_rgba(121,40,202,0.5)] backdrop-blur-md max-w-[calc(100vw-82px)] sm:max-w-[295px]">
             <img
               src={safeImageSrc(event.senderAvatar, DEFAULT_AVATAR_URL)}
               alt={event.senderName}
-              className="w-7 h-7 rounded-full object-cover border border-amber-300 shrink-0"
+              className="w-5.5 h-5.5 rounded-full object-cover border border-amber-300 shrink-0"
             />
             <div className="min-w-0 leading-tight">
-              <div className="flex items-center gap-1 min-w-0">
-                <span className="text-[11px] font-black text-amber-300 truncate max-w-[92px]">
+              <div className="flex items-center gap-0.5 min-w-0">
+                <span className="text-[10px] font-black text-amber-300 truncate max-w-[72px]">
                   {event.senderName}
                 </span>
-                <span className="text-[9.5px] text-zinc-200/90 font-semibold shrink-0">
+                <span className="text-[8.5px] text-zinc-200/90 font-semibold shrink-0">
                   sent to
                 </span>
-                <span className="text-[11px] font-black text-white truncate max-w-[96px]">
+                <span className="text-[10px] font-black text-white truncate max-w-[74px]">
                   {recipientLabel}
                 </span>
               </div>
-              <div className="text-[9.5px] text-pink-200 font-extrabold truncate">
+              <div className="text-[8.5px] text-pink-200 font-extrabold truncate leading-tight">
                 {event.gift.name}
                 {event.quantity > 1 ? ` x${event.quantity}` : ''}
               </div>
             </div>
 
             {/* Gift Card Photo / Thumbnail shown inside the notification capsule only */}
-            <div className="w-7 h-7 rounded-lg bg-black/35 border border-amber-300/40 flex items-center justify-center shrink-0 overflow-hidden">
+            <div className="w-5.5 h-5.5 rounded-md bg-black/35 border border-amber-300/40 flex items-center justify-center shrink-0 overflow-hidden">
               {notificationGiftThumb ? (
                 <img
                   src={notificationGiftThumb}
                   alt={event.gift.name}
-                  className="w-6 h-6 object-contain"
+                  className="w-5 h-5 object-contain"
                 />
               ) : (
-                <span className="text-sm leading-none">{event.gift.icon || '🎁'}</span>
+                <span className="text-xs leading-none">{event.gift.icon || '🎁'}</span>
               )}
             </div>
 
-            <div className="flex items-center gap-0.5 pl-0.5 shrink-0">
-              <Sparkles className="w-3 h-3 text-amber-300" />
-              <span className="text-[11px] font-black text-amber-300 tabular-nums">
+            <div className="flex items-center gap-0.5 shrink-0">
+              <Sparkles className="w-2.5 h-2.5 text-amber-300" />
+              <span className="text-[10px] font-black text-amber-300 tabular-nums">
                 {event.comboCount > 1
                   ? `x${event.comboCount}`
                   : `${(event.gift.coins * event.quantity).toLocaleString()} 💰`}
@@ -1820,12 +1829,12 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
         </div>
       )}
 
-      {/* Compact Gift SFX On/Off Toggle (so users who previously muted gift sound can always unmute with 1 tap) */}
+      {/* Compact Gift SFX On/Off Toggle — aligned cleanly below PK Score Bar alongside the gift capsule */}
       {shouldRenderSenderCapsule && slotIndex === 0 && !forceMuted && !previewLoopOverride && !roomSpeakerMuted && (
         <div
           data-keep-dark="true"
           style={capsuleTopStyle}
-          className={`absolute right-3 ${sfxToggleZIndexClass} pointer-events-auto`}
+          className={`absolute right-2 ${sfxToggleZIndexClass} pointer-events-auto`}
         >
           <button
             type="button"
@@ -1836,7 +1845,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
               setIsSfxMuted(muted);
             }}
             title={isSfxMuted ? 'Unmute Gift Sound' : 'Mute Gift Sound'}
-            className="flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-black/55 backdrop-blur-md border border-white/20 text-white text-[10px] font-bold hover:bg-black/75 transition-all cursor-pointer shadow-lg"
+            className="flex items-center gap-1 px-2 py-1 rounded-full bg-black/60 backdrop-blur-md border border-white/20 text-white text-[9px] font-bold hover:bg-black/80 transition-all cursor-pointer shadow-md"
           >
             {isSfxMuted ? (
               <>
