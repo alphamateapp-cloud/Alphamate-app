@@ -2163,10 +2163,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPreviousMonthLeaderboardEntries(entries);
   };
 
-  // Prune leaderboard records older than 1 previous month & subscribe ONLY when Leaderboard modal or Admin is open
-  // (Eliminates 200 eager Firestore reads on every cold app startup)
+  // Subscribe to real-time Top 100 global rankings across Home, Party, Live, Modal & Admin
   const shouldSubscribeLeaderboard =
-    showLeaderboardModal || deviceMode === 'admin' || currentScreen === 'admin_dashboard';
+    showLeaderboardModal ||
+    currentScreen === 'home' ||
+    currentScreen === 'party_room' ||
+    currentScreen === 'live_stream' ||
+    deviceMode === 'admin' ||
+    currentScreen === 'admin_dashboard';
   useEffect(() => {
     pruneExpiredLocalLeaderboardMonths(leaderboardMonthKey, leaderboardPreviousMonthKey);
     setLocalLeaderboardOverrides(loadLocalLeaderboardOverrides(leaderboardMonthKey));
@@ -2182,7 +2186,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       (entries) => {
         setFirestoreLeaderboardEntries(entries);
       },
-      120
+      100
     );
     return () => {
       unsub();
@@ -7506,10 +7510,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return { success: false, reason: 'IN_PROGRESS' };
     }
 
-    const isLeaving = userSeatIndex === seatIndex;
     const effectiveUser = auth.currentUser?.uid ? { ...currentUser, id: auth.currentUser.uid } : currentUser;
     const prevSeatsSnapshot = Array.isArray(room.seats) ? room.seats.map((s: any) => ({ ...s })) : [];
     const targetServerSeat = prevSeatsSnapshot.find((s: any) => Number(s.seatIndex) === seatIndex) || null;
+    // Derive leaving intent from actual seat state so stale userSeatIndex can never invert join/leave
+    const isLeaving = Boolean(targetServerSeat?.user?.id === effectiveUser.id);
     const allowVipInvite = Boolean(options?.allowVipInvite && seatIndex === 100);
 
     if (!isLeaving) {
@@ -7524,8 +7529,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     // Anyone joining a party seat (tap or host invite) MUST start with mic muted until they manually unmute.
     const nextSeatMuted = isLeaving ? false : true;
 
-    // INSTANT OPTIMISTIC VISUAL SEATING (<16ms UI response) + IMMEDIATE WS BROADCAST
-    // so Room Owner and all participants see seat switches in real time without waiting on Firestore RTT.
+    // Local-only instant preview (NEVER mutates seatVersion or broadcasts unverified seats over WS,
+    // preventing race overwrites or rollback seatVersion poisoning that drops other seated users).
     const buildOptimisticSeats = () => {
       const totalCap = room.level === 4 ? 16 : room.level === 3 ? 12 : room.level === 1 ? 4 : 8;
       const base = [...prevSeatsSnapshot];
@@ -7597,9 +7602,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
 
     const optimisticSeats = buildOptimisticSeats();
-    const optimisticTs = Date.now();
-    const prevSeatVer = Math.max(0, Math.floor(Number((room as any).seatVersion || 0)));
-    const optimisticSeatVersion = prevSeatVer + 1;
 
     seatMutationInFlightRef.current.add(room.id);
     if (!isLeaving) {
@@ -7608,16 +7610,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setActivePartyRoom((prev) =>
       prev && prev.id === room.id
-        ? ({ ...prev, seats: optimisticSeats, seatVersion: optimisticSeatVersion, lastSeenAtMs: optimisticTs } as PartyRoom)
+        ? ({ ...prev, seats: optimisticSeats } as PartyRoom)
         : prev
     );
-    // Broadcast immediately over WebSocket so Host & all viewers see seat switches instantaneously
-    realtimeSocket.syncPartySeats(room.id, optimisticSeats, optimisticSeatVersion);
 
     try {
-      // Commit atomically in Firestore BEFORE flipping userSeatIndex / Agora role so
-      // /api/agora/party/rooms/:roomId/token always sees the committed seat & issues a publisher token.
-      const result = await updatePartyRoomSeat(
+      // Commit atomically in Firestore BEFORE broadcasting WS or flipping Agora role so
+      // seats & seatVersion remain 100% consistent across Firestore, WebSocket, and all clients.
+      let result = await updatePartyRoomSeat(
         room.id,
         seatIndex,
         isLeaving ? null : effectiveUser,
@@ -7626,15 +7626,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         allowVipInvite ? { allowVipInvite: true } : undefined
       );
 
+      // Automatic silent retries on transient contention so busy rooms never fail seat taps
+      for (let retry = 0; !result.success && result.reason === 'SEAT_BUSY_RETRY' && retry < 2; retry += 1) {
+        await new Promise((resolve) => setTimeout(resolve, 280 + retry * 320));
+        result = await updatePartyRoomSeat(
+          room.id,
+          seatIndex,
+          isLeaving ? null : effectiveUser,
+          effectiveUser.id,
+          nextSeatMuted,
+          allowVipInvite ? { allowVipInvite: true } : undefined
+        );
+      }
+
       if (result.success && result.seats) {
         const committedSeats = result.seats;
         const nowMs = Date.now();
-        const committedVersion = Math.max(optimisticSeatVersion, Number(result.seatVersion || 0));
+        const committedVersion = Math.max(1, Number(result.seatVersion || 0));
         const verifiedRoom: PartyRoom = {
           ...room,
           seats: committedSeats,
           lastSeenAtMs: nowMs,
-          ...(committedVersion > 0 ? { seatVersion: committedVersion } : {}),
+          seatVersion: committedVersion,
         } as PartyRoom;
         setActivePartyRoom((prev) =>
           prev && prev.id === room.id
@@ -7642,7 +7655,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 ...prev,
                 seats: committedSeats,
                 lastSeenAtMs: nowMs,
-                ...(committedVersion > 0 ? { seatVersion: committedVersion } : {}),
+                seatVersion: Math.max(Number((prev as any).seatVersion || 0), committedVersion),
               } as PartyRoom)
             : verifiedRoom
         );
@@ -7653,12 +7666,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   ...item,
                   seats: committedSeats,
                   lastSeenAtMs: nowMs,
-                  ...(committedVersion > 0 ? { seatVersion: committedVersion } : {}),
+                  seatVersion: Math.max(Number((item as any).seatVersion || 0), committedVersion),
                 } as PartyRoom)
               : item
           )
         );
-        // Re-broadcast authoritative committed seats to guarantee convergence across all peers
+        // Broadcast ONLY authoritative committed seats so no other guest can ever be dropped
         realtimeSocket.syncPartySeats(room.id, committedSeats, committedVersion);
         const mySeat = committedSeats.find((s: any) => s.user?.id === effectiveUser.id);
         setUserSeatIndex(mySeat ? Number(mySeat.seatIndex) : null);
@@ -7670,20 +7683,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         return { success: true };
       }
 
-      // Roll back optimistic seat on genuine Firestore rejection (locked / occupied / restricted)
-      const rollbackVer = optimisticSeatVersion + 1;
+      // Local-only rollback (NEVER inflates seatVersion or broadcasts stale seats over WS!)
       setActivePartyRoom((prev) =>
-        prev && prev.id === room.id ? ({ ...prev, seats: prevSeatsSnapshot, seatVersion: rollbackVer } as PartyRoom) : prev
+        prev && prev.id === room.id ? ({ ...prev, seats: prevSeatsSnapshot } as PartyRoom) : prev
       );
-      realtimeSocket.syncPartySeats(room.id, prevSeatsSnapshot, rollbackVer);
       console.warn('Party seat update rejected:', result.reason);
       return { success: false, reason: result.reason || 'REJECTED' };
     } catch (err) {
-      const rollbackVer = optimisticSeatVersion + 1;
       setActivePartyRoom((prev) =>
-        prev && prev.id === room.id ? ({ ...prev, seats: prevSeatsSnapshot, seatVersion: rollbackVer } as PartyRoom) : prev
+        prev && prev.id === room.id ? ({ ...prev, seats: prevSeatsSnapshot } as PartyRoom) : prev
       );
-      realtimeSocket.syncPartySeats(room.id, prevSeatsSnapshot, rollbackVer);
       console.warn('Party seat update error:', err);
       return { success: false, reason: 'FIRESTORE_ERROR' };
     } finally {
@@ -7781,16 +7790,29 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         });
       };
 
+      const incomingHasSeated = seats.some((s: any) => Boolean(s?.user?.id));
+
       setActivePartyRoom((currentActive) => {
         if (!currentActive || currentActive.id !== roomId) return currentActive;
         const currentVer = Number((currentActive as any).seatVersion || 0);
         const mergedCoins = mergeGiftCoins(currentActive.participantGiftCoins, incomingGiftCoins);
-        if (seatMutationInFlightRef.current.has(roomId) && incomingVer <= currentVer) {
+        const currentHasSeated =
+          Array.isArray(currentActive.seats) &&
+          currentActive.seats.some((s: any) => Boolean(s?.user?.id));
+
+        if (seatMutationInFlightRef.current.has(roomId)) {
           return mergedCoins
             ? ({ ...currentActive, participantGiftCoins: mergedCoins } as PartyRoom)
             : currentActive;
         }
-        if (currentVer > 0 && incomingVer > 0 && incomingVer < currentVer) {
+        // Reject stale OR unversioned (incomingVer === 0) updates when we already hold a newer version
+        if (currentVer > 0 && incomingVer < currentVer) {
+          return mergedCoins
+            ? ({ ...currentActive, participantGiftCoins: mergedCoins } as PartyRoom)
+            : currentActive;
+        }
+        // Never allow an unversioned empty snapshot (e.g. cold WS state_init) to wipe active seated users
+        if (incomingVer === 0 && currentHasSeated && !incomingHasSeated) {
           return mergedCoins
             ? ({ ...currentActive, participantGiftCoins: mergedCoins } as PartyRoom)
             : currentActive;
@@ -7810,7 +7832,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (item.id !== roomId) return item;
           const currentVer = Number((item as any).seatVersion || 0);
           const mergedCoins = mergeGiftCoins(item.participantGiftCoins, incomingGiftCoins);
-          if (currentVer > 0 && incomingVer > 0 && incomingVer < currentVer) {
+          const currentHasSeated =
+            Array.isArray(item.seats) && item.seats.some((s: any) => Boolean(s?.user?.id));
+          if (currentVer > 0 && incomingVer < currentVer) {
+            return mergedCoins ? ({ ...item, participantGiftCoins: mergedCoins } as PartyRoom) : item;
+          }
+          if (incomingVer === 0 && currentHasSeated && !incomingHasSeated) {
             return mergedCoins ? ({ ...item, participantGiftCoins: mergedCoins } as PartyRoom) : item;
           }
           const safeSeats = mergePreservingAvatars(item.seats, seats);

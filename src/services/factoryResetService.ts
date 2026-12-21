@@ -104,8 +104,8 @@ function assertMasterOperator(): { uid: string; email: string } {
 
 function getMonthKeyForOffset(monthOffset: number): string {
   const now = new Date();
-  const target = new Date(now.getFullYear(), now.getMonth() + monthOffset, 1);
-  return `${target.getFullYear()}-${String(target.getMonth() + 1).padStart(2, '0')}`;
+  const target = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() + monthOffset, 1));
+  return `${target.getUTCFullYear()}-${String(target.getUTCMonth() + 1).padStart(2, '0')}`;
 }
 
 /**
@@ -269,9 +269,19 @@ export async function executeAppSetToZero(
   }
 
   // --------------------------------------------------------------------------
-  // 3. Clear Current & Previous Month Leaderboard Entries
+  // 3. Clear ALL Global Leaderboard Rankings (Hourly / Daily / Weekly / Monthly)
+  //    Clears UTC current + previous 2 months AND resets active Party/Live gift totals
   // --------------------------------------------------------------------------
-  const monthKeysToClear = [getMonthKeyForOffset(0), getMonthKeyForOffset(-1)];
+  const localNow = new Date();
+  const localMonthKey = `${localNow.getFullYear()}-${String(localNow.getMonth() + 1).padStart(2, '0')}`;
+  const monthKeysToClear = Array.from(
+    new Set([
+      getMonthKeyForOffset(0),
+      getMonthKeyForOffset(-1),
+      getMonthKeyForOffset(-2),
+      localMonthKey,
+    ])
+  );
   for (const monthKey of monthKeysToClear) {
     let lastLbDoc: QueryDocumentSnapshot<DocumentData> | null = null;
     while (true) {
@@ -292,7 +302,7 @@ export async function executeAppSetToZero(
 
       onProgress?.({
         phase: 'leaderboards',
-        message: `Clearing leaderboard rankings (${leaderboardsCleared} entries cleared)...`,
+        message: `Clearing global rankings (${leaderboardsCleared} entries cleared)...`,
         usersReset,
         badgeStatsReset,
         leaderboardsCleared,
@@ -302,6 +312,50 @@ export async function executeAppSetToZero(
 
       if (snap.docs.length < 250) break;
     }
+  }
+
+  // Also reset gift totals on active Party Rooms & Live Streams so room-level rankings start at 0
+  try {
+    const [partySnap, liveSnap] = await Promise.all([
+      getDocs(query(collection(db, 'partyRooms'), limit(150))),
+      getDocs(query(collection(db, 'liveStreams'), limit(150))),
+    ]);
+    if (!partySnap.empty) {
+      const partyBatch = writeBatch(db);
+      for (const pDoc of partySnap.docs) {
+        const d = pDoc.data() as Record<string, any>;
+        const zeroedSeats = Array.isArray(d.seats)
+          ? d.seats.map((s: any) => ({ ...s, receivedCoins: 0 }))
+          : undefined;
+        partyBatch.set(
+          pDoc.ref,
+          {
+            totalGiftCoins: 0,
+            participantGiftCoins: {},
+            ...(zeroedSeats ? { seats: zeroedSeats } : {}),
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+      }
+      await partyBatch.commit();
+    }
+    if (!liveSnap.empty) {
+      const liveBatch = writeBatch(db);
+      for (const lDoc of liveSnap.docs) {
+        liveBatch.set(
+          lDoc.ref,
+          {
+            totalGiftCoins: 0,
+            updatedAt: nowIso,
+          },
+          { merge: true }
+        );
+      }
+      await liveBatch.commit();
+    }
+  } catch (err) {
+    console.warn('Active room/stream gift total reset warning:', err);
   }
 
   // --------------------------------------------------------------------------

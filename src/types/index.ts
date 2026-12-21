@@ -1019,7 +1019,7 @@ export interface AgencyApplication {
   reviewedBy?: string;
 }
 
-export type LeaderboardScope = 'hourly' | 'weekly' | 'global';
+export type LeaderboardScope = 'hourly' | 'daily' | 'weekly' | 'global';
 export type LeaderboardRole = 'hosts' | 'gifters';
 export type LeaderboardMetric = 'overall' | 'gifts' | 'time';
 export type LeaderboardMonthView = 'current' | 'previous';
@@ -1035,6 +1035,7 @@ export interface LeaderboardEntry {
   vipTier: number;
   monthKey: string; // e.g. "2026-11"
   weekKey: string; // e.g. "2026-W46"
+  dayKey?: string; // e.g. "2026-11-28"
   hourKey?: string; // e.g. "2026-11-28-H14"
   receivedGiftCoins: number;
   receivedDiamonds: number;
@@ -1046,6 +1047,9 @@ export interface LeaderboardEntry {
   weeklyGiftsCount: number;
   weeklyTimeSpentMinutes: number;
   weeklyScore: number;
+  dailyGiftCoins?: number;
+  dailyDiamonds?: number;
+  dailyGiftsCount?: number;
   hourlyGiftCoins?: number;
   hourlyDiamonds?: number;
   hourlyGiftsCount?: number;
@@ -1053,6 +1057,8 @@ export interface LeaderboardEntry {
   sentGiftsCount?: number;
   weeklySentGiftCoins?: number;
   weeklySentGiftsCount?: number;
+  dailySentGiftCoins?: number;
+  dailySentGiftsCount?: number;
   hourlySentGiftCoins?: number;
   hourlySentGiftsCount?: number;
   isLive?: boolean;

@@ -292,7 +292,7 @@ const activePartyRoomTxCount = new Map<string, number>();
 async function runPartyRoomTransactionWithRetry<T>(
   roomId: string,
   txFn: (transaction: Parameters<Parameters<typeof runTransaction>[1]>[0]) => Promise<T>,
-  maxAttempts = 6
+  maxAttempts = 10
 ): Promise<T> {
   const prev = partyRoomTxQueue.get(roomId) || Promise.resolve();
   let releaseQueue!: () => void;
@@ -2008,23 +2008,36 @@ function normalizePartySeatsPreservingPositions(rawSeats: any[], totalCapacity: 
       const idx = Number(raw?.seatIndex);
       if (!Number.isFinite(idx) || idx < 0) continue;
       if (byIndex.has(idx)) continue;
-      let seatUser = raw.user || null;
-      if (seatUser?.id) {
-        if (seenUserIds.has(seatUser.id)) {
-          seatUser = null;
-        } else {
-          seenUserIds.add(seatUser.id);
+      let cleanUser: Record<string, any> | null = null;
+      const rawUser = raw?.user;
+      if (rawUser && typeof rawUser === 'object' && typeof rawUser.id === 'string' && rawUser.id.trim()) {
+        const uid = rawUser.id.trim();
+        if (!seenUserIds.has(uid)) {
+          seenUserIds.add(uid);
+          cleanUser = {
+            id: uid,
+            uniqueId: String(rawUser.uniqueId || uid),
+            username: String(rawUser.username || rawUser.displayName || 'guest'),
+            displayName: String(rawUser.displayName || rawUser.username || 'Guest'),
+            avatar: sanitizeAvatarString(rawUser.avatar),
+            level: Math.max(0, Number(rawUser.level ?? 0) || 0),
+            vipTier: Math.max(0, Number(rawUser.vipTier ?? 0) || 0),
+            isVerified: Boolean(rawUser.isVerified),
+            ...(typeof rawUser.vipFrame === 'string' && rawUser.vipFrame
+              ? { vipFrame: rawUser.vipFrame }
+              : {}),
+          };
         }
       }
       byIndex.set(idx, {
-        ...raw,
         seatIndex: idx,
-        user: seatUser,
-        isMuted: Boolean(seatUser ? raw.isMuted : false),
-        isHostMuted: Boolean(seatUser ? raw.isHostMuted : false),
-        isLocked: Boolean(raw.isLocked),
-        isSpeaking: Boolean(seatUser && !raw.isMuted && !raw.isHostMuted && raw.isSpeaking),
-        receivedCoins: Number(raw.receivedCoins) || 0,
+        user: cleanUser,
+        isMuted: Boolean(cleanUser ? raw?.isMuted : false),
+        isHostMuted: Boolean(cleanUser ? raw?.isHostMuted : false),
+        isLocked: Boolean(raw?.isLocked),
+        ...(raw?.isVipGuest || idx === 100 ? { isVipGuest: true } : {}),
+        isSpeaking: Boolean(cleanUser && !raw?.isMuted && !raw?.isHostMuted && raw?.isSpeaking),
+        receivedCoins: Math.max(0, Math.floor(Number(raw?.receivedCoins) || 0)),
       });
     }
   }
@@ -2043,7 +2056,9 @@ function normalizePartySeatsPreservingPositions(rawSeats: any[], totalCapacity: 
     }
   }
 
-  return Array.from(byIndex.values()).sort((a, b) => Number(a.seatIndex) - Number(b.seatIndex));
+  return Array.from(byIndex.values())
+    .sort((a, b) => Number(a.seatIndex) - Number(b.seatIndex))
+    .slice(0, 20);
 }
 
 let partySeatSyncPublisher: ((roomId: string, seats: any[], seatVersion: number) => void) | null = null;

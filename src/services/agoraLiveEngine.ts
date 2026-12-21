@@ -241,6 +241,7 @@ class AgoraLiveEngine {
     isMicOn?: boolean;
     parentStreamId?: string;
     isGuestPublisher?: boolean;
+    onLocalStreamReady?: (stream: MediaStream) => void;
     onConnectionStateChange?: (state: ConnectionState) => void;
     onReconnected?: (result: AgoraLivePublishResult) => void;
   }): Promise<AgoraLivePublishResult> {
@@ -252,6 +253,7 @@ class AgoraLiveEngine {
       isMicOn = true,
       parentStreamId,
       isGuestPublisher = false,
+      onLocalStreamReady,
       onConnectionStateChange,
     } = params;
 
@@ -323,13 +325,38 @@ class AgoraLiveEngine {
 
       try {
         localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack({
-          encoderConfig: 'music_standard',
+          encoderConfig: isGuestPublisher ? 'speech_standard' : 'music_standard',
           AEC: true,
           ANS: true,
           AGC: true,
         });
       } catch (audioErr) {
-        console.warn('[AgoraLiveEngine] Mic capture warning:', audioErr);
+        console.warn('[AgoraLiveEngine] Primary mic capture warning, retrying default profile:', audioErr);
+        try {
+          localAudioTrack = await AgoraRTC.createMicrophoneAudioTrack({
+            AEC: true,
+            ANS: true,
+            AGC: true,
+          });
+        } catch (fallbackErr) {
+          console.warn('[AgoraLiveEngine] Default mic capture warning, trying raw getUserMedia:', fallbackErr);
+          try {
+            if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
+              const rawAudioStream = await navigator.mediaDevices.getUserMedia({
+                audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+                video: false,
+              });
+              const rawAudioTrack = rawAudioStream.getAudioTracks()[0];
+              if (rawAudioTrack) {
+                localAudioTrack = AgoraRTC.createCustomAudioTrack({
+                  mediaStreamTrack: rawAudioTrack,
+                });
+              }
+            }
+          } catch (rawErr) {
+            console.warn('[AgoraLiveEngine] All mic capture attempts failed:', rawErr);
+          }
+        }
       }
 
       try {
@@ -419,6 +446,13 @@ class AgoraLiveEngine {
         await localVideoTrack.setMuted(!isVideoOn).catch(() => {});
       }
 
+      this.rebuildMediaStream(mediaStream, localVideoTrack, localAudioTrack);
+      try {
+        onLocalStreamReady?.(mediaStream);
+      } catch {
+        // ignore callback errors
+      }
+
       const toPublish = [localAudioTrack, localVideoTrack].filter(Boolean);
       if (toPublish.length > 0) {
         await client.publish(toPublish);
@@ -426,6 +460,21 @@ class AgoraLiveEngine {
 
       this.rebuildMediaStream(mediaStream, localVideoTrack, localAudioTrack);
       onConnectionStateChange?.('connected');
+
+      // Acquiring a local microphone on Android/iOS switches OS audio mode (MODE_NORMAL -> MODE_IN_COMMUNICATION),
+      // which can silently pause existing remote audio tracks (Host + other Guests). Force-resume them cleanly.
+      if (this.viewerSessions.size > 0) {
+        const recoverRemoteAudio = () => {
+          if (session.closed) return;
+          this.resumeAllViewerAudio(true);
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('alphamate-unlock-live-audio', { detail: { forceRestart: true } }));
+          }
+        };
+        recoverRemoteAudio();
+        setTimeout(recoverRemoteAudio, 450);
+        setTimeout(recoverRemoteAudio, 1200);
+      }
 
       rtcEngineManager.reportTelemetry({
         engine: 'agora',
@@ -741,6 +790,17 @@ class AgoraLiveEngine {
     } catch {
       // ignore
     }
+
+    // Releasing a local guest microphone switches Android back from MODE_IN_COMMUNICATION -> MODE_NORMAL;
+    // resume active viewer audio tracks (Host + remaining Guests) so audio never stalls on exit.
+    if (this.viewerSessions.size > 0) {
+      setTimeout(() => {
+        this.resumeAllViewerAudio(true);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(new CustomEvent('alphamate-unlock-live-audio', { detail: { forceRestart: true } }));
+        }
+      }, 300);
+    }
   }
 
   public async subscribeToRemoteBroadcast(
@@ -803,24 +863,45 @@ class AgoraLiveEngine {
             }
           }
         } else if (mediaType === 'audio' && user.audioTrack) {
+          if (session.remoteAudioTrack && session.remoteAudioTrack !== user.audioTrack) {
+            try {
+              session.remoteAudioTrack.stop?.();
+            } catch {
+              // ignore
+            }
+          }
           session.remoteAudioTrack = user.audioTrack;
-          const isMuted = session.muted || this.desiredViewerMutedByStream.get(streamId) === true;
+          const isMuted = this.desiredViewerMutedByStream.get(streamId) === true;
           session.muted = isMuted;
+          const rawTrack: MediaStreamTrack | undefined = user.audioTrack.getMediaStreamTrack?.();
+          if (rawTrack) {
+            rawTrack.enabled = !isMuted;
+          }
           try {
             user.audioTrack.setVolume(isMuted ? 0 : 100);
             if (isMuted) {
               user.audioTrack.stop?.();
             } else {
               user.audioTrack.play();
+              // Verify playback actually started after a short tick (mobile WebView / Android audio-route race)
+              setTimeout(() => {
+                if (session.closed || session.muted || this.desiredViewerMutedByStream.get(streamId) === true) return;
+                if (session.remoteAudioTrack === user.audioTrack && !user.audioTrack.isPlaying) {
+                  try {
+                    user.audioTrack.setVolume(100);
+                    user.audioTrack.play();
+                  } catch {
+                    // ignore
+                  }
+                }
+              }, 350);
             }
           } catch {
             if (typeof window !== 'undefined') {
               window.dispatchEvent(new CustomEvent('alphamate-audio-autoplay-blocked'));
             }
           }
-          const rawTrack: MediaStreamTrack | undefined = user.audioTrack.getMediaStreamTrack?.();
           if (rawTrack) {
-            rawTrack.enabled = !isMuted;
             this.rebuildMediaStream(mediaStream, session.remoteVideoTrack, session.remoteAudioTrack);
             options.onTrackAdded?.(rawTrack, mediaStream);
             if (typeof window !== 'undefined') {
@@ -957,7 +1038,7 @@ class AgoraLiveEngine {
     }
   }
 
-  public resumeViewerAudio(streamId: string): void {
+  public resumeViewerAudio(streamId: string, forceRestart = false): void {
     const session = this.viewerSessions.get(streamId);
     if (!session || session.closed) return;
     const isMuted = session.muted || this.desiredViewerMutedByStream.get(streamId) === true;
@@ -971,6 +1052,20 @@ class AgoraLiveEngine {
       return;
     }
     try {
+      const rawTrack: MediaStreamTrack | undefined = session.remoteAudioTrack?.getMediaStreamTrack?.();
+      if (rawTrack) {
+        rawTrack.enabled = true;
+      }
+      session.mediaStream.getAudioTracks().forEach((t) => {
+        t.enabled = true;
+      });
+      if (forceRestart && session.remoteAudioTrack) {
+        try {
+          session.remoteAudioTrack.stop?.();
+        } catch {
+          // ignore
+        }
+      }
       session.remoteAudioTrack?.setVolume?.(100);
       session.remoteAudioTrack?.play?.();
     } catch {
@@ -978,9 +1073,9 @@ class AgoraLiveEngine {
     }
   }
 
-  public resumeAllViewerAudio(): void {
+  public resumeAllViewerAudio(forceRestart = false): void {
     this.viewerSessions.forEach((_session, streamId) => {
-      this.resumeViewerAudio(streamId);
+      this.resumeViewerAudio(streamId, forceRestart);
     });
   }
 

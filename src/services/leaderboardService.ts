@@ -57,6 +57,45 @@ export function getCurrentWeekKey(date: Date = new Date()): string {
   return `${tmp.getUTCFullYear()}-W${String(weekNo).padStart(2, '0')}`;
 }
 
+export function getCurrentDayKey(date: Date = new Date()): string {
+  const y = date.getUTCFullYear();
+  const m = String(date.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(date.getUTCDate()).padStart(2, '0');
+  return `${y}-${m}-${d}`;
+}
+
+export function formatDayLabel(dayKey: string): string {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dayKey);
+  if (!match) return 'Today (UTC)';
+  const dt = new Date(Date.UTC(Number(match[1]), Number(match[2]) - 1, Number(match[3])));
+  return dt.toLocaleDateString('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+}
+
+export function getCountdownUntilDayReset(now: Date = new Date()): {
+  hours: number;
+  minutes: number;
+  formatted: string;
+} {
+  const nextDay = Date.UTC(
+    now.getUTCFullYear(),
+    now.getUTCMonth(),
+    now.getUTCDate() + 1,
+    0,
+    0,
+    0,
+    0
+  );
+  const diffMs = Math.max(0, nextDay - now.getTime());
+  const totalMinutes = Math.floor(diffMs / 60000);
+  const hours = Math.floor(totalMinutes / 60);
+  const minutes = totalMinutes % 60;
+  return {
+    hours,
+    minutes,
+    formatted: `${hours}h ${String(minutes).padStart(2, '0')}m`,
+  };
+}
+
 export function getCurrentHourKey(date: Date = new Date()): string {
   const y = date.getUTCFullYear();
   const m = String(date.getUTCMonth() + 1).padStart(2, '0');
@@ -544,115 +583,159 @@ export function applyLocalLeaderboardTime(
 // FIRESTORE REAL-TIME SUBSCRIPTION & ATOMIC TRANSACTIONS
 // =========================================================================
 
+function mapDocToLeaderboardEntry(
+  docId: string,
+  d: Record<string, any>,
+  monthKey: string
+): LeaderboardEntry {
+  return {
+    uid: String(d.uid || docId),
+    uniqueId: String(d.uniqueId || ''),
+    displayName: String(d.displayName || 'Alpha User'),
+    username: String(d.username || 'alpha'),
+    avatar: String(d.avatar || ''),
+    countryFlag: d.countryFlag ? String(d.countryFlag) : '🇵🇰',
+    level: Math.max(0, Number(d.level ?? 0)),
+    vipTier: Math.max(0, Number(d.vipTier ?? 0)),
+    monthKey: String(d.monthKey || monthKey),
+    weekKey: String(d.weekKey || getCurrentWeekKey()),
+    dayKey: d.dayKey ? String(d.dayKey) : undefined,
+    hourKey: d.hourKey ? String(d.hourKey) : undefined,
+    receivedGiftCoins: Number(d.receivedGiftCoins || 0),
+    receivedDiamonds: Number(d.receivedDiamonds || 0),
+    giftsCount: Number(d.giftsCount || 0),
+    timeSpentMinutes: Number(d.timeSpentMinutes || 0),
+    score: Number(d.score || 0),
+    weeklyGiftCoins: Number(d.weeklyGiftCoins || 0),
+    weeklyDiamonds: Number(d.weeklyDiamonds || 0),
+    weeklyGiftsCount: Number(d.weeklyGiftsCount || 0),
+    weeklyTimeSpentMinutes: Number(d.weeklyTimeSpentMinutes || 0),
+    weeklyScore: Number(d.weeklyScore || 0),
+    dailyGiftCoins: Number(d.dailyGiftCoins || 0),
+    dailyDiamonds: Number(d.dailyDiamonds || 0),
+    dailyGiftsCount: Number(d.dailyGiftsCount || 0),
+    hourlyGiftCoins: Number(d.hourlyGiftCoins || 0),
+    hourlyDiamonds: Number(d.hourlyDiamonds || 0),
+    hourlyGiftsCount: Number(d.hourlyGiftsCount || 0),
+    sentGiftCoins: Number(d.sentGiftCoins || 0),
+    sentGiftsCount: Number(d.sentGiftsCount || 0),
+    weeklySentGiftCoins: Number(d.weeklySentGiftCoins || 0),
+    weeklySentGiftsCount: Number(d.weeklySentGiftsCount || 0),
+    dailySentGiftCoins: Number(d.dailySentGiftCoins || 0),
+    dailySentGiftsCount: Number(d.dailySentGiftsCount || 0),
+    hourlySentGiftCoins: Number(d.hourlySentGiftCoins || 0),
+    hourlySentGiftsCount: Number(d.hourlySentGiftsCount || 0),
+    isLive: Boolean(d.isLive),
+    equippedBadgeIds: Array.isArray(d.equippedBadgeIds) ? d.equippedBadgeIds : [],
+    isRealUser: true,
+    updatedAt: String(d.updatedAt || new Date().toISOString()),
+    updatedAtMs: Number(d.updatedAtMs || 0),
+  };
+}
+
+/**
+ * Dual real-time Firestore subscription covering BOTH Top 100 Hosts (receivedGiftCoins)
+ * and Top 100 Gifters (sentGiftCoins) so every user sees the exact same live rankings.
+ */
 export function subscribeToMonthlyLeaderboard(
   monthKey: string,
   onUpdate: (entries: LeaderboardEntry[]) => void,
-  limitCount: number = 200
+  limitCount: number = 100
 ): () => void {
   if (!auth.currentUser?.uid) {
     onUpdate([]);
     return () => {};
   }
+  const safeLimit = Math.min(100, Math.max(10, Math.floor(limitCount)));
   const path = `leaderboardMonths/${monthKey}/entries`;
-  const q = query(
-    collection(db, 'leaderboardMonths', monthKey, 'entries'),
-    orderBy('score', 'desc'),
-    limit(limitCount)
-  );
-  return onSnapshot(
-    q,
+  const entriesCol = collection(db, 'leaderboardMonths', monthKey, 'entries');
+
+  const hostsQuery = query(entriesCol, orderBy('receivedGiftCoins', 'desc'), limit(safeLimit));
+  const giftersQuery = query(entriesCol, orderBy('sentGiftCoins', 'desc'), limit(safeLimit));
+
+  let hostEntries: LeaderboardEntry[] = [];
+  let gifterEntries: LeaderboardEntry[] = [];
+
+  const emitMerged = () => {
+    const merged = new Map<string, LeaderboardEntry>();
+    for (const item of hostEntries) {
+      merged.set(item.uid, item);
+    }
+    for (const item of gifterEntries) {
+      const prev = merged.get(item.uid);
+      if (!prev || (item.updatedAtMs || 0) >= (prev.updatedAtMs || 0)) {
+        merged.set(item.uid, item);
+      }
+    }
+    onUpdate(Array.from(merged.values()));
+  };
+
+  const unsubHosts = onSnapshot(
+    hostsQuery,
     (snapshot) => {
-      const list = snapshot.docs.map((docSnap) => {
-        const d = docSnap.data() as Record<string, any>;
-        return {
-          uid: String(d.uid || docSnap.id),
-          uniqueId: String(d.uniqueId || ''),
-          displayName: String(d.displayName || 'Alpha User'),
-          username: String(d.username || 'alpha'),
-          avatar: String(d.avatar || ''),
-          countryFlag: d.countryFlag ? String(d.countryFlag) : '🇵🇰',
-          level: Number(d.level || 1),
-          vipTier: Number(d.vipTier || 0),
-          monthKey: String(d.monthKey || monthKey),
-          weekKey: String(d.weekKey || getCurrentWeekKey()),
-          hourKey: d.hourKey ? String(d.hourKey) : undefined,
-          receivedGiftCoins: Number(d.receivedGiftCoins || 0),
-          receivedDiamonds: Number(d.receivedDiamonds || 0),
-          giftsCount: Number(d.giftsCount || 0),
-          timeSpentMinutes: Number(d.timeSpentMinutes || 0),
-          score: Number(d.score || 0),
-          weeklyGiftCoins: Number(d.weeklyGiftCoins || 0),
-          weeklyDiamonds: Number(d.weeklyDiamonds || 0),
-          weeklyGiftsCount: Number(d.weeklyGiftsCount || 0),
-          weeklyTimeSpentMinutes: Number(d.weeklyTimeSpentMinutes || 0),
-          weeklyScore: Number(d.weeklyScore || 0),
-          hourlyGiftCoins: Number(d.hourlyGiftCoins || 0),
-          hourlyDiamonds: Number(d.hourlyDiamonds || 0),
-          hourlyGiftsCount: Number(d.hourlyGiftsCount || 0),
-          sentGiftCoins: Number(d.sentGiftCoins || 0),
-          sentGiftsCount: Number(d.sentGiftsCount || 0),
-          weeklySentGiftCoins: Number(d.weeklySentGiftCoins || 0),
-          weeklySentGiftsCount: Number(d.weeklySentGiftsCount || 0),
-          hourlySentGiftCoins: Number(d.hourlySentGiftCoins || 0),
-          hourlySentGiftsCount: Number(d.hourlySentGiftsCount || 0),
-          isLive: Boolean(d.isLive),
-          equippedBadgeIds: Array.isArray(d.equippedBadgeIds) ? d.equippedBadgeIds : [],
-          isRealUser: true,
-          updatedAt: String(d.updatedAt || new Date().toISOString()),
-          updatedAtMs: Number(d.updatedAtMs || Date.now()),
-        } as LeaderboardEntry;
-      });
-      onUpdate(list);
+      hostEntries = snapshot.docs.map((docSnap) =>
+        mapDocToLeaderboardEntry(docSnap.id, docSnap.data() as Record<string, any>, monthKey)
+      );
+      emitMerged();
     },
     (error) => {
       handleSnapshotListenerError(error, OperationType.LIST, path);
     }
   );
+
+  const unsubGifters = onSnapshot(
+    giftersQuery,
+    (snapshot) => {
+      gifterEntries = snapshot.docs.map((docSnap) =>
+        mapDocToLeaderboardEntry(docSnap.id, docSnap.data() as Record<string, any>, monthKey)
+      );
+      emitMerged();
+    },
+    (error) => {
+      handleSnapshotListenerError(error, OperationType.LIST, path);
+    }
+  );
+
+  return () => {
+    unsubHosts();
+    unsubGifters();
+  };
 }
 
 export async function fetchMonthlyLeaderboardOnce(
   monthKey: string,
-  limitCount: number = 200
+  limitCount: number = 100
 ): Promise<LeaderboardEntry[]> {
   if (!auth.currentUser?.uid) return [];
+  const safeLimit = Math.min(100, Math.max(10, Math.floor(limitCount)));
   const path = `leaderboardMonths/${monthKey}/entries`;
   try {
-    const q = query(
-      collection(db, 'leaderboardMonths', monthKey, 'entries'),
-      orderBy('score', 'desc'),
-      limit(limitCount)
-    );
-    const snap = await getDocs(q);
-    return snap.docs.map((docSnap) => {
-      const d = docSnap.data() as Record<string, any>;
-      return {
-        uid: String(d.uid || docSnap.id),
-        uniqueId: String(d.uniqueId || ''),
-        displayName: String(d.displayName || 'Alpha User'),
-        username: String(d.username || 'alpha'),
-        avatar: String(d.avatar || ''),
-        countryFlag: d.countryFlag ? String(d.countryFlag) : '🇵🇰',
-        level: Number(d.level || 1),
-        vipTier: Number(d.vipTier || 0),
-        monthKey: String(d.monthKey || monthKey),
-        weekKey: String(d.weekKey || getCurrentWeekKey()),
-        receivedGiftCoins: Number(d.receivedGiftCoins || 0),
-        receivedDiamonds: Number(d.receivedDiamonds || 0),
-        giftsCount: Number(d.giftsCount || 0),
-        timeSpentMinutes: Number(d.timeSpentMinutes || 0),
-        score: Number(d.score || 0),
-        weeklyGiftCoins: Number(d.weeklyGiftCoins || 0),
-        weeklyDiamonds: Number(d.weeklyDiamonds || 0),
-        weeklyGiftsCount: Number(d.weeklyGiftsCount || 0),
-        weeklyTimeSpentMinutes: Number(d.weeklyTimeSpentMinutes || 0),
-        weeklyScore: Number(d.weeklyScore || 0),
-        isLive: Boolean(d.isLive),
-        equippedBadgeIds: Array.isArray(d.equippedBadgeIds) ? d.equippedBadgeIds : [],
-        isRealUser: true,
-        updatedAt: String(d.updatedAt || new Date().toISOString()),
-        updatedAtMs: Number(d.updatedAtMs || Date.now()),
-      };
+    const entriesCol = collection(db, 'leaderboardMonths', monthKey, 'entries');
+    const [hostsSnap, giftersSnap] = await Promise.all([
+      getDocs(query(entriesCol, orderBy('receivedGiftCoins', 'desc'), limit(safeLimit))),
+      getDocs(query(entriesCol, orderBy('sentGiftCoins', 'desc'), limit(safeLimit))),
+    ]);
+    const merged = new Map<string, LeaderboardEntry>();
+    hostsSnap.docs.forEach((docSnap) => {
+      const entry = mapDocToLeaderboardEntry(
+        docSnap.id,
+        docSnap.data() as Record<string, any>,
+        monthKey
+      );
+      merged.set(entry.uid, entry);
     });
+    giftersSnap.docs.forEach((docSnap) => {
+      const entry = mapDocToLeaderboardEntry(
+        docSnap.id,
+        docSnap.data() as Record<string, any>,
+        monthKey
+      );
+      const prev = merged.get(entry.uid);
+      if (!prev || (entry.updatedAtMs || 0) >= (prev.updatedAtMs || 0)) {
+        merged.set(entry.uid, entry);
+      }
+    });
+    return Array.from(merged.values());
   } catch (error) {
     console.warn(`Could not fetch leaderboard history for ${path}:`, error);
     return [];
@@ -674,6 +757,7 @@ export async function recordLeaderboardGiftReceived(params: {
   const hostDiamonds = Math.max(0, Math.round(Number(params.hostDiamonds) || 0));
   const monthKey = getCurrentMonthKey();
   const weekKey = getCurrentWeekKey();
+  const dayKey = getCurrentDayKey();
   const hourKey = getCurrentHourKey();
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -686,6 +770,7 @@ export async function recordLeaderboardGiftReceived(params: {
       if (snap.exists()) {
         const d = snap.data() as Record<string, any>;
         const isSameWeek = d.weekKey === weekKey;
+        const isSameDay = d.dayKey === dayKey;
         const isSameHour = d.hourKey === hourKey;
         const nextCoins = Number(d.receivedGiftCoins || 0) + giftCoins;
         const nextDiamonds = Number(d.receivedDiamonds || 0) + hostDiamonds;
@@ -697,6 +782,10 @@ export async function recordLeaderboardGiftReceived(params: {
         const nextWeeklyCount = (isSameWeek ? Number(d.weeklyGiftsCount || 0) : 0) + 1;
         const existingWeeklyMins = isSameWeek ? Number(d.weeklyTimeSpentMinutes || 0) : 0;
 
+        const nextDailyCoins = (isSameDay ? Number(d.dailyGiftCoins || 0) : 0) + giftCoins;
+        const nextDailyDiamonds = (isSameDay ? Number(d.dailyDiamonds || 0) : 0) + hostDiamonds;
+        const nextDailyCount = (isSameDay ? Number(d.dailyGiftsCount || 0) : 0) + 1;
+
         const nextHourlyCoins = (isSameHour ? Number(d.hourlyGiftCoins || 0) : 0) + giftCoins;
         const nextHourlyDiamonds = (isSameHour ? Number(d.hourlyDiamonds || 0) : 0) + hostDiamonds;
         const nextHourlyCount = (isSameHour ? Number(d.hourlyGiftsCount || 0) : 0) + 1;
@@ -705,6 +794,7 @@ export async function recordLeaderboardGiftReceived(params: {
           displayName: String(params.recipientName || d.displayName || 'Alpha Host').slice(0, 128),
           avatar: sanitizeAvatarString(params.recipientAvatar || d.avatar || '').slice(0, 2048),
           weekKey,
+          dayKey,
           hourKey,
           receivedGiftCoins: nextCoins,
           receivedDiamonds: nextDiamonds,
@@ -714,6 +804,9 @@ export async function recordLeaderboardGiftReceived(params: {
           weeklyDiamonds: nextWeeklyDiamonds,
           weeklyGiftsCount: nextWeeklyCount,
           weeklyScore: computeLeaderboardScore(nextWeeklyCoins, existingWeeklyMins),
+          dailyGiftCoins: nextDailyCoins,
+          dailyDiamonds: nextDailyDiamonds,
+          dailyGiftsCount: nextDailyCount,
           hourlyGiftCoins: nextHourlyCoins,
           hourlyDiamonds: nextHourlyDiamonds,
           hourlyGiftsCount: nextHourlyCount,
@@ -728,10 +821,11 @@ export async function recordLeaderboardGiftReceived(params: {
           username: 'alpha_host',
           avatar: sanitizeAvatarString(params.recipientAvatar || '').slice(0, 2048),
           countryFlag: '🇵🇰',
-          level: 1,
+          level: 0,
           vipTier: 0,
           monthKey,
           weekKey,
+          dayKey,
           hourKey,
           receivedGiftCoins: giftCoins,
           receivedDiamonds: hostDiamonds,
@@ -743,6 +837,9 @@ export async function recordLeaderboardGiftReceived(params: {
           weeklyGiftsCount: 1,
           weeklyTimeSpentMinutes: 0,
           weeklyScore: computeLeaderboardScore(giftCoins, 0),
+          dailyGiftCoins: giftCoins,
+          dailyDiamonds: hostDiamonds,
+          dailyGiftsCount: 1,
           hourlyGiftCoins: giftCoins,
           hourlyDiamonds: hostDiamonds,
           hourlyGiftsCount: 1,
@@ -750,6 +847,8 @@ export async function recordLeaderboardGiftReceived(params: {
           sentGiftsCount: 0,
           weeklySentGiftCoins: 0,
           weeklySentGiftsCount: 0,
+          dailySentGiftCoins: 0,
+          dailySentGiftsCount: 0,
           hourlySentGiftCoins: 0,
           hourlySentGiftsCount: 0,
           isRealUser: true,
@@ -776,6 +875,7 @@ export async function recordLeaderboardGiftSent(params: {
   const giftCoins = Math.max(1, Math.round(Number(params.giftCoins) || 0));
   const monthKey = getCurrentMonthKey();
   const weekKey = getCurrentWeekKey();
+  const dayKey = getCurrentDayKey();
   const hourKey = getCurrentHourKey();
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -788,16 +888,20 @@ export async function recordLeaderboardGiftSent(params: {
       if (snap.exists()) {
         const d = snap.data() as Record<string, any>;
         const isSameWeek = d.weekKey === weekKey;
+        const isSameDay = d.dayKey === dayKey;
         const isSameHour = d.hourKey === hourKey;
         tx.update(entryRef, {
           displayName: String(params.senderName || d.displayName || 'Alpha Gifter').slice(0, 128),
           avatar: sanitizeAvatarString(params.senderAvatar || d.avatar || '').slice(0, 2048),
           weekKey,
+          dayKey,
           hourKey,
           sentGiftCoins: Number(d.sentGiftCoins || 0) + giftCoins,
           sentGiftsCount: Number(d.sentGiftsCount || 0) + 1,
           weeklySentGiftCoins: (isSameWeek ? Number(d.weeklySentGiftCoins || 0) : 0) + giftCoins,
           weeklySentGiftsCount: (isSameWeek ? Number(d.weeklySentGiftsCount || 0) : 0) + 1,
+          dailySentGiftCoins: (isSameDay ? Number(d.dailySentGiftCoins || 0) : 0) + giftCoins,
+          dailySentGiftsCount: (isSameDay ? Number(d.dailySentGiftsCount || 0) : 0) + 1,
           hourlySentGiftCoins: (isSameHour ? Number(d.hourlySentGiftCoins || 0) : 0) + giftCoins,
           hourlySentGiftsCount: (isSameHour ? Number(d.hourlySentGiftsCount || 0) : 0) + 1,
           updatedAt: nowIso,
@@ -811,10 +915,11 @@ export async function recordLeaderboardGiftSent(params: {
           username: 'alpha_gifter',
           avatar: sanitizeAvatarString(params.senderAvatar || '').slice(0, 2048),
           countryFlag: '🇵🇰',
-          level: 1,
+          level: 0,
           vipTier: 0,
           monthKey,
           weekKey,
+          dayKey,
           hourKey,
           receivedGiftCoins: 0,
           receivedDiamonds: 0,
@@ -826,6 +931,9 @@ export async function recordLeaderboardGiftSent(params: {
           weeklyGiftsCount: 0,
           weeklyTimeSpentMinutes: 0,
           weeklyScore: 0,
+          dailyGiftCoins: 0,
+          dailyDiamonds: 0,
+          dailyGiftsCount: 0,
           hourlyGiftCoins: 0,
           hourlyDiamonds: 0,
           hourlyGiftsCount: 0,
@@ -833,6 +941,8 @@ export async function recordLeaderboardGiftSent(params: {
           sentGiftsCount: 1,
           weeklySentGiftCoins: giftCoins,
           weeklySentGiftsCount: 1,
+          dailySentGiftCoins: giftCoins,
+          dailySentGiftsCount: 1,
           hourlySentGiftCoins: giftCoins,
           hourlySentGiftsCount: 1,
           isRealUser: true,
@@ -958,14 +1068,21 @@ export interface RankedLeaderboardEntry extends LeaderboardEntry {
   displayScore: number;
 }
 
+/**
+ * Authoritative Real-Time Global Ranking Engine (Top 100).
+ * Uses Firestore `leaderboardMonths/{monthKey}/entries` as the SINGLE source of truth
+ * so EVERY user across Party Rooms, Live Streams, Home, and Profile sees the EXACT SAME
+ * real-time rankings (#1 to #100) for Hourly, Daily, Weekly, and Monthly (Hosts & Gifters).
+ */
 export function buildMergedLeaderboardList(options: {
   firestoreEntries: LeaderboardEntry[];
-  localOverrides: Record<string, LeaderboardEntry>;
+  localOverrides?: Record<string, LeaderboardEntry>;
   currentUser: User;
   activeUid?: string | null;
   allRealUsers?: User[];
   monthKey: string;
   currentWeekKey: string;
+  currentDayKey?: string;
   currentHourKey?: string;
   scope: LeaderboardScope;
   role?: LeaderboardRole;
@@ -979,213 +1096,74 @@ export function buildMergedLeaderboardList(options: {
 } {
   const {
     firestoreEntries,
-    localOverrides,
     currentUser,
     activeUid,
     allRealUsers = [],
     monthKey,
     currentWeekKey,
+    currentDayKey = getCurrentDayKey(),
     currentHourKey = getCurrentHourKey(),
     scope,
     role = 'hosts',
-    metric,
     isCurrentMonth,
   } = options;
 
-  const byUid = new Map<string, LeaderboardEntry>();
-
-  // 0. Seed all real registered users so EVERY user is visible in the rankings
-  if (isCurrentMonth && Array.isArray(allRealUsers)) {
-    allRealUsers.forEach((u) => {
-      if (!u?.id) return;
-      byUid.set(u.id, {
-        uid: u.id,
-        uniqueId: u.uniqueId || `AM_${u.id.slice(0, 6).toUpperCase()}`,
-        displayName: u.displayName || 'Alpha User',
-        username: u.username || 'user',
-        avatar: sanitizeAvatarString(u.avatar || ''),
-        countryFlag: u.countryFlag || '🇵🇰',
-        level: Number(u.level || 0),
-        vipTier: Number(u.vipTier || 0),
-        monthKey,
-        weekKey: currentWeekKey,
-        hourKey: currentHourKey,
-        receivedGiftCoins: 0,
-        receivedDiamonds: Number(u.diamonds || 0),
-        giftsCount: 0,
-        timeSpentMinutes: 0,
-        score: 0,
-        weeklyGiftCoins: 0,
-        weeklyDiamonds: 0,
-        weeklyGiftsCount: 0,
-        weeklyTimeSpentMinutes: 0,
-        weeklyScore: 0,
-        hourlyGiftCoins: 0,
-        hourlyDiamonds: 0,
-        hourlyGiftsCount: 0,
-        sentGiftCoins: Number(u.totalCoinsSpent || 0),
-        sentGiftsCount: 0,
-        weeklySentGiftCoins: 0,
-        weeklySentGiftsCount: 0,
-        hourlySentGiftCoins: 0,
-        hourlySentGiftsCount: 0,
-        equippedBadgeIds: Array.isArray(u.equippedBadgeIds) ? u.equippedBadgeIds.slice(0, 3) : [],
-        isRealUser: true,
-        updatedAt: new Date().toISOString(),
-        updatedAtMs: 0,
-      });
-    });
+  // Read-only profile enrichment map (NEVER alters gifting coins, diamonds, or rank order!)
+  const profileByUid = new Map<string, User>();
+  if (Array.isArray(allRealUsers)) {
+    for (const u of allRealUsers) {
+      if (u?.id) profileByUid.set(u.id, u);
+    }
   }
-
-  // 1. Seed persisted local overrides for this month (real active user / received & sent gifts)
-  Object.values(localOverrides || {}).forEach((loc) => {
-    if (!loc?.uid || loc.uid.startsWith('lb_member_')) return;
-    const prev = byUid.get(loc.uid);
-    if (!prev) {
-      byUid.set(loc.uid, loc);
-    } else {
-      byUid.set(loc.uid, {
-        ...prev,
-        ...loc,
-        receivedGiftCoins: Math.max(prev.receivedGiftCoins || 0, loc.receivedGiftCoins || 0),
-        sentGiftCoins: Math.max(prev.sentGiftCoins || 0, loc.sentGiftCoins || 0),
-        timeSpentMinutes: Math.max(prev.timeSpentMinutes || 0, loc.timeSpentMinutes || 0),
-      });
-    }
-  });
-
-  // 2. Overlay real-time Firestore entries (authoritative server data for real users)
-  firestoreEntries.forEach((fsItem) => {
-    if (!fsItem?.uid) return;
-    const prev = byUid.get(fsItem.uid);
-    if (!prev) {
-      byUid.set(fsItem.uid, { ...fsItem, isRealUser: true });
-    } else {
-      const useLocalHigher = (prev.updatedAtMs || 0) > (fsItem.updatedAtMs || 0);
-      const giftCoins = useLocalHigher
-        ? Math.max(fsItem.receivedGiftCoins || 0, prev.receivedGiftCoins || 0)
-        : fsItem.receivedGiftCoins || 0;
-      const mins = useLocalHigher
-        ? Math.max(fsItem.timeSpentMinutes || 0, prev.timeSpentMinutes || 0)
-        : fsItem.timeSpentMinutes || 0;
-      const weeklyGiftCoins =
-        fsItem.weekKey === currentWeekKey
-          ? useLocalHigher
-            ? Math.max(fsItem.weeklyGiftCoins || 0, prev.weeklyGiftCoins || 0)
-            : fsItem.weeklyGiftCoins || 0
-          : 0;
-      const weeklyMins =
-        fsItem.weekKey === currentWeekKey
-          ? useLocalHigher
-            ? Math.max(fsItem.weeklyTimeSpentMinutes || 0, prev.weeklyTimeSpentMinutes || 0)
-            : fsItem.weeklyTimeSpentMinutes || 0
-          : 0;
-      const hourlyGiftCoins =
-        fsItem.hourKey === currentHourKey
-          ? useLocalHigher
-            ? Math.max(fsItem.hourlyGiftCoins || 0, prev.hourlyGiftCoins || 0)
-            : fsItem.hourlyGiftCoins || 0
-          : prev.hourKey === currentHourKey
-          ? prev.hourlyGiftCoins || 0
-          : 0;
-
-      const sentGiftCoins = Math.max(fsItem.sentGiftCoins || 0, prev.sentGiftCoins || 0);
-      const weeklySentGiftCoins =
-        fsItem.weekKey === currentWeekKey
-          ? useLocalHigher
-            ? Math.max(fsItem.weeklySentGiftCoins || 0, prev.weeklySentGiftCoins || 0)
-            : fsItem.weeklySentGiftCoins || 0
-          : prev.weekKey === currentWeekKey
-          ? prev.weeklySentGiftCoins || 0
-          : 0;
-      const hourlySentGiftCoins =
-        fsItem.hourKey === currentHourKey
-          ? useLocalHigher
-            ? Math.max(fsItem.hourlySentGiftCoins || 0, prev.hourlySentGiftCoins || 0)
-            : fsItem.hourlySentGiftCoins || 0
-          : prev.hourKey === currentHourKey
-          ? prev.hourlySentGiftCoins || 0
-          : 0;
-
-      byUid.set(fsItem.uid, {
-        ...prev,
-        ...fsItem,
-        receivedGiftCoins: giftCoins,
-        timeSpentMinutes: mins,
-        score: computeLeaderboardScore(giftCoins, mins),
-        weeklyGiftCoins,
-        weeklyTimeSpentMinutes: weeklyMins,
-        weeklyScore: computeLeaderboardScore(weeklyGiftCoins, weeklyMins),
-        hourlyGiftCoins,
-        sentGiftCoins,
-        weeklySentGiftCoins,
-        hourlySentGiftCoins,
-        isRealUser: true,
-      });
-    }
-  });
-
-  // 3. Ensure current authenticated user always has an entry in the active month
   const resolvedMyUid = String(activeUid || currentUser.id || '').trim();
-  if (isCurrentMonth && resolvedMyUid) {
-    const existingMe = byUid.get(resolvedMyUid);
-    if (!existingMe) {
-      byUid.set(resolvedMyUid, {
-        uid: resolvedMyUid,
-        uniqueId: currentUser.uniqueId || 'AM_000001',
-        displayName: currentUser.displayName || 'You',
-        username: currentUser.username || 'you',
-        avatar: sanitizeAvatarString(currentUser.avatar || ''),
-        countryFlag: currentUser.countryFlag || '🇵🇰',
-        level: Number(currentUser.level || 0),
-        vipTier: Number(currentUser.vipTier || 0),
-        monthKey,
-        weekKey: currentWeekKey,
-        hourKey: currentHourKey,
-        receivedGiftCoins: 0,
-        receivedDiamonds: Number(currentUser.diamonds || 0),
-        giftsCount: 0,
-        timeSpentMinutes: 0,
-        score: 0,
-        weeklyGiftCoins: 0,
-        weeklyDiamonds: 0,
-        weeklyGiftsCount: 0,
-        weeklyTimeSpentMinutes: 0,
-        weeklyScore: 0,
-        hourlyGiftCoins: 0,
-        hourlyDiamonds: 0,
-        hourlyGiftsCount: 0,
-        sentGiftCoins: Number(currentUser.totalCoinsSpent || 0),
-        sentGiftsCount: 0,
-        weeklySentGiftCoins: 0,
-        weeklySentGiftsCount: 0,
-        hourlySentGiftCoins: 0,
-        hourlySentGiftsCount: 0,
-        equippedBadgeIds: Array.isArray(currentUser.equippedBadgeIds)
-          ? currentUser.equippedBadgeIds.slice(0, 3)
-          : [],
+  if (resolvedMyUid) {
+    profileByUid.set(resolvedMyUid, currentUser);
+  }
+
+  // Deduplicate authoritative Firestore entries by UID
+  const byUid = new Map<string, LeaderboardEntry>();
+  for (const fsItem of firestoreEntries || []) {
+    if (!fsItem?.uid || fsItem.uid.startsWith('lb_member_')) continue;
+    const prev = byUid.get(fsItem.uid);
+    if (!prev || (fsItem.updatedAtMs || 0) >= (prev.updatedAtMs || 0)) {
+      const profile = profileByUid.get(fsItem.uid);
+      byUid.set(fsItem.uid, {
+        ...fsItem,
+        displayName:
+          (profile?.displayName && profile.displayName.trim()) ||
+          fsItem.displayName ||
+          'Alpha User',
+        username:
+          (profile?.username && profile.username.trim()) ||
+          fsItem.username ||
+          'alpha',
+        uniqueId: profile?.uniqueId || fsItem.uniqueId || `AM_${fsItem.uid.slice(0, 6).toUpperCase()}`,
+        avatar: sanitizeAvatarString(profile?.avatar || fsItem.avatar || ''),
+        countryFlag: profile?.countryFlag || fsItem.countryFlag || '🇵🇰',
+        level:
+          typeof profile?.level === 'number'
+            ? Math.max(0, profile.level)
+            : Math.max(0, Number(fsItem.level || 0)),
+        vipTier:
+          typeof profile?.vipTier === 'number'
+            ? Math.max(0, profile.vipTier)
+            : Math.max(0, Number(fsItem.vipTier || 0)),
+        equippedBadgeIds:
+          Array.isArray(profile?.equippedBadgeIds) && profile.equippedBadgeIds.length > 0
+            ? profile.equippedBadgeIds.slice(0, 3)
+            : Array.isArray(fsItem.equippedBadgeIds)
+              ? fsItem.equippedBadgeIds.slice(0, 3)
+              : [],
         isRealUser: true,
-        updatedAt: new Date().toISOString(),
-        updatedAtMs: Date.now(),
-      });
-    } else {
-      byUid.set(resolvedMyUid, {
-        ...existingMe,
-        displayName: currentUser.displayName || existingMe.displayName,
-        avatar: sanitizeAvatarString(currentUser.avatar || existingMe.avatar || ''),
-        level: Math.max(Number(currentUser.level || 0), Number(existingMe.level || 0)),
-        vipTier: Math.max(Number(currentUser.vipTier || 0), Number(existingMe.vipTier || 0)),
-        sentGiftCoins: Math.max(
-          Number(existingMe.sentGiftCoins || 0),
-          Number(currentUser.totalCoinsSpent || 0)
-        ),
       });
     }
   }
 
-  // 4. Compute display metrics for active role (Hosts vs Gifters) & scope (Hourly / Weekly / Monthly)
-  const rawList = Array.from(byUid.values()).map((entry) => {
+  // Compute exact gifting metrics for active role (Hosts = received, Gifters = sent) & scope
+  const candidates: RankedLeaderboardEntry[] = [];
+  for (const entry of byUid.values()) {
     const weeklyActive = !isCurrentMonth || entry.weekKey === currentWeekKey;
+    const dailyActive = !isCurrentMonth || entry.dayKey === currentDayKey;
     const hourlyActive = !isCurrentMonth || entry.hourKey === currentHourKey;
 
     let displayGiftsCoins = 0;
@@ -1195,92 +1173,145 @@ export function buildMergedLeaderboardList(options: {
     if (role === 'gifters') {
       if (scope === 'hourly') {
         displayGiftsCoins = hourlyActive ? Number(entry.hourlySentGiftCoins || 0) : 0;
+      } else if (scope === 'daily') {
+        displayGiftsCoins = dailyActive ? Number(entry.dailySentGiftCoins || 0) : 0;
       } else if (scope === 'weekly') {
         displayGiftsCoins = weeklyActive ? Number(entry.weeklySentGiftCoins || 0) : 0;
       } else {
         displayGiftsCoins = Number(entry.sentGiftCoins || 0);
       }
       displayDiamonds = 0;
-      displayTimeMinutes =
-        scope === 'weekly'
-          ? weeklyActive
-            ? entry.weeklyTimeSpentMinutes
-            : 0
-          : scope === 'hourly'
-          ? 0
-          : entry.timeSpentMinutes;
+      displayTimeMinutes = 0;
     } else {
-      // Hosts ranking (received gifts & earnings)
+      // Hosts ranking (most gifted hosts / received gift coins)
       if (scope === 'hourly') {
         displayGiftsCoins = hourlyActive ? Number(entry.hourlyGiftCoins || 0) : 0;
         displayDiamonds = hourlyActive ? Number(entry.hourlyDiamonds || 0) : 0;
-        displayTimeMinutes = 0;
+      } else if (scope === 'daily') {
+        displayGiftsCoins = dailyActive ? Number(entry.dailyGiftCoins || 0) : 0;
+        displayDiamonds = dailyActive ? Number(entry.dailyDiamonds || 0) : 0;
       } else if (scope === 'weekly') {
-        displayGiftsCoins = weeklyActive ? entry.weeklyGiftCoins : 0;
-        displayDiamonds = weeklyActive ? entry.weeklyDiamonds : 0;
-        displayTimeMinutes = weeklyActive ? entry.weeklyTimeSpentMinutes : 0;
+        displayGiftsCoins = weeklyActive ? Number(entry.weeklyGiftCoins || 0) : 0;
+        displayDiamonds = weeklyActive ? Number(entry.weeklyDiamonds || 0) : 0;
       } else {
-        displayGiftsCoins = entry.receivedGiftCoins;
-        displayDiamonds = entry.receivedDiamonds;
-        displayTimeMinutes = entry.timeSpentMinutes;
+        displayGiftsCoins = Number(entry.receivedGiftCoins || 0);
+        displayDiamonds = Number(entry.receivedDiamonds || 0);
       }
+      displayTimeMinutes =
+        scope === 'weekly'
+          ? weeklyActive
+            ? Number(entry.weeklyTimeSpentMinutes || 0)
+            : 0
+          : scope === 'global'
+            ? Number(entry.timeSpentMinutes || 0)
+            : 0;
     }
 
-    const displayScore =
-      role === 'gifters' || scope === 'hourly'
-        ? displayGiftsCoins
-        : computeLeaderboardScore(displayGiftsCoins, displayTimeMinutes);
+    // Only include users with real recorded gifting activity in this timeframe
+    if (displayGiftsCoins <= 0) continue;
 
-    return {
+    candidates.push({
       ...entry,
       rank: 0,
       displayGiftsCoins,
       displayDiamonds,
       displayTimeMinutes,
-      displayScore,
-    };
-  });
+      displayScore: displayGiftsCoins,
+    });
+  }
 
-  // 5. Sort deterministically by selected role & metric
-  rawList.sort((a, b) => {
-    if (role === 'gifters' || scope === 'hourly' || metric === 'gifts') {
-      if (b.displayGiftsCoins !== a.displayGiftsCoins) {
-        return b.displayGiftsCoins - a.displayGiftsCoins;
-      }
-    } else if (metric === 'time') {
-      if (b.displayTimeMinutes !== a.displayTimeMinutes) {
-        return b.displayTimeMinutes - a.displayTimeMinutes;
-      }
-    }
-    if (b.displayScore !== a.displayScore) {
-      return b.displayScore - a.displayScore;
-    }
+  // Deterministic global sort — 100% IDENTICAL across every single user & device
+  candidates.sort((a, b) => {
     if (b.displayGiftsCoins !== a.displayGiftsCoins) {
       return b.displayGiftsCoins - a.displayGiftsCoins;
     }
-    if (b.level !== a.level) {
-      return b.level - a.level;
+    if (b.displayDiamonds !== a.displayDiamonds) {
+      return b.displayDiamonds - a.displayDiamonds;
     }
-    return a.displayName.localeCompare(b.displayName);
+    if ((a.updatedAtMs || 0) !== (b.updatedAtMs || 0)) {
+      return (a.updatedAtMs || 0) - (b.updatedAtMs || 0);
+    }
+    return a.uid.localeCompare(b.uid);
   });
+
+  // Top 100 globally
+  const top100 = candidates.slice(0, 100);
 
   let myRank: number | null = null;
   let myEntry: RankedLeaderboardEntry | null = null;
 
-  const ranked = rawList.map((entry, idx) => {
+  const ranked = top100.map((entry, idx) => {
     const withRank: RankedLeaderboardEntry = {
       ...entry,
       rank: idx + 1,
     };
-    if (
-      resolvedMyUid &&
-      (entry.uid === resolvedMyUid || entry.uid === currentUser.id)
-    ) {
+    if (resolvedMyUid && (entry.uid === resolvedMyUid || entry.uid === currentUser.id)) {
       myRank = idx + 1;
       myEntry = withRank;
     }
     return withRank;
   });
+
+  // If current user isn't in Top 100 yet, still show their accurate 0-coin status in the sticky footer
+  if (!myEntry && isCurrentMonth && resolvedMyUid) {
+    const fullIdx = candidates.findIndex(
+      (e) => e.uid === resolvedMyUid || e.uid === currentUser.id
+    );
+    if (fullIdx >= 0) {
+      myRank = fullIdx + 1;
+      myEntry = { ...candidates[fullIdx], rank: fullIdx + 1 };
+    } else {
+      myEntry = {
+        uid: resolvedMyUid,
+        uniqueId: currentUser.uniqueId || `AM_${resolvedMyUid.slice(0, 6).toUpperCase()}`,
+        displayName: currentUser.displayName || 'You',
+        username: currentUser.username || 'you',
+        avatar: sanitizeAvatarString(currentUser.avatar || ''),
+        countryFlag: currentUser.countryFlag || '🇵🇰',
+        level: Number(currentUser.level || 0),
+        vipTier: Number(currentUser.vipTier || 0),
+        monthKey,
+        weekKey: currentWeekKey,
+        dayKey: currentDayKey,
+        hourKey: currentHourKey,
+        receivedGiftCoins: 0,
+        receivedDiamonds: 0,
+        giftsCount: 0,
+        timeSpentMinutes: 0,
+        score: 0,
+        weeklyGiftCoins: 0,
+        weeklyDiamonds: 0,
+        weeklyGiftsCount: 0,
+        weeklyTimeSpentMinutes: 0,
+        weeklyScore: 0,
+        dailyGiftCoins: 0,
+        dailyDiamonds: 0,
+        dailyGiftsCount: 0,
+        hourlyGiftCoins: 0,
+        hourlyDiamonds: 0,
+        hourlyGiftsCount: 0,
+        sentGiftCoins: 0,
+        sentGiftsCount: 0,
+        weeklySentGiftCoins: 0,
+        weeklySentGiftsCount: 0,
+        dailySentGiftCoins: 0,
+        dailySentGiftsCount: 0,
+        hourlySentGiftCoins: 0,
+        hourlySentGiftsCount: 0,
+        equippedBadgeIds: Array.isArray(currentUser.equippedBadgeIds)
+          ? currentUser.equippedBadgeIds.slice(0, 3)
+          : [],
+        isRealUser: true,
+        updatedAt: new Date().toISOString(),
+        updatedAtMs: 0,
+        rank: 0,
+        displayGiftsCoins: 0,
+        displayDiamonds: 0,
+        displayTimeMinutes: 0,
+        displayScore: 0,
+      };
+    }
+  }
 
   return {
     ranked,

@@ -8,7 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 const packageJson = JSON.parse(
   fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf8')
 );
-const APP_VERSION: string = String(packageJson.version || '1.5.2');
+const APP_VERSION: string = String(packageJson.version || '1.5.3');
 const APP_VERSION_CODE = (() => {
   try {
     const gradle = fs.readFileSync(
@@ -20,7 +20,7 @@ const APP_VERSION_CODE = (() => {
   } catch {
     // Fallback if android directory is absent
   }
-  return 17;
+  return 18;
 })();
 
 function emitVersionManifestPlugin(): Plugin {

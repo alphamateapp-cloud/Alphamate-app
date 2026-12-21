@@ -152,7 +152,7 @@ export const FactoryResetModule: React.FC<FactoryResetModuleProps> = ({
             <li>• User Levels, XP &amp; Total Coins Spent → <strong>0</strong></li>
             <li>• VIP &amp; Super VIP (SVIP) Tiers &amp; Expiry → <strong>0 / Inactive</strong></li>
             <li>• All User Badges &amp; Badge Stats Progress → <strong>Cleared / 0</strong></li>
-            <li>• Active Monthly/Weekly Leaderboards → <strong>Cleared</strong></li>
+            <li>• Overall Global Ranking System (Hourly, Daily, Weekly &amp; Monthly — Hosts &amp; Gifters, Party &amp; Live) → <strong>Cleared / 0</strong></li>
             {resetAgencyCoinStores && (
               <li>• Coin Store / Official Agency Coin Stock Balances → <strong>0</strong></li>
             )}

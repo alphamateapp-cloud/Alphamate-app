@@ -2569,7 +2569,9 @@ class RealtimeSfuStreamingEngine {
         onReconnectNeeded: () => this.reconnectHostBroadcast(streamId),
       });
       this.setBroadcastState(streamId, { isVideoOn, isMicOn });
-      this.startLiveStreamHeartbeat(streamId);
+      if (!isGuestPublisher) {
+        this.startLiveStreamHeartbeat(streamId);
+      }
 
       return {
         stream,

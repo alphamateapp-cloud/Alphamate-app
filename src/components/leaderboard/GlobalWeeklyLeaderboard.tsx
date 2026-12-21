@@ -17,20 +17,21 @@ import {
 import { useApp } from '../../context/AppContext';
 import { PullToRefresh, RefreshScopeButton } from '../common/PullToRefresh';
 import {
-  LeaderboardMetric,
   LeaderboardMonthView,
   LeaderboardRole,
   LeaderboardScope,
 } from '../../types';
 import {
   buildMergedLeaderboardList,
-  formatDurationMinutes,
+  formatDayLabel,
   formatHourLabel,
   formatMonthLabel,
   formatWeekLabel,
+  getCountdownUntilDayReset,
   getCountdownUntilHourReset,
   getCountdownUntilMonthReset,
   getCountdownUntilWeekReset,
+  getCurrentDayKey,
   getCurrentHourKey,
   RankedLeaderboardEntry,
 } from '../../services/leaderboardService';
@@ -124,39 +125,46 @@ export const LeaderboardSpotlightCard: React.FC<{
     leaderboardMonthKey,
     leaderboardWeekKey,
     firestoreLeaderboardEntries,
-    localLeaderboardOverrides,
     openLeaderboard,
     userHistoricalStats,
   } = useApp();
 
   const [scope, setScope] = useState<LeaderboardScope>('hourly');
   const [role, setRole] = useState<LeaderboardRole>('hosts');
-  const currentHourKey = getCurrentHourKey();
+  const [clockTick, setClockTick] = useState<number>(0);
+
+  useEffect(() => {
+    const timer = setInterval(() => setClockTick((t) => t + 1), 30_000);
+    return () => clearInterval(timer);
+  }, []);
+
+  const currentDayKey = useMemo(() => getCurrentDayKey(), [clockTick]);
+  const currentHourKey = useMemo(() => getCurrentHourKey(), [clockTick]);
 
   const { ranked, totalUsers, myRank, myEntry } = useMemo(
     () =>
       buildMergedLeaderboardList({
         firestoreEntries: firestoreLeaderboardEntries,
-        localOverrides: localLeaderboardOverrides,
         currentUser,
         activeUid: firebaseUser?.uid || currentUser.id,
         allRealUsers: realUsers,
         monthKey: leaderboardMonthKey,
         currentWeekKey: leaderboardWeekKey,
+        currentDayKey,
         currentHourKey,
         scope,
         role,
-        metric: 'overall',
+        metric: 'gifts',
         isCurrentMonth: true,
       }),
     [
       firestoreLeaderboardEntries,
-      localLeaderboardOverrides,
       currentUser,
       firebaseUser?.uid,
       realUsers,
       leaderboardMonthKey,
       leaderboardWeekKey,
+      currentDayKey,
       currentHourKey,
       scope,
       role,
@@ -167,13 +175,24 @@ export const LeaderboardSpotlightCard: React.FC<{
   const resetInfo =
     scope === 'hourly'
       ? getCountdownUntilHourReset()
+      : scope === 'daily'
+      ? getCountdownUntilDayReset()
       : scope === 'weekly'
       ? getCountdownUntilWeekReset()
       : getCountdownUntilMonthReset();
 
+  const scopeTitle =
+    scope === 'hourly'
+      ? 'Hourly'
+      : scope === 'daily'
+      ? 'Daily'
+      : scope === 'weekly'
+      ? 'Weekly'
+      : 'Monthly';
+
   return (
     <section
-      aria-label="Hourly Weekly Monthly Host and Gifter Leaderboard"
+      aria-label="Global Real-Time Top 100 Host and Gifter Leaderboard"
       className={variant === 'home' ? 'px-4 pt-2 pb-1' : 'px-4 mt-3.5'}
     >
       <div className="rounded-3xl bg-gradient-to-b from-[#170F30] to-[#110A23] border border-[#A855F7]/25 p-3.5 shadow-xl shadow-black/40">
@@ -183,14 +202,15 @@ export const LeaderboardSpotlightCard: React.FC<{
             <div className="flex items-center gap-1.5">
               <Trophy className="w-4 h-4 text-amber-400 shrink-0" />
               <h2 className="text-xs sm:text-sm font-black tracking-tight text-white truncate">
-                {role === 'hosts' ? 'Top Hosts' : 'Top Gifters'} ·{' '}
-                {scope === 'hourly' ? 'Hourly' : scope === 'weekly' ? 'Weekly' : 'Monthly'}
+                {role === 'hosts' ? 'Top Hosts' : 'Top Gifters'} · {scopeTitle}
               </h2>
             </div>
             <p className="text-[10.5px] text-zinc-400 mt-0.5 tabular-nums truncate">
-              {totalUsers} users ·{' '}
+              Live Top {Math.max(totalUsers, 100)} ·{' '}
               {scope === 'hourly'
                 ? `${formatHourLabel(currentHourKey)} · Resets in ${resetInfo.formatted}`
+                : scope === 'daily'
+                ? `${formatDayLabel(currentDayKey)} · Resets in ${resetInfo.formatted}`
                 : scope === 'weekly'
                 ? `${formatWeekLabel(leaderboardWeekKey)} · Resets in ${resetInfo.formatted}`
                 : `${formatMonthLabel(leaderboardMonthKey)} · Resets in ${resetInfo.formatted}`}
@@ -224,11 +244,12 @@ export const LeaderboardSpotlightCard: React.FC<{
           </div>
         </div>
 
-        {/* Hourly / Weekly / Monthly Scope Toggle */}
-        <div className="grid grid-cols-3 gap-1 rounded-xl bg-[#0B0716] border border-white/10 p-0.5 mb-2.5">
+        {/* Hourly / Daily / Weekly / Monthly Scope Toggle */}
+        <div className="grid grid-cols-4 gap-1 rounded-xl bg-[#0B0716] border border-white/10 p-0.5 mb-2.5">
           {(
             [
               { id: 'hourly', label: 'Hourly' },
+              { id: 'daily', label: 'Daily' },
               { id: 'weekly', label: 'Weekly' },
               { id: 'global', label: 'Monthly' },
             ] as const
@@ -249,88 +270,101 @@ export const LeaderboardSpotlightCard: React.FC<{
         </div>
 
         {/* Top 3 Preview Rows */}
-        <div className="space-y-2">
-          {topThree.map((entry, idx) => {
-            const medalColors =
-              idx === 0
-                ? 'bg-amber-400/15 text-amber-300 border-amber-400/35'
-                : idx === 1
-                ? 'bg-zinc-300/15 text-zinc-200 border-zinc-300/30'
-                : 'bg-orange-400/15 text-orange-300 border-orange-400/30';
+        {topThree.length === 0 ? (
+          <button
+            type="button"
+            onClick={() => openLeaderboard(scope)}
+            className="w-full py-5 px-3 rounded-2xl bg-[#0D081B]/80 border border-white/5 text-center cursor-pointer hover:border-[#A855F7]/30 transition-colors"
+          >
+            <Trophy className="w-6 h-6 text-amber-400/70 mx-auto mb-1" />
+            <p className="text-xs font-bold text-white">No gifts recorded yet ({scopeTitle})</p>
+            <p className="text-[10.5px] text-zinc-400 mt-0.5">
+              Send a gift in Live or Party to claim Global Rank #1
+            </p>
+          </button>
+        ) : (
+          <div className="space-y-2">
+            {topThree.map((entry, idx) => {
+              const medalColors =
+                idx === 0
+                  ? 'bg-amber-400/15 text-amber-300 border-amber-400/35'
+                  : idx === 1
+                  ? 'bg-zinc-300/15 text-zinc-200 border-zinc-300/30'
+                  : 'bg-orange-400/15 text-orange-300 border-orange-400/30';
 
-            return (
-              <button
-                key={entry.uid}
-                type="button"
-                onClick={() => openLeaderboard(scope)}
-                className="w-full min-h-[52px] px-2.5 py-2 rounded-2xl bg-[#0D081B]/80 hover:bg-[#1C1238] border border-white/5 hover:border-[#A855F7]/30 flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer"
-              >
-                <div className="flex items-center gap-2.5 min-w-0">
-                  <span
-                    className={`w-6 h-6 rounded-lg border text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums ${medalColors}`}
-                  >
-                    {idx + 1}
-                  </span>
-                  <LeaderboardAvatar
-                    name={entry.displayName}
-                    avatar={entry.avatar}
-                    uid={entry.uid}
-                    sizeClass="w-8 h-8"
-                    textClass="text-[11px]"
-                    ringClass={
-                      idx === 0
-                        ? 'border-2 border-amber-400'
-                        : 'border border-white/15'
-                    }
-                  />
-                  <div className="min-w-0">
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold text-white truncate">
-                        {entry.displayName}
-                      </span>
-                      <UserBadgeStrip
-                        badgeIds={
-                          entry.uid === (firebaseUser?.uid || currentUser.id)
-                            ? userHistoricalStats.equippedBadgeIds
-                            : entry.equippedBadgeIds
-                        }
-                        earnedBadges={
-                          entry.uid === (firebaseUser?.uid || currentUser.id)
-                            ? userHistoricalStats.earnedBadges
-                            : undefined
-                        }
-                        size="xs"
-                      />
-                      {entry.countryFlag && (
-                        <span className="text-[11px] shrink-0">{entry.countryFlag}</span>
-                      )}
+              return (
+                <button
+                  key={entry.uid}
+                  type="button"
+                  onClick={() => openLeaderboard(scope)}
+                  className="w-full min-h-[52px] px-2.5 py-2 rounded-2xl bg-[#0D081B]/80 hover:bg-[#1C1238] border border-white/5 hover:border-[#A855F7]/30 flex items-center justify-between gap-2.5 text-left transition-colors cursor-pointer"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className={`w-6 h-6 rounded-lg border text-[11px] font-black flex items-center justify-center shrink-0 tabular-nums ${medalColors}`}
+                    >
+                      {idx + 1}
+                    </span>
+                    <LeaderboardAvatar
+                      name={entry.displayName}
+                      avatar={entry.avatar}
+                      uid={entry.uid}
+                      sizeClass="w-8 h-8"
+                      textClass="text-[11px]"
+                      ringClass={
+                        idx === 0
+                          ? 'border-2 border-amber-400'
+                          : 'border border-white/15'
+                      }
+                    />
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-white truncate">
+                          {entry.displayName}
+                        </span>
+                        <UserBadgeStrip
+                          badgeIds={
+                            entry.uid === (firebaseUser?.uid || currentUser.id)
+                              ? userHistoricalStats.equippedBadgeIds
+                              : entry.equippedBadgeIds
+                          }
+                          earnedBadges={
+                            entry.uid === (firebaseUser?.uid || currentUser.id)
+                              ? userHistoricalStats.earnedBadges
+                              : undefined
+                          }
+                          size="xs"
+                        />
+                        {entry.countryFlag && (
+                          <span className="text-[11px] shrink-0">{entry.countryFlag}</span>
+                        )}
+                      </div>
+                      <p className="text-[10px] text-zinc-400 tabular-nums truncate">
+                        {role === 'hosts' ? 'Received' : 'Gifted'} · Lv.{entry.level}
+                        {entry.vipTier > 0 ? ` · VIP ${entry.vipTier}` : ''}
+                      </p>
                     </div>
-                    <p className="text-[10px] text-zinc-400 tabular-nums truncate">
-                      {formatCompactNumber(entry.displayGiftsCoins)} gifts ·{' '}
-                      {formatDurationMinutes(entry.displayTimeMinutes)} active
-                    </p>
                   </div>
-                </div>
 
-                <div className="text-right shrink-0">
-                  <div className="text-xs font-black text-amber-300 tabular-nums">
-                    {formatCompactNumber(entry.displayScore)}
+                  <div className="text-right shrink-0">
+                    <div className="text-xs font-black text-amber-300 tabular-nums">
+                      {formatCompactNumber(entry.displayGiftsCoins)}
+                    </div>
+                    <div className="text-[9.5px] text-zinc-500 font-semibold">coins</div>
                   </div>
-                  <div className="text-[9.5px] text-zinc-500 font-semibold">pts</div>
-                </div>
-              </button>
-            );
-          })}
-        </div>
+                </button>
+              );
+            })}
+          </div>
+        )}
 
-        {/* Your Rank + Open Full Top 100+ Button */}
+        {/* Your Rank + Open Full Top 100 Button */}
         <div className="mt-2.5 pt-2.5 border-t border-white/10 flex items-center justify-between gap-2">
           <div className="min-w-0">
-            <span className="text-[10.5px] text-zinc-400 block">Your Rank</span>
+            <span className="text-[10.5px] text-zinc-400 block">Your Global Rank</span>
             <span className="text-xs font-black text-white tabular-nums truncate block">
               {myRank ? `#${myRank}` : 'Unranked'} ·{' '}
-              {formatCompactNumber(myEntry?.displayGiftsCoins || 0)} coins ·{' '}
-              {formatDurationMinutes(myEntry?.displayTimeMinutes || 0)}
+              {formatCompactNumber(myEntry?.displayGiftsCoins || 0)} coins
             </span>
           </div>
 
@@ -339,7 +373,7 @@ export const LeaderboardSpotlightCard: React.FC<{
             onClick={() => openLeaderboard(scope)}
             className="min-h-[44px] px-3.5 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] hover:brightness-110 active:scale-[0.98] text-white text-xs font-bold flex items-center gap-1 shrink-0 transition-all cursor-pointer shadow-md shadow-[#7928CA]/30"
           >
-            <span>Top {totalUsers}</span>
+            <span>Top 100</span>
             <ChevronRight className="w-4 h-4" />
           </button>
         </div>
@@ -349,7 +383,7 @@ export const LeaderboardSpotlightCard: React.FC<{
 };
 
 // =========================================================================
-// FULL TOP 100+ INTERACTIVE GLOBAL & WEEKLY LEADERBOARD MODAL
+// FULL TOP 100 REAL-TIME UNIFIED GLOBAL LEADERBOARD MODAL
 // =========================================================================
 
 export const GlobalWeeklyLeaderboardModal: React.FC = () => {
@@ -365,8 +399,6 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
     leaderboardWeekKey,
     firestoreLeaderboardEntries,
     previousMonthLeaderboardEntries,
-    localLeaderboardOverrides,
-    previousMonthLocalOverrides,
     loadPreviousMonthLeaderboard,
     userHistoricalStats,
     refreshScope,
@@ -375,11 +407,10 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
 
   const [scope, setScope] = useState<LeaderboardScope>(leaderboardInitialScope);
   const [role, setRole] = useState<LeaderboardRole>('hosts');
-  const [metric, setMetric] = useState<LeaderboardMetric>('gifts');
   const [monthView, setMonthView] = useState<LeaderboardMonthView>('current');
   const [searchTerm, setSearchTerm] = useState<string>('');
   const [loadingPrevMonth, setLoadingPrevMonth] = useState<boolean>(false);
-  const currentHourKey = getCurrentHourKey();
+  const [clockTick, setClockTick] = useState<number>(0);
 
   const myRowRef = useRef<HTMLDivElement | null>(null);
   const listContainerRef = useRef<HTMLDivElement | null>(null);
@@ -387,8 +418,18 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
   useEffect(() => {
     if (showLeaderboardModal) {
       setScope(leaderboardInitialScope);
+      setMonthView('current');
     }
   }, [showLeaderboardModal, leaderboardInitialScope]);
+
+  useEffect(() => {
+    if (!showLeaderboardModal) return;
+    const timer = setInterval(() => setClockTick((t) => t + 1), 30_000);
+    return () => clearInterval(timer);
+  }, [showLeaderboardModal]);
+
+  const currentDayKey = useMemo(() => getCurrentDayKey(), [clockTick]);
+  const currentHourKey = useMemo(() => getCurrentHourKey(), [clockTick]);
 
   const handleSelectMonthView = async (view: LeaderboardMonthView) => {
     setMonthView(view);
@@ -411,36 +452,31 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
           monthView === 'previous'
             ? previousMonthLeaderboardEntries
             : firestoreLeaderboardEntries,
-        localOverrides:
-          monthView === 'previous'
-            ? previousMonthLocalOverrides
-            : localLeaderboardOverrides,
         currentUser,
         activeUid: firebaseUser?.uid || currentUser.id,
-        allRealUsers: isCurrentMonth ? realUsers : [],
+        allRealUsers: realUsers,
         monthKey: activeMonthKey,
         currentWeekKey: leaderboardWeekKey,
+        currentDayKey,
         currentHourKey,
         scope: monthView === 'previous' ? 'global' : scope,
         role,
-        metric,
+        metric: 'gifts',
         isCurrentMonth,
       }),
     [
       monthView,
       previousMonthLeaderboardEntries,
       firestoreLeaderboardEntries,
-      previousMonthLocalOverrides,
-      localLeaderboardOverrides,
       currentUser,
       firebaseUser?.uid,
       realUsers,
       activeMonthKey,
       leaderboardWeekKey,
+      currentDayKey,
       currentHourKey,
       scope,
       role,
-      metric,
       isCurrentMonth,
     ]
   );
@@ -466,6 +502,8 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
   const resetInfo =
     scope === 'hourly' && isCurrentMonth
       ? getCountdownUntilHourReset()
+      : scope === 'daily' && isCurrentMonth
+      ? getCountdownUntilDayReset()
       : scope === 'weekly' && isCurrentMonth
       ? getCountdownUntilWeekReset()
       : getCountdownUntilMonthReset();
@@ -512,8 +550,8 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Alpha Mate Global and Weekly Leaderboard"
-      className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4"
+      aria-label="Alpha Mate Global Real-Time Top 100 Ranking"
+      className="fixed inset-0 z-[70] bg-black/85 backdrop-blur-md flex items-end sm:items-center justify-center sm:p-4"
     >
       <div className="w-full sm:max-w-xl h-[92dvh] sm:h-[88dvh] rounded-t-3xl sm:rounded-3xl bg-[#0D0919] border border-[#A855F7]/30 shadow-2xl flex flex-col overflow-hidden">
         {/* Top Header */}
@@ -525,16 +563,18 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
               </div>
               <div className="min-w-0">
                 <h2 className="text-base font-black text-white tracking-tight truncate">
-                  Alpha Mate Leaderboard
+                  Global Ranking · Top 100
                 </h2>
                 <p className="text-[11px] text-zinc-400 tabular-nums truncate">
-                  {totalUsers} Ranked Users ·{' '}
+                  Live Real-Time ({totalUsers}/100) ·{' '}
                   {isCurrentMonth
                     ? scope === 'hourly'
                       ? `${formatHourLabel(currentHourKey)} · Resets in ${resetInfo.formatted}`
+                      : scope === 'daily'
+                      ? `${formatDayLabel(currentDayKey)} · Resets in ${resetInfo.formatted}`
                       : scope === 'weekly'
                       ? `${formatWeekLabel(leaderboardWeekKey)} · Resets in ${resetInfo.formatted}`
-                      : `${formatMonthLabel(activeMonthKey)} · Monthly refresh in ${resetInfo.formatted}`
+                      : `${formatMonthLabel(activeMonthKey)} · Resets in ${resetInfo.formatted}`
                     : `${formatMonthLabel(activeMonthKey)} · Past Month Archive`}
                 </p>
               </div>
@@ -553,7 +593,7 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
             </div>
           </div>
 
-          {/* Separate Role Tabs: Hosts (Received Gifts) vs Gifters (Sent Gifts) */}
+          {/* Separate Role Tabs: Top Hosts (Received Gifts) vs Top Gifters (Sent Gifts) */}
           <div className="mt-3 grid grid-cols-2 gap-1.5 rounded-2xl bg-[#090612] border border-white/10 p-1">
             <button
               type="button"
@@ -565,7 +605,7 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
               }`}
             >
               <Crown className="w-3.5 h-3.5" />
-              <span>Hosts Ranking</span>
+              <span>Top Hosts</span>
             </button>
             <button
               type="button"
@@ -577,58 +617,42 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
               }`}
             >
               <Gift className="w-3.5 h-3.5" />
-              <span>Gifters Ranking</span>
+              <span>Top Gifters</span>
             </button>
           </div>
 
-          {/* Timeframe Scope Toggle: Hourly | Weekly | Monthly + Past Month Archive */}
+          {/* Timeframe Scope Toggle: Hourly | Daily | Weekly | Monthly + Past Month Archive */}
           <div className="mt-2 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex-1 min-w-[210px] grid grid-cols-3 rounded-2xl bg-[#090612] border border-white/10 p-1 gap-1">
-              <button
-                type="button"
-                onClick={() => {
-                  setMonthView('current');
-                  setScope('hourly');
-                }}
-                className={`min-h-[36px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                  isCurrentMonth && scope === 'hourly'
-                    ? 'bg-[#2A1752] border border-[#A855F7]/60 text-white shadow-sm'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <Clock className="w-3 h-3" />
-                <span>Hourly</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMonthView('current');
-                  setScope('weekly');
-                }}
-                className={`min-h-[36px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                  isCurrentMonth && scope === 'weekly'
-                    ? 'bg-[#2A1752] border border-[#A855F7]/60 text-white shadow-sm'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <Sparkles className="w-3 h-3" />
-                <span>Weekly</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMonthView('current');
-                  setScope('global');
-                }}
-                className={`min-h-[36px] px-2 rounded-xl text-[11px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
-                  isCurrentMonth && scope === 'global'
-                    ? 'bg-[#2A1752] border border-[#A855F7]/60 text-white shadow-sm'
-                    : 'text-zinc-400 hover:text-white'
-                }`}
-              >
-                <Globe className="w-3 h-3" />
-                <span>Monthly</span>
-              </button>
+            <div className="flex-1 min-w-[230px] grid grid-cols-4 rounded-2xl bg-[#090612] border border-white/10 p-1 gap-1">
+              {(
+                [
+                  { id: 'hourly', label: 'Hourly', icon: Clock },
+                  { id: 'daily', label: 'Daily', icon: Calendar },
+                  { id: 'weekly', label: 'Weekly', icon: Sparkles },
+                  { id: 'global', label: 'Monthly', icon: Globe },
+                ] as const
+              ).map((tab) => {
+                const Icon = tab.icon;
+                const active = isCurrentMonth && scope === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => {
+                      setMonthView('current');
+                      setScope(tab.id);
+                    }}
+                    className={`min-h-[36px] px-1.5 rounded-xl text-[10.5px] font-bold flex items-center justify-center gap-1 transition-all cursor-pointer ${
+                      active
+                        ? 'bg-[#2A1752] border border-[#A855F7]/60 text-white shadow-sm'
+                        : 'text-zinc-400 hover:text-white'
+                    }`}
+                  >
+                    <Icon className="w-3 h-3 shrink-0" />
+                    <span className="truncate">{tab.label}</span>
+                  </button>
+                );
+              })}
             </div>
 
             <button
@@ -638,56 +662,21 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
                   monthView === 'current' ? 'previous' : 'current'
                 )
               }
-              className={`min-h-[40px] px-2.5 rounded-2xl border text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
+              className={`min-h-[38px] px-2.5 rounded-2xl border text-[10.5px] font-bold flex items-center gap-1 transition-colors cursor-pointer shrink-0 ${
                 monthView === 'previous'
                   ? 'bg-amber-400/15 border-amber-400/50 text-amber-300'
                   : 'bg-[#140E27] border-white/10 text-zinc-300 hover:text-white'
               }`}
-              title="Retains up to 1 month of previous rankings"
+              title="View previous month's final rankings"
             >
               <Calendar className="w-3.5 h-3.5" />
               <span>
                 {monthView === 'previous'
-                  ? 'Last Month'
+                  ? 'Current'
                   : formatMonthLabel(leaderboardPreviousMonthKey)}
               </span>
             </button>
           </div>
-
-          {/* Metric Filter Row (for Hosts Weekly/Monthly) */}
-          {role === 'hosts' && scope !== 'hourly' && (
-            <div className="mt-2 grid grid-cols-3 gap-1.5">
-              {(
-                [
-                  { id: 'gifts', label: 'Gifts Received', icon: Gift },
-                  { id: 'overall', label: 'Combined', icon: Trophy },
-                  { id: 'time', label: 'Time Spent', icon: Clock },
-                ] as const
-              ).map((tab) => {
-                const Icon = tab.icon;
-                const active = metric === tab.id;
-                return (
-                  <button
-                    key={tab.id}
-                    type="button"
-                    onClick={() => setMetric(tab.id)}
-                    className={`min-h-[36px] px-2 rounded-xl border text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors cursor-pointer ${
-                      active
-                        ? 'bg-[#251749] border-[#A855F7]/60 text-white'
-                        : 'bg-[#120C22] border-white/5 text-zinc-400 hover:text-zinc-200'
-                    }`}
-                  >
-                    <Icon
-                      className={`w-3.5 h-3.5 shrink-0 ${
-                        active ? 'text-[#EC4899]' : 'text-zinc-500'
-                      }`}
-                    />
-                    <span className="truncate">{tab.label}</span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
 
           {/* Search Input */}
           <div className="mt-2.5 relative">
@@ -696,7 +685,7 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
               type="text"
               value={searchTerm}
               onChange={(e) => setSearchTerm(e.target.value)}
-              placeholder={`Search across ${totalUsers} users by name, @username or AM ID...`}
+              placeholder={`Search Top 100 by name, @username or AM ID...`}
               className="w-full h-11 pl-10 pr-9 rounded-2xl bg-[#090612] border border-white/10 focus:border-[#A855F7] text-xs text-white placeholder-zinc-500 focus:outline-none"
             />
             {searchTerm && (
@@ -712,10 +701,14 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
           </div>
 
           <div className="mt-2 flex items-center justify-between text-[10px] text-zinc-400">
-            <span>Score = 1 pt per Gift Coin + 25 pts per active minute</span>
-            <span className="flex items-center gap-1 text-zinc-300 font-semibold">
-              <RefreshCw className="w-3 h-3 text-[#A855F7]" />
-              <span>Refreshes monthly (UTC)</span>
+            <span>
+              {role === 'hosts'
+                ? 'Ranked by Total Gifts Received (Party + Live)'
+                : 'Ranked by Total Gifts Sent (Party + Live)'}
+            </span>
+            <span className="flex items-center gap-1 text-emerald-300 font-semibold">
+              <RefreshCw className="w-3 h-3" />
+              <span>Real-Time Global Sync</span>
             </span>
           </div>
         </div>
@@ -740,42 +733,52 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
               {podium.length === 3 && (
                 <div className="grid grid-cols-3 gap-2 items-end pt-2 pb-1">
                   {/* #2 Silver */}
-                  <PodiumCard
-                    entry={podium[1]}
-                    place={2}
-                    myUid={myUid}
-                    myBadgeIds={userHistoricalStats.equippedBadgeIds}
-                    myEarnedBadges={userHistoricalStats.earnedBadges}
-                  />
+                  <div onClick={() => handleOpenEntryProfile(podium[1])} className="cursor-pointer">
+                    <PodiumCard
+                      entry={podium[1]}
+                      place={2}
+                      myUid={myUid}
+                      myBadgeIds={userHistoricalStats.equippedBadgeIds}
+                      myEarnedBadges={userHistoricalStats.earnedBadges}
+                    />
+                  </div>
                   {/* #1 Gold */}
-                  <PodiumCard
-                    entry={podium[0]}
-                    place={1}
-                    myUid={myUid}
-                    myBadgeIds={userHistoricalStats.equippedBadgeIds}
-                    myEarnedBadges={userHistoricalStats.earnedBadges}
-                  />
+                  <div onClick={() => handleOpenEntryProfile(podium[0])} className="cursor-pointer">
+                    <PodiumCard
+                      entry={podium[0]}
+                      place={1}
+                      myUid={myUid}
+                      myBadgeIds={userHistoricalStats.equippedBadgeIds}
+                      myEarnedBadges={userHistoricalStats.earnedBadges}
+                    />
+                  </div>
                   {/* #3 Bronze */}
-                  <PodiumCard
-                    entry={podium[2]}
-                    place={3}
-                    myUid={myUid}
-                    myBadgeIds={userHistoricalStats.equippedBadgeIds}
-                    myEarnedBadges={userHistoricalStats.earnedBadges}
-                  />
+                  <div onClick={() => handleOpenEntryProfile(podium[2])} className="cursor-pointer">
+                    <PodiumCard
+                      entry={podium[2]}
+                      place={3}
+                      myUid={myUid}
+                      myBadgeIds={userHistoricalStats.equippedBadgeIds}
+                      myEarnedBadges={userHistoricalStats.earnedBadges}
+                    />
+                  </div>
                 </div>
               )}
 
               {/* Ranked Rows List */}
-              {listRows.length === 0 ? (
+              {listRows.length === 0 && podium.length === 0 ? (
                 <div className="py-12 px-4 rounded-2xl bg-[#130C24] border border-white/10 text-center">
                   <Users className="w-8 h-8 text-zinc-500 mx-auto mb-2" />
-                  <p className="text-xs font-bold text-white">No matching users found</p>
+                  <p className="text-xs font-bold text-white">
+                    {isSearching ? 'No matching users found' : 'No gifts recorded in this period yet'}
+                  </p>
                   <p className="text-[11px] text-zinc-400 mt-1">
-                    Try another display name, @handle, or unique Alpha Mate ID.
+                    {isSearching
+                      ? 'Try another display name, @handle, or unique Alpha Mate ID.'
+                      : 'Send gifts in Live Streams or Party Rooms to climb Global Top 100!'}
                   </p>
                 </div>
-              ) : (
+              ) : listRows.length > 0 ? (
                 <div className="space-y-1.5 pb-2">
                   {listRows.map((entry) => {
                     const isMe = entry.uid === myUid;
@@ -843,23 +846,18 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
                         </div>
 
                         <div className="text-right shrink-0 space-y-0.5">
-                          <div className="text-xs font-black text-white tabular-nums">
-                            {metric === 'gifts'
-                              ? `${formatCompactNumber(entry.displayGiftsCoins)} Coins`
-                              : metric === 'time'
-                              ? formatDurationMinutes(entry.displayTimeMinutes)
-                              : `${formatCompactNumber(entry.displayScore)} pts`}
+                          <div className="text-xs font-black text-amber-300 tabular-nums">
+                            {formatCompactNumber(entry.displayGiftsCoins)} Coins
                           </div>
                           <div className="text-[10px] text-zinc-400 tabular-nums">
-                            {formatCompactNumber(entry.displayGiftsCoins)} 🎁 ·{' '}
-                            {formatDurationMinutes(entry.displayTimeMinutes)}
+                            {role === 'hosts' ? 'Received 🎁' : 'Gifted 🎁'}
                           </div>
                         </div>
                       </div>
                     );
                   })}
                 </div>
-              )}
+              ) : null}
             </>
           )}
         </div>
@@ -869,7 +867,7 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
           <div className="px-4 py-3 border-t border-white/10 bg-[#150E2B] flex items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-2.5 min-w-0">
               <div className="px-2.5 py-1.5 rounded-xl bg-gradient-to-r from-[#7928CA]/40 to-[#EC4899]/40 border border-[#EC4899]/50 text-xs font-black text-white tabular-nums shrink-0">
-                #{myRank}
+                {myRank ? `#${myRank}` : '--'}
               </div>
               <LeaderboardAvatar
                 name={myEntry.displayName}
@@ -884,14 +882,13 @@ export const GlobalWeeklyLeaderboardModal: React.FC = () => {
                   {myEntry.displayName} (You)
                 </div>
                 <div className="text-[10.5px] text-zinc-300 tabular-nums truncate">
-                  {formatCompactNumber(myEntry.displayGiftsCoins)} gift coins ·{' '}
-                  {formatDurationMinutes(myEntry.displayTimeMinutes)} ·{' '}
-                  {formatCompactNumber(myEntry.displayScore)} pts
+                  {formatCompactNumber(myEntry.displayGiftsCoins)}{' '}
+                  {role === 'hosts' ? 'gift coins received' : 'gift coins sent'}
                 </div>
               </div>
             </div>
 
-            {!isSearching && myRank && myRank > 3 && (
+            {!isSearching && myRank && myRank > 3 && myRank <= 100 && (
               <button
                 type="button"
                 onClick={scrollToMyRow}
@@ -980,13 +977,10 @@ const PodiumCard: React.FC<{
           <div className="text-[9px] font-black text-[#EC4899] uppercase">You</div>
         )}
         <div className="text-xs font-black text-amber-300 tabular-nums mt-0.5">
-          {formatCompactNumber(entry.displayScore)} pts
-        </div>
-        <div className="text-[9.5px] text-zinc-400 tabular-nums mt-0.5 truncate">
           {formatCompactNumber(entry.displayGiftsCoins)} 🎁
         </div>
-        <div className="text-[9.5px] text-zinc-400 tabular-nums truncate">
-          {formatDurationMinutes(entry.displayTimeMinutes)}
+        <div className="text-[9.5px] text-zinc-400 tabular-nums mt-0.5 truncate">
+          Lv.{entry.level}{entry.vipTier > 0 ? ` · V${entry.vipTier}` : ''}
         </div>
       </div>
     </div>

@@ -4,7 +4,7 @@ import { useApp } from '../context/AppContext';
 import { PullToRefresh, RefreshScopeButton } from '../components/common/PullToRefresh';
 import { NetworkLatencyMonitor } from '../components/common/NetworkLatencyMonitor';
 import { VIRTUAL_GIFTS } from '../data/mockData';
-import { Gift } from '../types';
+import { Gift, RtcEngineId } from '../types';
 import { CameraFilterOverlay } from '../components/stream/CameraFilterOverlay';
 import {
   DEFAULT_LIVE_BEAUTY_CONFIG,
@@ -31,7 +31,7 @@ import {
   leaveLiveStreamViewer,
   subscribeToLiveStreamViewers,
 } from '../services/firebase';
-import { doc, onSnapshot } from 'firebase/firestore';
+import { doc, getDoc, onSnapshot } from 'firebase/firestore';
 import { realtimeSocket, RealtimeViewerProfile } from '../services/realtimeSocket';
 import {
   X,
@@ -73,6 +73,7 @@ import {
   LogOut,
   Pencil,
   LayoutGrid,
+  ChevronRight,
 } from 'lucide-react';
 import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
 import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
@@ -177,6 +178,7 @@ export const LiveStreamScreen: React.FC = () => {
   const {
     activeStream,
     liveStreams,
+    openLiveStream,
     publishLiveStream,
     closeLiveStream,
     coins,
@@ -1123,6 +1125,61 @@ export const LiveStreamScreen: React.FC = () => {
     return null;
   }, [myIncomingGuestInvite, wsIncomingGuestInvite]);
 
+  const resolvedHostRtcEngineRef = useRef<RtcEngineId | undefined>(activeStream?.rtcEngine);
+  if (activeStream?.rtcEngine) {
+    resolvedHostRtcEngineRef.current = activeStream.rtcEngine;
+  } else if (
+    activeStream?.agoraChannelName ||
+    String(activeStream?.sfuSessionId || '').startsWith('agora:')
+  ) {
+    resolvedHostRtcEngineRef.current = 'agora';
+  }
+  const switchingPartnerStreamRef = useRef(false);
+  const [isSwitchingPartnerStream, setIsSwitchingPartnerStream] = useState(false);
+
+  // Recovers Host + all seated Guests audio playback immediately after local mic capture/release
+  // (Android/iOS switches hardware audio route MODE_NORMAL <-> MODE_IN_COMMUNICATION which can stall active tracks)
+  const recoverAllLiveAudioPlayback = useCallback(
+    (forceRestartAgora = false) => {
+      void audioManager.unlock();
+      if (activeRole === 'viewer' && !isRemoteAudioMuted) {
+        if (activeStream?.id) {
+          liveRtcRouter.setViewerAudioMuted(activeStream.id, false);
+          liveRtcRouter.resumeViewerAudio(activeStream.id, forceRestartAgora);
+        }
+        if (
+          remoteAudioRef.current &&
+          activeStream?.id &&
+          !liveRtcRouter.isStreamAudioManagedByEngine(activeStream.id)
+        ) {
+          remoteAudioRef.current.muted = false;
+          remoteAudioRef.current.volume = 1;
+          remoteAudioRef.current.play().catch(() => {});
+        }
+      }
+      liveGuestsRef.current.forEach((g) => {
+        if (g.userId !== myEffectiveUid && g.publishStreamId && g.isMicOn && !g.hostMicLocked) {
+          const roomMuted = activeRole === 'viewer' && isRemoteAudioMuted;
+          if (!roomMuted) {
+            liveRtcRouter.setViewerAudioMuted(g.publishStreamId, false);
+            liveRtcRouter.resumeViewerAudio(g.publishStreamId, forceRestartAgora);
+          }
+        }
+      });
+      if (activeRole === 'host' || !isRemoteAudioMuted) {
+        liveRtcRouter.resumeAllViewerAudio(forceRestartAgora);
+        if (typeof window !== 'undefined') {
+          window.dispatchEvent(
+            new CustomEvent('alphamate-unlock-live-audio', {
+              detail: { forceRestart: forceRestartAgora },
+            })
+          );
+        }
+      }
+    },
+    [activeRole, activeStream?.id, isRemoteAudioMuted, myEffectiveUid]
+  );
+
   // Local Guest RTC Publisher Lifecycle (when Viewer accepts invite and occupies a Guest slot)
   const myGuestPublishId = myGuestSeat?.publishStreamId || '';
   const myGuestSlotIndex = typeof myGuestSeat?.slotIndex === 'number' ? myGuestSeat.slotIndex : -1;
@@ -1136,14 +1193,78 @@ export const LiveStreamScreen: React.FC = () => {
     const streamId = activeStream.id;
     const publishStreamId = myGuestPublishId;
     const slotIdx = myGuestSlotIndex;
+    const recoveryTimers: number[] = [];
+    let publishedRtcSnapshot: Partial<
+      Pick<LiveGuestSeat, 'rtcEngine' | 'sfuSessionId' | 'agoraChannelName' | 'publishedTracks'>
+    > | null = null;
 
-    const pushSeatMediaState = (fields: Parameters<typeof updateOwnGuestSeatState>[2]) => {
+    const scheduleAudioRecoveryBurst = () => {
       if (cancelled) return;
-      void updateOwnGuestSeatState(streamId, slotIdx, fields).catch(() => {});
+      recoverAllLiveAudioPlayback(true);
+      recoveryTimers.push(
+        window.setTimeout(() => {
+          if (!cancelled) recoverAllLiveAudioPlayback(true);
+        }, 450),
+        window.setTimeout(() => {
+          if (!cancelled) recoverAllLiveAudioPlayback(true);
+        }, 1250)
+      );
+    };
+
+    const pushSeatMediaState = (
+      fields: Parameters<typeof updateOwnGuestSeatState>[2],
+      retriesLeft = 2
+    ) => {
+      if (cancelled) return;
+      void updateOwnGuestSeatState(streamId, slotIdx, fields).catch((err) => {
+        if (cancelled) return;
+        if (retriesLeft > 0) {
+          const retryDelay = retriesLeft === 2 ? 450 : 1200;
+          recoveryTimers.push(
+            window.setTimeout(() => {
+              if (!cancelled) pushSeatMediaState(fields, retriesLeft - 1);
+            }, retryDelay)
+          );
+        } else {
+          console.warn('[Solo Live Guest] Seat RTC state update failed after retries:', err);
+        }
+      });
+    };
+
+    const broadcastGuestRtcReady = (meta: {
+      rtcEngine: RtcEngineId;
+      sfuSessionId?: string;
+      agoraChannelName?: string;
+      publishedTracks?: any[];
+      isMicOn?: boolean;
+      isVideoOn?: boolean;
+    }) => {
+      if (cancelled) return;
+      publishedRtcSnapshot = {
+        rtcEngine: meta.rtcEngine,
+        sfuSessionId: meta.sfuSessionId,
+        agoraChannelName: meta.agoraChannelName,
+        publishedTracks: meta.publishedTracks,
+      };
+      realtimeSocket.sendRoomSignal('live', streamId, {
+        type: 'multi_guest_rtc_ready',
+        userId: myEffectiveUid,
+        slotIndex: slotIdx,
+        publishStreamId,
+        rtcEngine: meta.rtcEngine,
+        sfuSessionId: meta.sfuSessionId,
+        agoraChannelName: meta.agoraChannelName,
+        publishedTracks: meta.publishedTracks,
+        ...(typeof meta.isMicOn === 'boolean' ? { isMicOn: meta.isMicOn } : {}),
+        ...(typeof meta.isVideoOn === 'boolean' ? { isVideoOn: meta.isVideoOn } : {}),
+        sentAtMs: Date.now(),
+      });
     };
 
     const startGuestPublisher = async () => {
       try {
+        const preferredGuestEngine =
+          resolvedHostRtcEngineRef.current || activeStream.rtcEngine;
         const result = await liveRtcRouter.startSoloLiveHost({
           streamId: publishStreamId,
           hostId: myEffectiveUid,
@@ -1152,19 +1273,22 @@ export const LiveStreamScreen: React.FC = () => {
           facing: 'user',
           isVideoOn: true,
           isMicOn: true,
-          preferredEngine: activeStream.rtcEngine,
+          preferredEngine: preferredGuestEngine,
           onLocalStreamReady: (localStream) => {
             if (cancelled) return;
             setMyLocalGuestStream(localStream);
-            // Acquiring mic on Android switches audio hardware to voice-call mode; ensure Host voice stays playing
-            if (remoteAudioRef.current && !isRemoteAudioMuted) {
-              remoteAudioRef.current.muted = false;
-              remoteAudioRef.current.play().catch(() => {});
-            }
+            // Acquiring mic on Android switches audio hardware to voice-call mode; recover Host + other Guests' voices immediately
+            scheduleAudioRecoveryBurst();
           },
           onPublishedEarly: (early) => {
             if (cancelled) return;
             setMyLocalGuestStream(early.stream);
+            broadcastGuestRtcReady({
+              rtcEngine: early.rtcEngine,
+              sfuSessionId: early.sfuSessionId,
+              agoraChannelName: early.agoraChannelName,
+              publishedTracks: early.publishedTracks,
+            });
             pushSeatMediaState({
               rtcEngine: early.rtcEngine,
               sfuSessionId: early.sfuSessionId,
@@ -1189,12 +1313,19 @@ export const LiveStreamScreen: React.FC = () => {
           onReconnected: ({ stream, sfuSessionId, publishedTracks }) => {
             if (cancelled) return;
             setMyLocalGuestStream(stream);
+            const activeEngine = liveRtcRouter.getHostEngine(publishStreamId);
+            broadcastGuestRtcReady({
+              rtcEngine: activeEngine,
+              ...(sfuSessionId ? { sfuSessionId } : {}),
+              ...(publishedTracks && publishedTracks.length > 0 ? { publishedTracks } : {}),
+            });
             pushSeatMediaState({
               ...(sfuSessionId ? { sfuSessionId } : {}),
               ...(publishedTracks && publishedTracks.length > 0 ? { publishedTracks } : {}),
               connectionStatus: 'connected',
               lastHeartbeatMs: Date.now(),
             });
+            scheduleAudioRecoveryBurst();
           },
         });
 
@@ -1206,6 +1337,14 @@ export const LiveStreamScreen: React.FC = () => {
         setMyLocalGuestStream(result.stream);
         setMyLocalGuestMicOn(result.isMicOn);
         setMyLocalGuestVideoOn(result.isVideoOn);
+        broadcastGuestRtcReady({
+          rtcEngine: result.rtcEngine,
+          sfuSessionId: result.sfuSessionId,
+          agoraChannelName: result.agoraChannelName,
+          publishedTracks: result.publishedTracks,
+          isMicOn: result.isMicOn,
+          isVideoOn: result.isVideoOn,
+        });
         pushSeatMediaState({
           rtcEngine: result.rtcEngine,
           sfuSessionId: result.sfuSessionId,
@@ -1216,6 +1355,7 @@ export const LiveStreamScreen: React.FC = () => {
           connectionStatus: 'connected',
           lastHeartbeatMs: Date.now(),
         });
+        scheduleAudioRecoveryBurst();
       } catch (err: any) {
         if (cancelled) return;
         console.warn('[Solo Live Guest] Could not publish camera/mic stream:', err);
@@ -1235,10 +1375,16 @@ export const LiveStreamScreen: React.FC = () => {
 
     void startGuestPublisher();
 
-    // Heartbeat keeps Guest seat fresh across mobile network changes
+    // Heartbeat keeps Guest seat & RTC metadata fresh across mobile network changes
     const hbTimer = window.setInterval(() => {
       if (cancelled) return;
-      pushSeatMediaState({ lastHeartbeatMs: Date.now() });
+      pushSeatMediaState(
+        {
+          ...(publishedRtcSnapshot || {}),
+          lastHeartbeatMs: Date.now(),
+        },
+        0
+      );
     }, GUEST_HEARTBEAT_INTERVAL_MS);
 
     const handleGuestPageHide = () => {
@@ -1248,6 +1394,7 @@ export const LiveStreamScreen: React.FC = () => {
 
     return () => {
       cancelled = true;
+      recoveryTimers.forEach((t) => window.clearTimeout(t));
       window.clearInterval(hbTimer);
       window.removeEventListener('pagehide', handleGuestPageHide);
       setMyLocalGuestStream(null);
@@ -1341,7 +1488,7 @@ export const LiveStreamScreen: React.FC = () => {
         hostId: invite.hostId || activeStream.host.id,
         inviteeUser: { ...currentUser, id: myEffectiveUid },
         preferredSlotIndex: invite.slotIndex,
-        initialRtcEngine: activeStream.rtcEngine,
+        initialRtcEngine: resolvedHostRtcEngineRef.current || activeStream.rtcEngine,
       });
       if (!res.ok) {
         const reason = res.reason || 'Could not join Guest Stage. Please try again.';
@@ -1453,6 +1600,7 @@ export const LiveStreamScreen: React.FC = () => {
     await removeLiveGuestSlot(activeStream.id, slotIdx);
     await liveRtcRouter.stopHostBroadcast(pubId).catch(() => {});
     setMyLocalGuestStream(null);
+    window.setTimeout(() => recoverAllLiveAudioPlayback(true), 350);
     showToast('Left Guest Video Stage. Returned to audience.');
   };
 
@@ -1846,10 +1994,11 @@ export const LiveStreamScreen: React.FC = () => {
       if (!isRemoteAudioMuted) {
         liveRtcRouter.resumeViewerAudio(streamId);
       }
-      const onUnlock = () => {
+      const onUnlock = (ev?: Event) => {
         if (!isRemoteAudioMuted) {
+          const forceRestart = Boolean((ev as CustomEvent | undefined)?.detail?.forceRestart);
           liveRtcRouter.setViewerAudioMuted(streamId, false);
-          liveRtcRouter.resumeViewerAudio(streamId);
+          liveRtcRouter.resumeViewerAudio(streamId, forceRestart);
           setAutoplayBlocked(false);
         }
       };
@@ -1906,7 +2055,7 @@ export const LiveStreamScreen: React.FC = () => {
     const onPlaying = () => setAutoplayBlocked(false);
     const onUnlockGesture = () => {
       if (isRemoteAudioMuted) return;
-      if (audioEl.paused || !audioEl.srcObject) {
+      if (audioEl.paused || audioEl.muted || !audioEl.srcObject) {
         attemptAudioPlayback();
       }
     };
@@ -1923,7 +2072,15 @@ export const LiveStreamScreen: React.FC = () => {
     window.addEventListener('click', onUnlockGesture, { passive: true });
     attemptAudioPlayback();
 
+    // Watchdog keeps Host voice playing even if Android pauses <audio> after a Guest opens their mic
+    const watchdog = window.setInterval(() => {
+      if (!isRemoteAudioMuted && audioEl.isConnected && (audioEl.paused || audioEl.muted)) {
+        attemptAudioPlayback();
+      }
+    }, 2500);
+
     return () => {
+      window.clearInterval(watchdog);
       source.removeEventListener('addtrack', onAddTrack);
       tracks.forEach((track) => track.removeEventListener('unmute', attemptAudioPlayback));
       audioEl.removeEventListener('canplay', attemptAudioPlayback);
@@ -1932,11 +2089,20 @@ export const LiveStreamScreen: React.FC = () => {
       window.removeEventListener('pointerdown', onUnlockGesture);
       window.removeEventListener('touchstart', onUnlockGesture);
       window.removeEventListener('click', onUnlockGesture);
-      audioEl.pause();
-      audioEl.srcObject = null;
-      audioEl.dataset.attachedAudioSig = '';
     };
   }, [activeRole, activeStream?.id, isRemoteAudioMuted, remoteMediaStream, remoteTrackTick]);
+
+  // Release remoteAudioRef cleanly ONLY when leaving the stream or switching role (never on mid-stream trackTick updates)
+  useEffect(() => {
+    return () => {
+      const audioEl = remoteAudioRef.current;
+      if (audioEl) {
+        audioEl.pause();
+        audioEl.srcObject = null;
+        audioEl.dataset.attachedAudioSig = '';
+      }
+    };
+  }, [activeRole, activeStream?.id]);
 
   // =========================================================================
   // 1v1 CO-HOST & PK REAL-TIME ENGINE (DUAL VIDEO + DUAL AUDIO FOR HOSTS & VIEWERS)
@@ -3530,6 +3696,36 @@ export const LiveStreamScreen: React.FC = () => {
       } else if (
         ev.type === 'room:signal' &&
         ev.roomId === streamId &&
+        ev.signal?.type === 'multi_guest_rtc_ready' &&
+        ev.signal.userId
+      ) {
+        const sig = ev.signal;
+        setLiveGuests((prev) =>
+          prev.map((g) => {
+            if (g.userId !== sig.userId) return g;
+            return {
+              ...g,
+              ...(sig.publishStreamId ? { publishStreamId: String(sig.publishStreamId) } : {}),
+              ...(sig.rtcEngine === 'agora' || sig.rtcEngine === 'cloudflare_sfu'
+                ? { rtcEngine: sig.rtcEngine }
+                : {}),
+              ...(typeof sig.sfuSessionId === 'string' ? { sfuSessionId: sig.sfuSessionId } : {}),
+              ...(typeof sig.agoraChannelName === 'string'
+                ? { agoraChannelName: sig.agoraChannelName }
+                : {}),
+              ...(Array.isArray(sig.publishedTracks) ? { publishedTracks: sig.publishedTracks } : {}),
+              ...(typeof sig.isMicOn === 'boolean' && !g.hostMicLocked ? { isMicOn: sig.isMicOn } : {}),
+              ...(typeof sig.isVideoOn === 'boolean' && !g.hostCameraLocked
+                ? { isVideoOn: sig.isVideoOn }
+                : {}),
+              connectionStatus: 'connected',
+              updatedAtMs: Date.now(),
+            };
+          })
+        );
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
         ev.signal?.type === 'chat_cleared'
       ) {
         latestRemoteMsgIdsRef.current.forEach((id) => ignoredHistoricalMsgIdsRef.current.add(id));
@@ -3645,8 +3841,10 @@ export const LiveStreamScreen: React.FC = () => {
     window.addEventListener('beforeunload', handlePageHide);
 
     if (activeRole === 'viewer') {
-      // STRICT VIEWER MODE: Camera & mic are NEVER acquired.
-      p2pStreamingEngine.stopLocalMediaStream();
+      // STRICT VIEWER MODE: Camera & mic are NEVER acquired unless currently seated as a Live Guest.
+      if (!myGuestSeatRef.current) {
+        p2pStreamingEngine.stopLocalMediaStream();
+      }
       setStreamStatus('connecting');
       setStreamError(null);
       subscribedSfuKeyRef.current = null;
@@ -3796,6 +3994,11 @@ export const LiveStreamScreen: React.FC = () => {
         }
 
         const hasAgoraChannel = data.rtcEngine === 'agora' || Boolean(data.agoraChannelName) || String(data.sfuSessionId || '').startsWith('agora:');
+        if (hasAgoraChannel) {
+          resolvedHostRtcEngineRef.current = 'agora';
+        } else if (data.rtcEngine === 'cloudflare_sfu' || (data.sfuSessionId && !String(data.sfuSessionId).startsWith('agora:'))) {
+          resolvedHostRtcEngineRef.current = 'cloudflare_sfu';
+        }
         if (
           (data.sfuSessionId && Array.isArray(data.publishedTracks) && data.publishedTracks.length > 0) ||
           hasAgoraChannel
@@ -4980,6 +5183,86 @@ export const LiveStreamScreen: React.FC = () => {
     setHostExitModalMode('close_broadcast');
   };
 
+  // Viewer-Only Instant Stream Switch: Tapping the second host's name in PK / 1v1 shifts directly to their live stream
+  const handleSwitchToPartnerStream = async () => {
+    if (isHost || activeRole !== 'viewer' || myGuestSeat) return;
+    const activeCoHost = coHostStateRef.current;
+    const targetStreamId = activeCoHost?.partnerStreamId;
+    const targetHost = activeCoHost?.partnerHost;
+    if (!targetStreamId || !targetHost || switchingPartnerStreamRef.current) return;
+    if (targetStreamId === activeStream?.id) return;
+
+    switchingPartnerStreamRef.current = true;
+    setIsSwitchingPartnerStream(true);
+    void audioManager.unlock();
+
+    try {
+      let targetStream: LiveStream | null =
+        liveStreams.find(
+          (s) => s.id === targetStreamId || (targetHost.id && s.host?.id === targetHost.id)
+        ) || null;
+
+      if (!targetStream) {
+        try {
+          const snap = await getDoc(doc(db, 'liveStreams', targetStreamId));
+          if (snap.exists()) {
+            const raw = snap.data() as any;
+            if (raw?.isActive === false) {
+              showToast(`${targetHost.displayName}'s live stream has ended.`);
+              return;
+            }
+            targetStream = {
+              id: snap.id,
+              host: raw.host || targetHost,
+              title: raw.title || `${targetHost.displayName} Live`,
+              category: raw.category || 'Live',
+              viewerCount: Math.max(1, Number(raw.viewerCount || 1)),
+              thumbnail: raw.thumbnail || targetHost.avatar || DEFAULT_AVATAR_URL,
+              tag: typeof raw.tag === 'string' ? raw.tag : isPkActive ? 'PK Battle' : 'Live',
+              isPK: Boolean(raw.isPK ?? raw.isPk ?? isPkActive),
+              durationMinutes: Number(raw.durationMinutes || 0),
+              isActive: true,
+              isVideoOn: raw.isVideoOn !== false,
+              isMicOn: raw.isMicOn !== false,
+              rtcEngine: raw.rtcEngine,
+              sfuSessionId: raw.sfuSessionId,
+              agoraChannelName: raw.agoraChannelName,
+              publishedTracks: Array.isArray(raw.publishedTracks) ? raw.publishedTracks : undefined,
+              broadcastSessionId: raw.broadcastSessionId,
+              broadcastStartedAtMs: raw.broadcastStartedAtMs,
+            };
+          }
+        } catch (err) {
+          console.warn('[PK Stream Switch] Failed to fetch partner stream from Firestore:', err);
+        }
+      }
+
+      const resolvedTargetStream: LiveStream = targetStream || {
+        id: targetStreamId,
+        host: targetHost,
+        title: `${targetHost.displayName} Live`,
+        category: activeStream?.category || 'Live',
+        viewerCount: 1,
+        thumbnail: targetHost.avatar || DEFAULT_AVATAR_URL,
+        tag: isPkActive ? 'PK Battle' : 'Live',
+        isPK: isPkActive,
+        durationMinutes: 0,
+        isActive: true,
+        isVideoOn: partnerIsVideoOn,
+        isMicOn: partnerIsMicOn,
+      };
+
+      clearActiveGiftBanner();
+      openLiveStream(resolvedTargetStream);
+      window.setTimeout(() => {
+        window.dispatchEvent(new CustomEvent('alphamate-unlock-live-audio'));
+      }, 250);
+    } finally {
+      switchingPartnerStreamRef.current = false;
+      setIsSwitchingPartnerStream(false);
+    }
+  };
+
   if (!activeStream) return null;
 
   // Host metadata
@@ -6054,34 +6337,121 @@ export const LiveStreamScreen: React.FC = () => {
                     </div>
                   )}
 
-                  {/* Subtle bottom gradient + Host A / Host B Badge */}
-                  <div className="absolute inset-x-0 bottom-0 p-1.5 bg-gradient-to-t from-black/90 via-black/45 to-transparent flex items-center justify-between gap-1 pointer-events-none">
-                    <div className="flex items-center gap-1 min-w-0">
-                      <img
-                        src={safeImageSrc(meta.user.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL}
-                        alt={meta.user.displayName}
-                        referrerPolicy="no-referrer"
-                        className="w-5 h-5 rounded-full object-cover border border-white/40 shrink-0"
-                      />
-                      <span className="text-[10px] font-black text-white truncate">
-                        {meta.user.displayName}
-                      </span>
-                      <LevelBadgeIcon level={meta.user.level ?? 0} size="xs" className="shrink-0" />
-                    </div>
-                    <div className="flex items-center gap-1 shrink-0">
-                      {!meta.isMicOn && <MicOff className="w-3 h-3 text-rose-400" />}
-                      {isPkActive && pkPhase?.phase === 'qualifying' && qualifiedMult > 1 && (
-                        <span className="text-[9px] font-black text-amber-300">
-                          {qualifiedMult}x Ready
-                        </span>
-                      )}
-                      {isPkActive && (
-                        <span className="text-[10px] font-black text-pink-200 tabular-nums drop-shadow">
-                          {score.toLocaleString()}
-                        </span>
-                      )}
-                    </div>
-                  </div>
+                  {/* Subtle bottom gradient + Host A / Host B Badge
+                      For the SECOND host (!meta.isPrimary):
+                      - Shows partner host name + "+" Follow button right beside the name
+                      - ONLY on the Viewer side (!isHost && activeRole === 'viewer' && !myGuestSeat), tapping the second host's name switches directly into their live stream */}
+                  {(() => {
+                    const isSecondHostPane = !meta.isPrimary;
+                    const isFollowingSecondHost = Boolean(
+                      meta.user?.id && followingUserIds.includes(meta.user.id)
+                    );
+                    const canFollowSecondHost =
+                      isSecondHostPane &&
+                      Boolean(meta.user?.id) &&
+                      meta.user.id !== myEffectiveUid;
+                    const canViewerSwitchToSecondHost =
+                      isSecondHostPane &&
+                      !isHost &&
+                      activeRole === 'viewer' &&
+                      !myGuestSeat &&
+                      Boolean(coHostState?.partnerStreamId);
+
+                    return (
+                      <div
+                        className={`absolute inset-x-0 bottom-0 p-1.5 bg-gradient-to-t from-black/95 via-black/55 to-transparent flex items-center justify-between gap-1 ${
+                          isSecondHostPane ? 'z-20 pointer-events-auto' : 'pointer-events-none'
+                        }`}
+                      >
+                        <div className="flex items-center gap-1 min-w-0">
+                          {canViewerSwitchToSecondHost ? (
+                            <button
+                              type="button"
+                              disabled={isSwitchingPartnerStream}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleSwitchToPartnerStream();
+                              }}
+                              className="flex items-center gap-1 min-w-0 max-w-full px-1.5 py-0.5 rounded-full bg-black/55 hover:bg-black/75 border border-white/20 active:scale-95 transition-all cursor-pointer"
+                              title={`Switch to ${meta.user.displayName}'s live stream`}
+                            >
+                              <img
+                                src={safeImageSrc(meta.user.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL}
+                                alt={meta.user.displayName}
+                                referrerPolicy="no-referrer"
+                                className="w-4 h-4 rounded-full object-cover border border-white/40 shrink-0"
+                              />
+                              <span className="text-[10px] font-black text-white truncate max-w-[82px] sm:max-w-[105px]">
+                                {meta.user.displayName}
+                              </span>
+                              <ChevronRight className="w-3 h-3 text-pink-300 shrink-0 -ml-0.5" />
+                            </button>
+                          ) : (
+                            <div className="flex items-center gap-1 min-w-0">
+                              <img
+                                src={safeImageSrc(meta.user.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL}
+                                alt={meta.user.displayName}
+                                referrerPolicy="no-referrer"
+                                className="w-5 h-5 rounded-full object-cover border border-white/40 shrink-0"
+                              />
+                              <span className="text-[10px] font-black text-white truncate">
+                                {meta.user.displayName}
+                              </span>
+                            </div>
+                          )}
+
+                          {/* '+' Follow button right beside the second host's name (follows without switching stream) */}
+                          {canFollowSecondHost && (
+                            <button
+                              type="button"
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                void handleToggleFollowUser(meta.user);
+                              }}
+                              className={`w-5 h-5 rounded-full flex items-center justify-center shrink-0 transition-all active:scale-90 cursor-pointer shadow-md border ${
+                                isFollowingSecondHost
+                                  ? 'bg-emerald-500/30 border-emerald-400/60 text-emerald-200'
+                                  : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] border-white/35 text-white'
+                              }`}
+                              title={
+                                isFollowingSecondHost
+                                  ? `Following ${meta.user.displayName}`
+                                  : `Follow ${meta.user.displayName}`
+                              }
+                              aria-label={
+                                isFollowingSecondHost
+                                  ? `Following ${meta.user.displayName}`
+                                  : `Follow ${meta.user.displayName}`
+                              }
+                            >
+                              {isFollowingSecondHost ? (
+                                <Check className="w-3 h-3 stroke-[3]" />
+                              ) : (
+                                <Plus className="w-3 h-3 stroke-[3]" />
+                              )}
+                            </button>
+                          )}
+
+                          {!isSecondHostPane && (
+                            <LevelBadgeIcon level={meta.user.level ?? 0} size="xs" className="shrink-0" />
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1 shrink-0 pointer-events-none">
+                          {!meta.isMicOn && <MicOff className="w-3 h-3 text-rose-400" />}
+                          {isPkActive && pkPhase?.phase === 'qualifying' && qualifiedMult > 1 && (
+                            <span className="text-[9px] font-black text-amber-300">
+                              {qualifiedMult}x Ready
+                            </span>
+                          )}
+                          {isPkActive && (
+                            <span className="text-[10px] font-black text-pink-200 tabular-nums drop-shadow">
+                              {score.toLocaleString()}
+                            </span>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })()}
                 </div>
                 );
               })}

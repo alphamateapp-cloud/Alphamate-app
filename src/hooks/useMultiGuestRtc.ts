@@ -153,6 +153,21 @@ export function useMultiGuestRtc(params: {
       const userId = guest.userId;
       setConnectionStatesByUserId((prev) => ({ ...prev, [userId]: 'connecting' }));
 
+      const isAgoraGuest =
+        guest.rtcEngine === 'agora' ||
+        Boolean(guest.agoraChannelName) ||
+        (typeof guest.sfuSessionId === 'string' && guest.sfuSessionId.startsWith('agora:'));
+      const resolvedRtcEngine = isAgoraGuest ? 'agora' : 'cloudflare_sfu';
+      const resolvedSfuSessionId = isAgoraGuest
+        ? guest.sfuSessionId || (guest.agoraChannelName ? `agora:${guest.agoraChannelName}` : '')
+        : guest.sfuSessionId;
+      const shouldBeAudible = guest.isMicOn && !guest.hostMicLocked;
+
+      // Clear any stale muted flag before subscribing so Agora plays audio as soon as user-published arrives
+      if (isAgoraGuest && shouldBeAudible) {
+        liveRtcRouter.setViewerAudioMuted(guest.publishStreamId, false);
+      }
+
       liveRtcRouter
         .subscribeToRemoteBroadcast(
           guest.publishStreamId,
@@ -162,11 +177,11 @@ export function useMultiGuestRtc(params: {
             avatar: guest.avatar,
           },
           {
-            rtcEngine: guest.rtcEngine,
-            sfuSessionId: guest.sfuSessionId,
+            rtcEngine: resolvedRtcEngine,
+            sfuSessionId: resolvedSfuSessionId,
             publishedTracks: guest.publishedTracks,
             isVideoOn: guest.isVideoOn && !guest.hostCameraLocked,
-            isMicOn: guest.isMicOn && !guest.hostMicLocked,
+            isMicOn: shouldBeAudible,
             preserveLocalHostStream: true,
             onConnectionStateChange: (state) => {
               if (entry.cancelled) return;
@@ -182,10 +197,13 @@ export function useMultiGuestRtc(params: {
               setRemoteStreamsByUserId((prev) => ({ ...prev, [userId]: reconnectedStream }));
               setTrackTick((t) => t + 1);
             },
-            onTrackAdded: (_track, updatedStream) => {
+            onTrackAdded: (track, updatedStream) => {
               if (entry.cancelled) return;
               setRemoteStreamsByUserId((prev) => ({ ...prev, [userId]: updatedStream }));
               setTrackTick((t) => t + 1);
+              if (track.kind === 'audio' && typeof window !== 'undefined') {
+                window.dispatchEvent(new CustomEvent('alphamate-unlock-live-audio'));
+              }
             },
           }
         )
@@ -198,6 +216,13 @@ export function useMultiGuestRtc(params: {
           setRemoteStreamsByUserId((prev) => ({ ...prev, [userId]: res.stream }));
           setConnectionStatesByUserId((prev) => ({ ...prev, [userId]: 'connected' }));
           setTrackTick((t) => t + 1);
+          if (shouldBeAudible) {
+            liveRtcRouter.setViewerAudioMuted(guest.publishStreamId, false);
+            liveRtcRouter.resumeViewerAudio(guest.publishStreamId);
+          }
+          if (typeof window !== 'undefined') {
+            window.dispatchEvent(new CustomEvent('alphamate-unlock-live-audio'));
+          }
         })
         .catch((err) => {
           if (entry.cancelled) return;

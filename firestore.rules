@@ -401,17 +401,23 @@ service cloud.firestore {
         ])
         && data.keys().hasOnly([
           'uid', 'uniqueId', 'displayName', 'username', 'avatar', 'countryFlag',
-          'level', 'vipTier', 'monthKey', 'weekKey', 'hourKey',
+          'level', 'vipTier', 'monthKey', 'weekKey', 'dayKey', 'hourKey',
           'receivedGiftCoins', 'receivedDiamonds', 'giftsCount', 'timeSpentMinutes', 'score',
           'weeklyGiftCoins', 'weeklyDiamonds', 'weeklyGiftsCount', 'weeklyTimeSpentMinutes', 'weeklyScore',
+          'dailyGiftCoins', 'dailyDiamonds', 'dailyGiftsCount',
           'hourlyGiftCoins', 'hourlyDiamonds', 'hourlyGiftsCount',
           'sentGiftCoins', 'sentGiftsCount',
           'weeklySentGiftCoins', 'weeklySentGiftsCount',
+          'dailySentGiftCoins', 'dailySentGiftsCount',
           'hourlySentGiftCoins', 'hourlySentGiftsCount',
           'isLive', 'isRealUser', 'equippedBadgeIds', 'updatedAt', 'updatedAtMs'
         ])
         && (!('equippedBadgeIds' in data) || (data.equippedBadgeIds is list && data.equippedBadgeIds.size() <= 8))
+        && (!('dayKey' in data) || (data.dayKey is string && data.dayKey.size() <= 16))
         && (!('hourKey' in data) || (data.hourKey is string && data.hourKey.size() <= 24))
+        && (!('dailyGiftCoins' in data) || (data.dailyGiftCoins is number && data.dailyGiftCoins >= 0 && data.dailyGiftCoins <= 1000000000))
+        && (!('dailyDiamonds' in data) || (data.dailyDiamonds is number && data.dailyDiamonds >= 0 && data.dailyDiamonds <= 1000000000))
+        && (!('dailyGiftsCount' in data) || (data.dailyGiftsCount is number && data.dailyGiftsCount >= 0 && data.dailyGiftsCount <= 10000000))
         && (!('hourlyGiftCoins' in data) || (data.hourlyGiftCoins is number && data.hourlyGiftCoins >= 0 && data.hourlyGiftCoins <= 1000000000))
         && (!('hourlyDiamonds' in data) || (data.hourlyDiamonds is number && data.hourlyDiamonds >= 0 && data.hourlyDiamonds <= 1000000000))
         && (!('hourlyGiftsCount' in data) || (data.hourlyGiftsCount is number && data.hourlyGiftsCount >= 0 && data.hourlyGiftsCount <= 10000000))
@@ -419,6 +425,8 @@ service cloud.firestore {
         && (!('sentGiftsCount' in data) || (data.sentGiftsCount is number && data.sentGiftsCount >= 0 && data.sentGiftsCount <= 10000000))
         && (!('weeklySentGiftCoins' in data) || (data.weeklySentGiftCoins is number && data.weeklySentGiftCoins >= 0 && data.weeklySentGiftCoins <= 1000000000))
         && (!('weeklySentGiftsCount' in data) || (data.weeklySentGiftsCount is number && data.weeklySentGiftsCount >= 0 && data.weeklySentGiftsCount <= 10000000))
+        && (!('dailySentGiftCoins' in data) || (data.dailySentGiftCoins is number && data.dailySentGiftCoins >= 0 && data.dailySentGiftCoins <= 1000000000))
+        && (!('dailySentGiftsCount' in data) || (data.dailySentGiftsCount is number && data.dailySentGiftsCount >= 0 && data.dailySentGiftsCount <= 10000000))
         && (!('hourlySentGiftCoins' in data) || (data.hourlySentGiftCoins is number && data.hourlySentGiftCoins >= 0 && data.hourlySentGiftCoins <= 1000000000))
         && (!('hourlySentGiftsCount' in data) || (data.hourlySentGiftsCount is number && data.hourlySentGiftsCount >= 0 && data.hourlySentGiftsCount <= 10000000))
         && data.uid == userId
@@ -1170,8 +1178,9 @@ service cloud.firestore {
             request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'receivedGiftCoins', 'receivedDiamonds', 'giftsCount', 'score',
               'weeklyGiftCoins', 'weeklyDiamonds', 'weeklyGiftsCount', 'weeklyScore',
+              'dailyGiftCoins', 'dailyDiamonds', 'dailyGiftsCount',
               'hourlyGiftCoins', 'hourlyDiamonds', 'hourlyGiftsCount',
-              'weekKey', 'hourKey', 'displayName', 'avatar', 'updatedAt', 'updatedAtMs'
+              'weekKey', 'dayKey', 'hourKey', 'displayName', 'avatar', 'updatedAt', 'updatedAtMs'
             ])
             && request.resource.data.receivedGiftCoins >= resource.data.receivedGiftCoins
             && request.resource.data.receivedDiamonds >= resource.data.receivedDiamonds

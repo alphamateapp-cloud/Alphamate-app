@@ -14,7 +14,7 @@ const ROOM_REPLAY_BUFFER_SIZE = 120;
 const ROOM_REPLAY_MAX_AGE_MS = 60_000;
 const ROOM_RECONNECT_REPLAY_AGE_MS = 25_000;
 const RECONNECT_GRACE_MS = 60_000;
-const SEATED_RECONNECT_GRACE_MS = 180_000;
+const SEATED_RECONNECT_GRACE_MS = 300_000;
 const BACKGROUND_RECONNECT_GRACE_MS = 300_000;
 const BACKGROUND_HOST_TTL_MS = 300_000;
 const MAX_FOREGROUND_MISSED_PONGS = 6;
@@ -1824,8 +1824,14 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         if (!cleanSeats) return;
         const incomingVersion = Math.max(0, Math.floor(Number(msg.seatVersion) || 0));
 
-        // Enforce strict monotonic seatVersion to eliminate race overwrites & disappearing users
-        if (room.seatVersion > 0 && incomingVersion > 0 && incomingVersion < room.seatVersion) {
+        // Enforce strict monotonic seatVersion to eliminate race overwrites & disappearing users.
+        // Reject stale OR unversioned (0) snapshots when server already holds a newer version or active seats.
+        const serverHasSeated = Array.isArray(room.seats) && room.seats.some((s) => Boolean(s?.user?.id));
+        const incomingHasSeated = cleanSeats.some((s) => Boolean(s?.user?.id));
+        if (
+          (room.seatVersion > 0 && incomingVersion < room.seatVersion) ||
+          (incomingVersion === 0 && serverHasSeated && !incomingHasSeated)
+        ) {
           // Reply directly to the stale sender with the authoritative seats so they self-heal immediately
           safeJsonSend(ws, {
             type: 'room:seat_update',

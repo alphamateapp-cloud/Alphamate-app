@@ -91,6 +91,203 @@ function formatCompactCoins(val: number): string {
   return n.toLocaleString();
 }
 
+/**
+ * Persistent, layout-independent remote audio channel for a seated Multi-Guest.
+ * Mounted at the top level of SoloLiveGuestStage (strictly keyed by guest.userId)
+ * so adding/removing other guests or toggling Spotlight NEVER unmounts or pauses
+ * a participant's voice stream on Android/iOS WebView.
+ */
+const RemoteGuestAudioChannel: React.FC<{
+  publishStreamId: string;
+  rtcEngine?: string;
+  mediaStream: MediaStream | null;
+  isMicOn: boolean;
+  hostMicLocked: boolean;
+  isRoomAudioMuted: boolean;
+  trackTick: number;
+  onGuestAudioAutoplayBlocked?: () => void;
+}> = React.memo(
+  ({
+    publishStreamId,
+    rtcEngine,
+    mediaStream,
+    isMicOn,
+    hostMicLocked,
+    isRoomAudioMuted,
+    trackTick,
+    onGuestAudioAutoplayBlocked,
+  }) => {
+    const audioRef = useRef<HTMLAudioElement | null>(null);
+    const shouldHearGuest = isMicOn && !hostMicLocked && !isRoomAudioMuted;
+
+    useEffect(() => {
+      const audioEl = audioRef.current;
+      if (!audioEl || !publishStreamId) return;
+
+      const isAgoraManaged =
+        liveRtcRouter.isStreamAudioManagedByEngine(publishStreamId) ||
+        rtcEngine === 'agora';
+
+      if (isAgoraManaged && liveRtcRouter.isStreamAudioManagedByEngine(publishStreamId)) {
+        // Agora SDK plays this remote audio track natively — keep DOM <audio> strictly silent to prevent echo.
+        audioEl.muted = true;
+        audioEl.pause();
+        if (audioEl.srcObject) {
+          audioEl.srcObject = null;
+          audioEl.dataset.attachedAudioSig = '';
+        }
+
+        // Compute mute strictly from mic/lock/room state — NEVER from !mediaStream (prevents muting while connecting).
+        liveRtcRouter.setViewerAudioMuted(publishStreamId, !shouldHearGuest);
+        if (shouldHearGuest) {
+          liveRtcRouter.resumeViewerAudio(publishStreamId);
+        }
+
+        const onUnlockAgora = (ev?: Event) => {
+          if (!shouldHearGuest) return;
+          const forceRestart = Boolean((ev as CustomEvent | undefined)?.detail?.forceRestart);
+          liveRtcRouter.setViewerAudioMuted(publishStreamId, false);
+          liveRtcRouter.resumeViewerAudio(publishStreamId, forceRestart);
+        };
+        window.addEventListener('alphamate-unlock-live-audio', onUnlockAgora);
+        window.addEventListener('pointerdown', onUnlockAgora, { passive: true });
+        window.addEventListener('touchstart', onUnlockAgora, { passive: true });
+        window.addEventListener('click', onUnlockAgora, { passive: true });
+        return () => {
+          window.removeEventListener('alphamate-unlock-live-audio', onUnlockAgora);
+          window.removeEventListener('pointerdown', onUnlockAgora);
+          window.removeEventListener('touchstart', onUnlockAgora);
+          window.removeEventListener('click', onUnlockAgora);
+        };
+      }
+
+      // If Agora engine is expected but viewer session is still joining, only keep desired mute state clean
+      if (rtcEngine === 'agora') {
+        liveRtcRouter.setViewerAudioMuted(publishStreamId, !shouldHearGuest);
+        return;
+      }
+
+      // Cloudflare SFU remote audio playback via dedicated persistent <audio> element
+      if (!shouldHearGuest || !mediaStream) {
+        audioEl.muted = true;
+        audioEl.volume = 0;
+        if (!mediaStream) {
+          audioEl.pause();
+          audioEl.srcObject = null;
+          audioEl.dataset.attachedAudioSig = '';
+        }
+        return;
+      }
+
+      const syncAudioTracks = () => {
+        const liveAudioTracks = mediaStream
+          .getAudioTracks()
+          .filter((t) => t.readyState === 'live');
+        liveAudioTracks.forEach((t) => {
+          t.enabled = true;
+        });
+        const audioSig = liveAudioTracks.map((t) => t.id).join(',');
+        const prevSig = audioEl.dataset.attachedAudioSig || '';
+        if (liveAudioTracks.length > 0 && (prevSig !== audioSig || !audioEl.srcObject)) {
+          audioEl.srcObject = new MediaStream(liveAudioTracks);
+          audioEl.dataset.attachedAudioSig = audioSig;
+        }
+        audioEl.autoplay = true;
+        audioEl.muted = false;
+        audioEl.volume = 1.0;
+        return liveAudioTracks.length > 0;
+      };
+
+      const attemptPlay = () => {
+        if (!shouldHearGuest) return;
+        const hasAudio = syncAudioTracks();
+        if (!hasAudio) return;
+        audioEl.muted = false;
+        audioEl.volume = 1.0;
+        const p = audioEl.play();
+        if (p && typeof p.catch === 'function') {
+          p.catch(() => {
+            onGuestAudioAutoplayBlocked?.();
+          });
+        }
+      };
+
+      const onAddTrack = () => {
+        syncAudioTracks();
+        attemptPlay();
+      };
+
+      const onUnlockGesture = () => {
+        if (!shouldHearGuest) return;
+        if (audioEl.paused || audioEl.muted || !audioEl.srcObject) {
+          attemptPlay();
+        }
+      };
+
+      syncAudioTracks();
+      const tracks = mediaStream.getAudioTracks();
+      tracks.forEach((t) => t.addEventListener('unmute', attemptPlay));
+      mediaStream.addEventListener('addtrack', onAddTrack);
+      audioEl.addEventListener('canplay', attemptPlay);
+      window.addEventListener('alphamate-unlock-live-audio', onUnlockGesture);
+      window.addEventListener('pointerdown', onUnlockGesture, { passive: true });
+      window.addEventListener('touchstart', onUnlockGesture, { passive: true });
+      window.addEventListener('click', onUnlockGesture, { passive: true });
+      attemptPlay();
+
+      // Watchdog recovers paused SFU <audio> after Android microphone audio-route switches
+      const watchdog = window.setInterval(() => {
+        if (shouldHearGuest && audioEl.isConnected && (audioEl.paused || audioEl.muted)) {
+          attemptPlay();
+        }
+      }, 2500);
+
+      return () => {
+        window.clearInterval(watchdog);
+        mediaStream.removeEventListener('addtrack', onAddTrack);
+        tracks.forEach((t) => t.removeEventListener('unmute', attemptPlay));
+        audioEl.removeEventListener('canplay', attemptPlay);
+        window.removeEventListener('alphamate-unlock-live-audio', onUnlockGesture);
+        window.removeEventListener('pointerdown', onUnlockGesture);
+        window.removeEventListener('touchstart', onUnlockGesture);
+        window.removeEventListener('click', onUnlockGesture);
+      };
+    }, [
+      publishStreamId,
+      rtcEngine,
+      mediaStream,
+      shouldHearGuest,
+      trackTick,
+      onGuestAudioAutoplayBlocked,
+    ]);
+
+    // Stop & release DOM <audio> strictly when this Guest leaves the stage (unmount)
+    useEffect(() => {
+      return () => {
+        const audioEl = audioRef.current;
+        if (audioEl) {
+          audioEl.pause();
+          audioEl.srcObject = null;
+          audioEl.dataset.attachedAudioSig = '';
+        }
+      };
+    }, []);
+
+    return (
+      <audio
+        ref={audioRef}
+        autoPlay
+        playsInline
+        preload="auto"
+        className="fixed w-px h-px opacity-0 pointer-events-none"
+        aria-hidden="true"
+      />
+    );
+  }
+);
+
+RemoteGuestAudioChannel.displayName = 'RemoteGuestAudioChannel';
+
 const ParticipantVideoTile: React.FC<{
   tile: ParticipantTileData;
   variant: 'main' | 'split' | 'grid' | 'compact';
@@ -106,15 +303,12 @@ const ParticipantVideoTile: React.FC<{
     tile,
     variant,
     trackTick,
-    isRoomAudioMuted,
     isCurrentUserHost,
     onTapGift,
     onTapTile,
     onHostRemoveSpotlight,
-    onGuestAudioAutoplayBlocked,
   }) => {
     const videoRef = useRef<HTMLVideoElement | null>(null);
-    const audioRef = useRef<HTMLAudioElement | null>(null);
     const [videoFrameReady, setVideoFrameReady] = useState(false);
 
     const hasLiveVideoTrack = Boolean(
@@ -170,146 +364,6 @@ const ParticipantVideoTile: React.FC<{
       }
     }, [tile.mediaStream, tile.isLocalSelf, wantVideo, trackTick]);
 
-    // Dedicated remote audio management for remote Guests (never plays local self or Host).
-    // - If Agora manages this guest stream, delegate audio exclusively to Agora SDK (zero double-playback / echo!).
-    // - If Cloudflare SFU manages this guest stream, play via dedicated DOM <audio> keyed by track ID with full autoplay recovery.
-    const guestPublishStreamId = tile.guestSeat?.publishStreamId || '';
-    const shouldPlayRemoteGuestAudio =
-      !tile.isHost && !tile.isLocalSelf && Boolean(tile.mediaStream) && tile.isMicOn && !tile.hostMicLocked;
-
-    useEffect(() => {
-      const audioEl = audioRef.current;
-      const source = tile.mediaStream;
-      if (!audioEl) return;
-
-      const isAgoraManaged =
-        Boolean(guestPublishStreamId) && liveRtcRouter.isStreamAudioManagedByEngine(guestPublishStreamId);
-
-      if (isAgoraManaged) {
-        // Ensure DOM <audio> stays silent while Agora SDK plays the remote audio cleanly
-        audioEl.muted = true;
-        audioEl.pause();
-        audioEl.srcObject = null;
-        audioEl.dataset.attachedAudioSig = '';
-
-        const muteAgora = isRoomAudioMuted || !shouldPlayRemoteGuestAudio;
-        liveRtcRouter.setViewerAudioMuted(guestPublishStreamId, muteAgora);
-        if (!muteAgora) {
-          liveRtcRouter.resumeViewerAudio(guestPublishStreamId);
-        }
-
-        const onUnlockAgora = () => {
-          if (!isRoomAudioMuted && shouldPlayRemoteGuestAudio) {
-            liveRtcRouter.setViewerAudioMuted(guestPublishStreamId, false);
-            liveRtcRouter.resumeViewerAudio(guestPublishStreamId);
-          }
-        };
-        window.addEventListener('alphamate-unlock-live-audio', onUnlockAgora);
-        window.addEventListener('pointerdown', onUnlockAgora, { passive: true });
-        window.addEventListener('touchstart', onUnlockAgora, { passive: true });
-        window.addEventListener('click', onUnlockAgora, { passive: true });
-        return () => {
-          window.removeEventListener('alphamate-unlock-live-audio', onUnlockAgora);
-          window.removeEventListener('pointerdown', onUnlockAgora);
-          window.removeEventListener('touchstart', onUnlockAgora);
-          window.removeEventListener('click', onUnlockAgora);
-        };
-      }
-
-      if (!shouldPlayRemoteGuestAudio || !source) {
-        audioEl.muted = true;
-        audioEl.pause();
-        audioEl.srcObject = null;
-        audioEl.dataset.attachedAudioSig = '';
-        return;
-      }
-
-      const syncAudioTracks = () => {
-        const liveAudioTracks = source
-          .getAudioTracks()
-          .filter((t) => t.readyState === 'live');
-        liveAudioTracks.forEach((t) => {
-          t.enabled = true;
-        });
-        const audioSig = liveAudioTracks.map((t) => t.id).join(',');
-        const prevSig = audioEl.dataset.attachedAudioSig || '';
-        if (liveAudioTracks.length > 0 && (prevSig !== audioSig || !audioEl.srcObject)) {
-          audioEl.srcObject = new MediaStream(liveAudioTracks);
-          audioEl.dataset.attachedAudioSig = audioSig;
-        }
-        audioEl.autoplay = true;
-        audioEl.muted = isRoomAudioMuted;
-        audioEl.volume = 1.0;
-        return liveAudioTracks.length > 0;
-      };
-
-      const attemptPlay = () => {
-        if (isRoomAudioMuted) return;
-        const hasAudio = syncAudioTracks();
-        if (!hasAudio) return;
-        audioEl.muted = false;
-        audioEl.volume = 1.0;
-        const p = audioEl.play();
-        if (p && typeof p.catch === 'function') {
-          p.catch(() => {
-            onGuestAudioAutoplayBlocked?.();
-          });
-        }
-      };
-
-      const onAddTrack = () => {
-        syncAudioTracks();
-        attemptPlay();
-      };
-
-      const onUnlockGesture = () => {
-        if (isRoomAudioMuted) return;
-        if (audioEl.paused || !audioEl.srcObject) {
-          attemptPlay();
-        }
-      };
-
-      syncAudioTracks();
-      const tracks = source.getAudioTracks();
-      tracks.forEach((t) => t.addEventListener('unmute', attemptPlay));
-      source.addEventListener('addtrack', onAddTrack);
-      audioEl.addEventListener('canplay', attemptPlay);
-      window.addEventListener('alphamate-unlock-live-audio', onUnlockGesture);
-      window.addEventListener('pointerdown', onUnlockGesture, { passive: true });
-      window.addEventListener('touchstart', onUnlockGesture, { passive: true });
-      window.addEventListener('click', onUnlockGesture, { passive: true });
-      attemptPlay();
-
-      return () => {
-        source.removeEventListener('addtrack', onAddTrack);
-        tracks.forEach((t) => t.removeEventListener('unmute', attemptPlay));
-        audioEl.removeEventListener('canplay', attemptPlay);
-        window.removeEventListener('alphamate-unlock-live-audio', onUnlockGesture);
-        window.removeEventListener('pointerdown', onUnlockGesture);
-        window.removeEventListener('touchstart', onUnlockGesture);
-        window.removeEventListener('click', onUnlockGesture);
-      };
-    }, [
-      guestPublishStreamId,
-      shouldPlayRemoteGuestAudio,
-      tile.mediaStream,
-      isRoomAudioMuted,
-      trackTick,
-      onGuestAudioAutoplayBlocked,
-    ]);
-
-    // Ensure audio element is stopped cleanly on tile unmount
-    useEffect(() => {
-      return () => {
-        const audioEl = audioRef.current;
-        if (audioEl) {
-          audioEl.pause();
-          audioEl.srcObject = null;
-          audioEl.dataset.attachedAudioSig = '';
-        }
-      };
-    }, []);
-
     const isCompact = variant === 'compact';
     const isMain = variant === 'main';
     const safeAvatar = getHdImageUrl(safeImageSrc(tile.avatar, DEFAULT_AVATAR_URL), DEFAULT_AVATAR_URL);
@@ -327,17 +381,6 @@ const ParticipantVideoTile: React.FC<{
             : 'ring-1 ring-white/15'
         }`}
       >
-        {/* Remote Guest Audio Channel (1x1 invisible element instead of display:none so Android WebView never suppresses audio) */}
-        {!tile.isHost && !tile.isLocalSelf && (
-          <audio
-            ref={audioRef}
-            autoPlay
-            playsInline
-            preload="auto"
-            className="fixed w-px h-px opacity-0 pointer-events-none"
-            aria-hidden="true"
-          />
-        )}
 
         {/* Live Video Stream (always mounted stably, shown ONLY once a real live frame is decoded — zero black screen!) */}
         <video
@@ -707,6 +750,28 @@ export const SoloLiveGuestStage: React.FC<SoloLiveGuestStageProps> = ({
 
   return (
     <div className="w-full h-full px-1.5 pt-1 pb-1 flex flex-col gap-1.5 bg-[#090414]/90">
+      {/* Persistent layout-independent remote Guest audio mixer (never unmounts when guestCount or Spotlight changes) */}
+      {guestTiles
+        .filter((t) => !t.isLocalSelf && Boolean(t.guestSeat?.publishStreamId))
+        .map((t) => (
+          <RemoteGuestAudioChannel
+            key={t.id}
+            publishStreamId={t.guestSeat!.publishStreamId}
+            rtcEngine={
+              t.guestSeat?.rtcEngine ||
+              (t.guestSeat?.agoraChannelName || t.guestSeat?.sfuSessionId?.startsWith('agora:')
+                ? 'agora'
+                : undefined)
+            }
+            mediaStream={t.mediaStream}
+            isMicOn={t.isMicOn}
+            hostMicLocked={t.hostMicLocked}
+            isRoomAudioMuted={isRoomAudioMuted}
+            trackTick={trackTick}
+            onGuestAudioAutoplayBlocked={onGuestAudioAutoplayBlocked}
+          />
+        ))}
+
       {/* LAYOUT A: 1 Host + 1 Guest (50/50 split) */}
       {guestCount === 1 && (
         <div className="grid grid-cols-2 gap-1.5 w-full h-full">

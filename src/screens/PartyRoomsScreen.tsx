@@ -329,6 +329,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     firestoreLeaderboardEntries,
     localLeaderboardOverrides,
     giftTransactions,
+    openLeaderboard,
   } = useApp();
 
   // Party Level: 1 = 4 normal seats, 2 = 8 normal seats, 3 = 12 normal seats, 4 = 16 normal seats
@@ -4419,8 +4420,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   leaveKey
                 );
               }
-              // Sync server-released seat to Firestore atomically so stale Firestore snapshots never restore ghost seats
-              if (ev.seatReleased && isUserHost) {
+              // Sync server-released seat to Firestore atomically ONLY if user is genuinely absent
+              if (
+                ev.seatReleased &&
+                isUserHost &&
+                ev.userId !== effectiveUserId &&
+                !activePresentUserIdsRef.current.has(ev.userId)
+              ) {
                 releaseDisconnectedPartyUserSeatAtomic(roomId, ev.userId).catch(() => {});
               }
             }
@@ -5750,8 +5756,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         showToast('That seat was just taken by someone else.');
       } else if (res.reason === 'USER_RESTRICTED') {
         showToast('You are restricted from taking a seat here. 🚫');
+      } else if (res.reason === 'ROOM_CLOSED' || res.reason === 'ROOM_NOT_FOUND') {
+        showToast('This Party Room is no longer active.');
+      } else if (res.reason === 'SEAT_BUSY_RETRY') {
+        showToast('Room is busy — please tap the seat again.');
+      } else if (res.reason === 'AUTH_REQUIRED') {
+        showToast('Please sign in to take a seat.');
       } else {
-        showToast('Unable to join seat right now.');
+        showToast('Unable to join seat right now. Please tap again.');
       }
       return;
     }
@@ -6082,9 +6094,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                 <div className="flex items-center gap-1.5">
                   <button
                     type="button"
-                    onClick={() => setShowLeaderboardModal(true)}
+                    onClick={() => openLeaderboard('hourly')}
                     className="h-6 px-2.5 rounded-full bg-black/38 backdrop-blur-md border border-white/12 hover:bg-black/55 flex items-center gap-1.5 text-white cursor-pointer transition-colors"
-                    title="Room Gift Coins"
+                    title="Global Ranking"
                   >
                     <span className="text-[11px] leading-none">🪙</span>
                     <span className="text-[11px] font-extrabold text-amber-200 tabular-nums">
@@ -6105,12 +6117,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
                 <button
                   type="button"
-                  onClick={() => setShowLeaderboardModal(true)}
+                  onClick={() => openLeaderboard('hourly')}
                   className="h-6 px-2.5 rounded-full bg-black/38 backdrop-blur-md border border-white/12 hover:bg-black/55 flex items-center gap-1 text-[11px] font-bold text-white cursor-pointer transition-colors"
-                  title="Top Contributors"
+                  title="Global Top 100 Ranking"
                 >
                   <Trophy className="w-3 h-3 text-amber-300" />
-                  <span>Top 100+</span>
+                  <span>Top 100</span>
                 </button>
               </div>
             </div>
@@ -6601,11 +6613,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setShowLeaderboardModal(true)}
+                  onClick={() => openLeaderboard('hourly')}
                   className="px-2 py-0.5 rounded-full bg-black/45 backdrop-blur-md border border-amber-300/35 text-[9.5px] font-black text-amber-200 tabular-nums cursor-pointer"
-                  title="Your Level"
+                  title="Global Top 100 Ranking"
                 >
-                  Lv.{currentUser.level ?? 1}
+                  Lv.{currentUser.level ?? 0}
                 </button>
               </div>
 
@@ -8095,12 +8107,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                       type="button"
                       onClick={() => {
                         setShowMoreModal(false);
-                        setShowLeaderboardModal(true);
+                        openLeaderboard('hourly');
                       }}
                       className="p-2.5 rounded-2xl bg-white/[0.05] border border-white/10 hover:border-amber-400/50 flex flex-col items-center gap-1.5 text-zinc-200 cursor-pointer transition-colors"
                     >
                       <Trophy className="w-4 h-4 text-amber-300" />
-                      <span className="text-[10px] font-bold truncate max-w-full">Top 100+</span>
+                      <span className="text-[10px] font-bold truncate max-w-full">Top 100</span>
                     </button>
 
                     {canModerate && (
@@ -9143,11 +9155,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
               </button>
 
               <button
-                onClick={() => setShowLeaderboardModal(true)}
+                onClick={() => openLeaderboard('hourly')}
                 className="px-3.5 py-1.5 rounded-xl bg-[#1C0D36]/80 hover:bg-[#2A144E] text-amber-300 border border-amber-400/40 text-[11px] font-black shadow-md hover:brightness-110 active:scale-95 transition-all flex items-center gap-1.5 cursor-pointer"
               >
                 <Trophy className="w-3.5 h-3.5 text-amber-400 fill-amber-400" />
-                <span>Leaderboard</span>
+                <span>Top 100</span>
               </button>
             </div>
           </div>

@@ -160,6 +160,7 @@ class LiveRtcRouter {
         isMicOn: params.isMicOn,
         parentStreamId: params.parentStreamId,
         isGuestPublisher: params.isGuestPublisher,
+        onLocalStreamReady: params.onLocalStreamReady,
         onConnectionStateChange: params.onConnectionStateChange,
         onReconnected: (r) => params.onReconnected?.({ stream: r.stream }),
       });
@@ -445,14 +446,14 @@ class LiveRtcRouter {
     );
   }
 
-  public resumeViewerAudio(streamId: string): void {
+  public resumeViewerAudio(streamId: string, forceRestart = false): void {
     if (this.viewerEngineByStream.get(streamId) === 'agora') {
-      agoraLiveEngine.resumeViewerAudio(streamId);
+      agoraLiveEngine.resumeViewerAudio(streamId, forceRestart);
     }
   }
 
-  public resumeAllViewerAudio(): void {
-    agoraLiveEngine.resumeAllViewerAudio();
+  public resumeAllViewerAudio(forceRestart = false): void {
+    agoraLiveEngine.resumeAllViewerAudio(forceRestart);
   }
 
   public setViewerAudioMuted(streamId: string, muted: boolean): void {
