@@ -596,9 +596,7 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
 
       {/* 3. FINITE NON-BLINKING FULL-SCREEN 3D VISUAL ANIMATION EFFECTS (5s - 7.5s) */}
       <div
-        className={`relative flex-1 flex items-center justify-center pointer-events-none ${
-          pkLowerViewport ? 'scale-[0.86]' : ''
-        }`}
+        className="relative flex-1 w-full h-full flex items-center justify-center pointer-events-none"
         style={{
           opacity: (() => {
             const baseOpacity = Number.isFinite(Number(currentEvent.gift?.opacity))

@@ -727,7 +727,7 @@ export const ALPHA_MATE_10_ANIMATED_GIFTS: UnifiedGiftConfig[] = ALPHA_MATE_10_G
       enableSound: true,
       edgeFeather: resolvedEdgeFeather,
       blendMode: 'normal',
-      chromaKeyEnabled: seed.chromaKeyEnabled,
+      chromaKeyEnabled: seed.chromaKeyEnabled ?? false,
       chromaKeyColor: seed.chromaKeyColor,
       status: 'published',
       isActive: true,

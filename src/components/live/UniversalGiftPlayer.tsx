@@ -263,7 +263,9 @@ const SvgaGiftCanvas: React.FC<{
   return (
     <div
       ref={containerRef}
-      className="w-full h-full select-none pointer-events-none"
+      className={`w-full h-full select-none pointer-events-none ${
+        contentMode === 'AspectFill' ? '[&_canvas]:!w-full [&_canvas]:!h-full [&_canvas]:object-cover' : ''
+      }`}
       style={{ backgroundColor: 'transparent', transform: 'translateZ(0)' }}
     />
   );
@@ -1258,10 +1260,13 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
       isOverlayBackgroundMode ||
       (isVideoFormat && videoAspect !== 'landscape'));
 
+  const pkObjectPositionClass =
+    videoAspect === 'landscape' || isTransparentFloatingVideo
+      ? 'object-center'
+      : 'object-[center_20%]';
+
   const videoSizingClass = pkLowerViewport
-    ? isTransparentFloatingVideo
-      ? 'w-full h-full object-contain object-center'
-      : 'w-full h-full object-cover object-[center_20%]'
+    ? `w-full h-full object-cover ${pkObjectPositionClass}`
     : isTransparentFloatingVideo
     ? 'w-full h-full object-contain'
     : isFullViewportCover
@@ -1269,9 +1274,7 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
     : 'w-full h-auto max-h-full object-contain';
 
   const rasterSizingClass = pkLowerViewport
-    ? isNativeTransparentAsset
-      ? 'w-full h-full object-contain object-center'
-      : 'w-full h-full object-cover object-[center_20%]'
+    ? `w-full h-full object-cover ${isNativeTransparentAsset ? 'object-center' : 'object-[center_20%]'}`
     : position === 'fullscreen' || isOverlayBackgroundMode
     ? 'w-full h-full object-contain'
     : 'w-full h-full object-contain';
@@ -1342,8 +1345,12 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
               <img
                 src={fallbackArt}
                 alt={event.gift.name}
-                className="relative z-10 w-[72vw] max-w-[320px] max-h-[58vh] object-contain drop-shadow-[0_0_38px_rgba(251,191,36,0.8)] animate-bounce"
-                style={{ animationDuration: '2.4s' }}
+                className={
+                  pkLowerViewport
+                    ? 'relative z-10 w-full h-full object-cover object-center drop-shadow-[0_0_38px_rgba(251,191,36,0.8)]'
+                    : 'relative z-10 w-[72vw] max-w-[320px] max-h-[58vh] object-contain drop-shadow-[0_0_38px_rgba(251,191,36,0.8)] animate-bounce'
+                }
+                style={pkLowerViewport ? undefined : { animationDuration: '2.4s' }}
               />
             ) : (
               <span className="relative z-10 text-8xl drop-shadow-[0_0_30px_rgba(251,191,36,0.85)] animate-bounce">
@@ -1614,7 +1621,8 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
             similarity={effectiveChromaKeySimilarity}
             smoothness={effectiveChromaKeySmoothness}
             spill={effectiveChromaKeySpill}
-            objectFit="contain"
+            objectFit={pkLowerViewport ? 'cover' : 'contain'}
+            className={pkLowerViewport ? pkObjectPositionClass : ''}
             onTaintFallback={() => setChromaKeyTainted(true)}
           />
         )}
@@ -1724,7 +1732,15 @@ export const UniversalGiftPlayer: React.FC<UniversalGiftPlayerProps> = ({
             className="relative w-full h-full flex items-center justify-center transition-[opacity,transform,filter] duration-300 ease-out"
             style={{
               opacity: effectiveAnimatedOpacity,
-              transform: `scale(${pkLowerViewport ? Math.min(1, animatedScale) : animatedScale}) translateZ(0)`,
+              transform: `scale(${
+                pkLowerViewport
+                  ? phase === 'enter'
+                    ? 1.03
+                    : phase === 'exit'
+                    ? 1.02
+                    : 1
+                  : animatedScale
+              }) translateZ(0)`,
               filter: animatedBlurPx > 0 ? `blur(${animatedBlurPx}px)` : undefined,
               transformOrigin: 'center center',
               backgroundColor: 'transparent',

@@ -324,12 +324,19 @@ jobs:
               echo "::error::Expected signed android/app/build/outputs/bundle/release/app-release.aab was not generated."
               exit 1
             fi
+            # Verify the AAB zip structure itself is 100% intact and uncorrupted
+            unzip -tqq android/app/build/outputs/bundle/release/app-release.aab
             AAB_VERIFY=$(jarsigner -verify -verbose -certs android/app/build/outputs/bundle/release/app-release.aab 2>&1)
             echo "$AAB_VERIFY"
             if ! echo "$AAB_VERIFY" | grep -q "jar verified."; then
               echo "::error::app-release.aab signature verification failed (jar is not verified)."
               exit 1
             fi
+            # Stage ONLY the single clean signed .aab file (no mapping.txt, no extra code/files, no nested folders)
+            rm -rf dist-release-aab
+            mkdir -p dist-release-aab
+            cp android/app/build/outputs/bundle/release/app-release.aab dist-release-aab/app-release.aab
+            ls -lh dist-release-aab/app-release.aab
           fi
 
       - name: Cleanup Temporary Keystore
@@ -341,7 +348,9 @@ jobs:
         if: always()
         with:
           name: alphamate-debug-apk
-          path: android/app/build/outputs/apk/debug/*.apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 0
+          include-hidden-files: false
           if-no-files-found: warn
           retention-days: 14
 
@@ -350,7 +359,9 @@ jobs:
         if: always()
         with:
           name: alphamate-release-apk
-          path: android/app/build/outputs/apk/release/*.apk
+          path: android/app/build/outputs/apk/release/app-release.apk
+          compression-level: 0
+          include-hidden-files: false
           if-no-files-found: warn
           retention-days: 14
 
@@ -359,8 +370,8 @@ jobs:
         if: env.SIGNED_RELEASE == 'true'
         with:
           name: alphamate-release-aab
-          path: |
-            android/app/build/outputs/bundle/release/*.aab
-            android/app/build/outputs/mapping/release/mapping.txt
-          if-no-files-found: warn
+          path: dist-release-aab/app-release.aab
+          compression-level: 0
+          include-hidden-files: false
+          if-no-files-found: error
           retention-days: 14
