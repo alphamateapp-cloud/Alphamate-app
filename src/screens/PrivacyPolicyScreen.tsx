@@ -216,9 +216,10 @@ export const PrivacyPolicyScreen: React.FC = () => {
             transfers, Diamond-to-Coin conversions, and withdrawal request records.
           </p>
           <p>
-            When you submit a Diamond withdrawal request in the Wallet screen, the application records the requested USD
-            amount, estimated PKR reference value, chosen payout method (JazzCash, EasyPaisa, Bank, or USDT), account
-            title / beneficiary name, account number / IBAN / wallet address, and optional bank name or branch city.
+            When you submit a Diamond withdrawal request in the Wallet screen, the application records the requested
+            Diamond amount, PKR payout value (at Rs. 2.50 per Diamond), chosen payout method (JazzCash, EasyPaisa, Bank
+            Account, or USDT), account title / beneficiary name, account number / IBAN / wallet address, and optional
+            bank name or branch city.
           </p>
           <p className="text-xs text-zinc-400">
             <strong>Current Implementation Notice:</strong> Wallet recharges and withdrawal submissions in this version

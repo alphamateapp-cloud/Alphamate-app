@@ -706,7 +706,7 @@ export interface WalletTransaction {
   id: string;
   type: 'recharge' | 'reward' | 'gift_sent' | 'gift_received' | 'vip_upgrade' | 'withdrawal' | 'agency_transfer' | 'diamond_exchange';
   amount: number;
-  currency: 'coins' | 'diamonds' | 'USD';
+  currency: 'coins' | 'diamonds' | 'PKR' | 'USD';
   walletType?: 'gifting' | 'earnings';
   direction?: 'credit' | 'debit';
   balanceBefore?: number;

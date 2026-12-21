@@ -4,7 +4,13 @@ import { PullToRefresh, RefreshScopeButton } from '../components/common/PullToRe
 import {
   formatGiftNumber,
   COIN_RATE_PKR,
+  DIAMOND_RATE_PKR,
+  MIN_WITHDRAWAL_DIAMONDS,
+  MIN_WITHDRAWAL_PKR,
+  MIN_EXCHANGE_DIAMONDS,
+  USD_TO_PKR_REFERENCE_RATE,
   calculateCoinPricePkr,
+  calculateDiamondValuePkr,
   formatPkr,
 } from '../utils/numberFormat';
 import {
@@ -31,12 +37,6 @@ import {
   Zap,
   Info,
   Clock,
-  DollarSign,
-  Smartphone,
-  ExternalLink,
-  Check,
-  Phone,
-  Hash,
 } from 'lucide-react';
 
 export const WalletScreen: React.FC = () => {
@@ -60,7 +60,7 @@ export const WalletScreen: React.FC = () => {
   const [activeTab, setActiveTab] = useState<'recharge' | 'withdraw' | 'exchange' | 'history'>('recharge');
   const [historyFilter, setHistoryFilter] = useState<'all' | 'recharge' | 'withdrawal' | 'reward' | 'gift_received'>('all');
 
-  // PKR Coin Purchase state (Official rate: Rs. 2.50 per coin)
+  // PKR Coin Purchase state (Official unified rate: Rs. 2.50 per coin)
   const [selectedPackage, setSelectedPackage] = useState<{
     coins: number;
     pricePkr: number;
@@ -90,9 +90,8 @@ export const WalletScreen: React.FC = () => {
     return () => unsub();
   }, [currentUser.id]);
 
-  // Withdrawal state (Limits in USD for global clarity, with PKR live calculations)
-  const USD_TO_PKR_RATE = 280;
-  const [withdrawAmountUSD, setWithdrawAmountUSD] = useState<number>(10);
+  // Withdrawal state (Unified Rs. 2.50 PKR per Diamond; minimum 400 Diamonds = Rs. 1,000 PKR)
+  const [withdrawDiamondsAmount, setWithdrawDiamondsAmount] = useState<number>(MIN_WITHDRAWAL_DIAMONDS);
   const [withdrawMethod, setWithdrawMethod] = useState<'JazzCash' | 'EasyPaisa' | 'Bank' | 'USDT'>('JazzCash');
   const [accountTitle, setAccountTitle] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
@@ -103,8 +102,8 @@ export const WalletScreen: React.FC = () => {
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
   const [withdrawSuccess, setWithdrawSuccess] = useState<string | null>(null);
 
-  // Exchange Diamonds to Coins state (1 Diamond = 1 Coin)
-  const [exchangeAmount, setExchangeAmount] = useState<number>(10000);
+  // Exchange Diamonds to Coins state (1 Diamond = 1 Coin, both Rs. 2.50 PKR)
+  const [exchangeAmount, setExchangeAmount] = useState<number>(100);
   const [isProcessingExchange, setIsProcessingExchange] = useState(false);
   const [exchangeFeedback, setExchangeFeedback] = useState<{ message: string; isError: boolean } | null>(null);
 
@@ -153,15 +152,18 @@ export const WalletScreen: React.FC = () => {
     'Other / Custom Bank',
   ];
 
-  // Rate: 10,000 Diamonds = $1.00 USD
-  const diamondsUSDValue = (diamonds / 10000).toFixed(2);
-  const heldUSDValue = ((heldDiamonds || 0) / 10000).toFixed(2);
-  const totalDiamonds = diamonds + (heldDiamonds || 0);
+  // Unified Rs. 2.50 PKR valuation across Coins & Diamonds
+  const coinsPkrValue = calculateCoinPricePkr(coins);
+  const diamondsPkrValue = calculateDiamondValuePkr(diamonds);
+  const heldDiamondsPkrValue = calculateDiamondValuePkr(heldDiamonds || 0);
 
-  const minWithdrawalDiamonds = 100000; // $10 = 100,000 Diamonds
-  const isEligibleForWithdraw = diamonds >= minWithdrawalDiamonds;
-  const diamondsNeededForChosenUSD = Math.round(withdrawAmountUSD * 10000);
-  const estimatedPKRPayout = Math.round(withdrawAmountUSD * USD_TO_PKR_RATE);
+  const isEligibleForWithdraw = diamonds >= MIN_WITHDRAWAL_DIAMONDS;
+  const safeWithdrawDiamonds = Math.max(0, Math.floor(Number(withdrawDiamondsAmount) || 0));
+  const estimatedPkrPayout = calculateDiamondValuePkr(safeWithdrawDiamonds);
+  const estimatedUsdtPayout = (estimatedPkrPayout / USD_TO_PKR_REFERENCE_RATE).toFixed(2);
+
+  const safeExchangeAmount = Math.max(0, Math.floor(Number(exchangeAmount) || 0));
+  const exchangePkrValue = calculateDiamondValuePkr(safeExchangeAmount);
 
   // Active Pending Withdrawals
   const pendingWithdrawals = transactions.filter(
@@ -218,7 +220,7 @@ export const WalletScreen: React.FC = () => {
         )} Coins (${formatPkr(effectivePurchasePkr)}) via ${paymentMethod}! Coins will be credited once verified.`
       );
       setPayerTrxId('');
-      showToast(`Coin purchase order submitted (${formatPkr(effectivePurchasePkr)})!`);
+      showToast(`Coin order submitted (${formatPkr(effectivePurchasePkr)})!`);
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Could not submit coin purchase order.';
       setPurchaseError(msg);
@@ -233,20 +235,24 @@ export const WalletScreen: React.FC = () => {
   );
   const hasApprovedCoinSellers = officialCoinSellerProfiles.length > 0;
 
-  // Withdraw Handler
+  // Withdraw Handler (Unified Rs. 2.50 PKR per Diamond)
   const handleSubmitWithdrawal = (e: React.FormEvent) => {
     e.preventDefault();
     setWithdrawError(null);
     setWithdrawSuccess(null);
 
-    if (withdrawAmountUSD < 10) {
-      setWithdrawError('Minimum withdrawal amount is $10.00 USD (100,000 Diamonds).');
+    if (safeWithdrawDiamonds < MIN_WITHDRAWAL_DIAMONDS) {
+      setWithdrawError(
+        `Minimum withdrawal is ${MIN_WITHDRAWAL_DIAMONDS.toLocaleString()} Diamonds (${formatPkr(MIN_WITHDRAWAL_PKR)}).`
+      );
       return;
     }
 
-    if (diamonds < diamondsNeededForChosenUSD) {
+    if (diamonds < safeWithdrawDiamonds) {
       setWithdrawError(
-        `Insufficient diamonds! You need ${diamondsNeededForChosenUSD.toLocaleString()} Diamonds for a $${withdrawAmountUSD.toFixed(2)} USD withdrawal.`
+        `Insufficient diamonds! You need ${safeWithdrawDiamonds.toLocaleString()} 💎 (${formatPkr(
+          estimatedPkrPayout
+        )}), available: ${diamonds.toLocaleString()} 💎.`
       );
       return;
     }
@@ -270,7 +276,7 @@ export const WalletScreen: React.FC = () => {
 
     setIsProcessingWithdraw(true);
     setTimeout(() => {
-      const res = withdrawDiamonds(withdrawAmountUSD, withdrawMethod, {
+      const res = withdrawDiamonds(safeWithdrawDiamonds, withdrawMethod, {
         title: accountTitle.trim(),
         number: accountNumber.trim(),
         bankName: finalBank ? `${finalBank}${branchCity ? ` (${branchCity.trim()})` : ''}` : undefined,
@@ -284,37 +290,45 @@ export const WalletScreen: React.FC = () => {
         setCustomBankName('');
         setBranchCity('');
         showToast(
-          `Withdrawal of $${withdrawAmountUSD.toFixed(2)} (PKR ${estimatedPKRPayout.toLocaleString()}) submitted! Status: Pending.`
+          `Withdrawal of ${safeWithdrawDiamonds.toLocaleString()} 💎 (${formatPkr(estimatedPkrPayout)}) submitted!`
         );
       } else {
         setWithdrawError(res.message);
       }
-    }, 600);
+    }, 450);
   };
 
-  // Exchange Diamonds to Coins Handler (One-Way Swap)
+  // Exchange Diamonds to Coins Handler (1 Diamond = 1 Coin, Rs. 2.50 PKR each)
   const handleExecuteExchange = () => {
     setExchangeFeedback(null);
-    if (exchangeAmount <= 0) {
-      setExchangeFeedback({ message: 'Please enter a valid amount of diamonds', isError: true });
+    if (safeExchangeAmount < MIN_EXCHANGE_DIAMONDS) {
+      setExchangeFeedback({
+        message: `Minimum exchange is ${MIN_EXCHANGE_DIAMONDS} Diamonds (${formatPkr(
+          calculateDiamondValuePkr(MIN_EXCHANGE_DIAMONDS)
+        )}).`,
+        isError: true,
+      });
       return;
     }
-    if (diamonds < exchangeAmount) {
-      setExchangeFeedback({ message: 'Insufficient diamonds balance for this exchange', isError: true });
+    if (diamonds < safeExchangeAmount) {
+      setExchangeFeedback({
+        message: `Insufficient diamonds balance. Available: ${diamonds.toLocaleString()} 💎.`,
+        isError: true,
+      });
       return;
     }
 
     setIsProcessingExchange(true);
     setTimeout(() => {
-      const res = exchangeDiamondsToCoins(exchangeAmount);
+      const res = exchangeDiamondsToCoins(safeExchangeAmount);
       setIsProcessingExchange(false);
       if (res.success) {
         setExchangeFeedback({ message: res.message, isError: false });
-        showToast(`Successfully converted ${exchangeAmount.toLocaleString()} Diamonds to Coins!`);
+        showToast(`Converted ${safeExchangeAmount.toLocaleString()} 💎 → ${safeExchangeAmount.toLocaleString()} Coins!`);
       } else {
         setExchangeFeedback({ message: res.message, isError: true });
       }
-    }, 400);
+    }, 350);
   };
 
   // Filtered transactions
@@ -327,6 +341,21 @@ export const WalletScreen: React.FC = () => {
     return true;
   });
 
+  const withdrawPresets = [
+    { label: '400 💎', sub: 'Rs. 1,000', value: 400 },
+    { label: '1,000 💎', sub: 'Rs. 2,500', value: 1000 },
+    { label: '2,000 💎', sub: 'Rs. 5,000', value: 2000 },
+    { label: '4,000 💎', sub: 'Rs. 10,000', value: 4000 },
+    { label: 'All 💎', sub: formatPkr(diamondsPkrValue), value: diamonds },
+  ];
+
+  const exchangePresets = [
+    { label: '50 💎', sub: 'Rs. 125', value: 50 },
+    { label: '100 💎', sub: 'Rs. 250', value: 100 },
+    { label: '500 💎', sub: 'Rs. 1,250', value: 500 },
+    { label: 'All 💎', sub: formatPkr(diamondsPkrValue), value: diamonds },
+  ];
+
   return (
     <div
       ref={scrollContainerRef}
@@ -337,1128 +366,1198 @@ export const WalletScreen: React.FC = () => {
         label="Refreshing wallet..."
         onRefresh={() => refreshScope('wallet')}
       />
+
       {/* Toast Feedback */}
       {toastMessage && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-2xl bg-[#1E0F36]/95 border border-[#A855F7]/40 text-white text-xs font-bold shadow-2xl backdrop-blur-md flex items-center gap-2 animate-bounce">
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] px-4 py-2.5 rounded-2xl bg-[#1E0F36]/95 border border-[#A855F7]/40 text-white text-xs font-bold shadow-2xl backdrop-blur-md flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-          <span>{toastMessage}</span>
+          <span className="truncate">{toastMessage}</span>
         </div>
       )}
 
       {/* Top Header Bar */}
-      <div className="sticky top-0 z-30 w-full bg-[#0E061B]/90 backdrop-blur-xl border-b border-[#A855F7]/20 px-4 py-3 flex items-center justify-between">
-        <div className="flex items-center gap-3">
+      <div className="sticky top-0 z-30 w-full bg-[#0E061B]/95 backdrop-blur-xl border-b border-[#A855F7]/20 px-4 py-3 flex items-center justify-between gap-2">
+        <div className="flex items-center gap-2.5 min-w-0">
           <button
+            type="button"
             onClick={navigateBack}
-            className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-zinc-300 hover:text-white transition-colors cursor-pointer shrink-0"
+            className="w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-zinc-300 hover:text-white transition-colors cursor-pointer shrink-0"
+            aria-label="Go back"
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <div>
-            <h1 className="text-sm sm:text-base font-black text-white">Alpha Wallet</h1>
-            <p className="text-[10px] text-zinc-400">Coins & Diamonds Treasury</p>
+          <div className="min-w-0">
+            <h1 className="text-sm sm:text-base font-black text-white truncate">Alpha Wallet</h1>
+            <p className="text-[11px] text-zinc-400 truncate">1 Coin = 1 💎 = Rs. {COIN_RATE_PKR.toFixed(2)} PKR</p>
           </div>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex items-center gap-2 shrink-0">
           <RefreshScopeButton scope="wallet" compact title="Refresh wallet balances" />
-          <div className="flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 border border-emerald-500/30 text-[10px] text-emerald-300 font-bold">
-            <ShieldCheck className="w-3.5 h-3.5" />
-            <span>256-Bit SSL</span>
+          <div className="hidden xs:flex sm:flex items-center gap-1 text-[11px] text-emerald-300 font-semibold whitespace-nowrap">
+            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
+            <span>Secured</span>
           </div>
         </div>
       </div>
 
-      {/* Dual Balance Hero Section (Coins & Diamonds with Held Balance) */}
-      <div className="p-4 space-y-3">
-        <div className="relative rounded-3xl p-5 overflow-hidden bg-gradient-to-b from-[#230D42] via-[#16082C] to-[#0D041A] border border-[#A855F7]/40 shadow-2xl shadow-[#7928CA]/20">
-          <div className="absolute -top-12 -right-12 w-36 h-36 rounded-full bg-[#EC4899]/20 blur-3xl pointer-events-none" />
-          <div className="absolute -bottom-12 -left-12 w-36 h-36 rounded-full bg-[#7928CA]/30 blur-3xl pointer-events-none" />
+      {/* Main Responsive Content Container */}
+      <div className="w-full max-w-3xl mx-auto">
+        {/* Dual Balance Hero Section */}
+        <div className="p-4 space-y-3">
+          <div className="relative rounded-3xl p-4 sm:p-5 overflow-hidden bg-gradient-to-b from-[#230D42] via-[#16082C] to-[#0D041A] border border-[#A855F7]/35 shadow-2xl shadow-[#7928CA]/20">
+            <div className="absolute -top-12 -right-12 w-36 h-36 rounded-full bg-[#EC4899]/20 blur-3xl pointer-events-none" />
+            <div className="absolute -bottom-12 -left-12 w-36 h-36 rounded-full bg-[#7928CA]/25 blur-3xl pointer-events-none" />
 
-          {/* Header Row */}
-          <div className="relative z-10 flex items-center justify-between mb-4">
-            <span className="text-[11px] font-black uppercase tracking-wider text-purple-300 flex items-center gap-1.5">
-              <Wallet className="w-3.5 h-3.5 text-amber-400" />
-              <span>Available Treasury Balances</span>
-            </span>
-            <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 text-[9px] font-black border border-amber-400/30 font-mono">
-              10,000 💎 = $1.00 USD
-            </span>
-          </div>
-
-          {/* Two Main Balance Blocks */}
-          <div className="relative z-10 grid grid-cols-2 gap-3">
-            {/* Box 1: Coins (Buying, Game wins, Daily bonus) */}
-            <div className="p-3.5 rounded-2xl bg-black/40 border border-amber-400/30 backdrop-blur-md flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <div className="flex items-center gap-1.5">
-                    <div className="w-6 h-6 rounded-full bg-amber-400 flex items-center justify-center text-black shadow">
-                      <Coins className="w-3.5 h-3.5 fill-current text-black" />
-                    </div>
-                    <span className="text-[10.5px] font-black uppercase text-amber-300">Coins</span>
-                  </div>
-                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-amber-400/20 text-amber-200 font-bold">
-                    Spending
-                  </span>
-                </div>
-
-                <div className="text-xl sm:text-2xl font-black font-mono text-white tracking-tight mt-1 truncate">
-                  {formatGiftNumber(coins)}
-                </div>
-                <p className="text-[9.5px] text-zinc-400 mt-0.5 leading-tight">
-                  Rate: Rs. {COIN_RATE_PKR.toFixed(2)} / Coin
-                </p>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => setActiveTab('recharge')}
-                className="mt-3 w-full py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-600 text-black font-black text-[10.5px] uppercase tracking-wider shadow cursor-pointer hover:brightness-110 active:scale-95 transition-all text-center flex items-center justify-center gap-1"
-              >
-                <Zap className="w-3 h-3 fill-current" />
-                <span>Buy Coins ⚡</span>
-              </button>
+            {/* Header Row */}
+            <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 mb-3.5">
+              <span className="text-xs font-bold text-purple-200 flex items-center gap-1.5 min-w-0">
+                <Wallet className="w-4 h-4 text-amber-400 shrink-0" />
+                <span className="truncate">Treasury Balances</span>
+              </span>
+              <span className="text-[11px] font-mono font-bold text-amber-300 whitespace-nowrap tabular-nums">
+                1 Coin = 1 💎 = Rs. {COIN_RATE_PKR.toFixed(2)}
+              </span>
             </div>
 
-            {/* Box 2: Earnings Wallet (Diamonds from received gifts — Exchange & Withdraw both front-and-center) */}
-            <div className="p-3.5 rounded-2xl bg-black/40 border border-[#EC4899]/30 backdrop-blur-md flex flex-col justify-between">
-              <div>
-                <div className="flex items-center justify-between mb-1">
-                  <div className="flex items-center gap-1.5">
-                    <div className="w-6 h-6 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white shadow">
-                      <span className="text-xs">💎</span>
+            {/* Two Main Balance Cards — Clean Single Action Button Per Card (Zero Crowding/Overlap) */}
+            <div className="relative z-10 grid grid-cols-2 gap-3">
+              {/* Card 1: Gifting Coins Wallet */}
+              <div className="p-3.5 rounded-2xl bg-black/45 border border-amber-400/30 backdrop-blur-md flex flex-col justify-between min-w-0">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 mb-1.5 min-w-0">
+                    <div className="w-6 h-6 rounded-full bg-amber-400 flex items-center justify-center text-black shrink-0">
+                      <Coins className="w-3.5 h-3.5 fill-current text-black" />
                     </div>
-                    <span className="text-[10.5px] font-black uppercase text-pink-300">Earnings</span>
+                    <span className="text-xs font-bold text-amber-300 truncate">Coins</span>
                   </div>
-                  <span className="text-[9px] px-1.5 py-0.2 rounded bg-pink-500/20 text-pink-200 font-bold">
-                    Gifts
-                  </span>
-                </div>
 
-                <div className="text-xl sm:text-2xl font-black font-mono text-[#EC4899] tracking-tight mt-1 truncate">
-                  {formatGiftNumber(diamonds)}
-                </div>
-                <div className="flex items-center gap-1 text-[10px] font-mono text-emerald-400 font-bold mt-0.5">
-                  <span>≈ ${diamondsUSDValue} USD</span>
-                </div>
-
-                {/* Held Diamonds Tag if any */}
-                {(heldDiamonds || 0) > 0 && (
-                  <div className="mt-1 flex items-center gap-1 text-[9px] font-mono text-amber-300 font-bold bg-amber-400/10 px-1.5 py-0.5 rounded border border-amber-400/20">
-                    <Lock className="w-2.5 h-2.5" />
-                    <span>{formatGiftNumber(heldDiamonds)} 💎 Held</span>
+                  <div className="text-xl sm:text-2xl font-black font-mono tabular-nums text-white tracking-tight truncate">
+                    {formatGiftNumber(coins)}
                   </div>
-                )}
-              </div>
+                  <div className="text-[11px] font-mono tabular-nums text-amber-200/90 font-semibold mt-0.5 truncate">
+                    ≈ {formatPkr(coinsPkrValue)}
+                  </div>
+                  <p className="text-[10px] text-zinc-400 mt-0.5 truncate">
+                    Gifting Wallet · Rs. {COIN_RATE_PKR.toFixed(2)}
+                  </p>
+                </div>
 
-              <div className="mt-3 grid grid-cols-2 gap-1.5">
                 <button
                   type="button"
-                  onClick={() => setActiveTab('exchange')}
-                  className="py-2 px-1.5 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white font-black text-[10px] uppercase tracking-wide shadow cursor-pointer hover:brightness-110 active:scale-95 transition-all flex items-center justify-center gap-1"
-                  title="Exchange Earnings Diamonds to Coins"
+                  onClick={() => setActiveTab('recharge')}
+                  className="mt-3 w-full min-h-[42px] px-3 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 text-black font-black text-xs shadow cursor-pointer hover:brightness-110 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
-                  <Repeat className="w-3 h-3 shrink-0" />
-                  <span>Exchange</span>
+                  <Zap className="w-3.5 h-3.5 fill-current shrink-0" />
+                  <span className="truncate">Buy Coins</span>
                 </button>
+              </div>
+
+              {/* Card 2: Earnings Diamonds Wallet */}
+              <div className="p-3.5 rounded-2xl bg-black/45 border border-[#EC4899]/35 backdrop-blur-md flex flex-col justify-between min-w-0">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 mb-1.5 min-w-0">
+                    <div className="w-6 h-6 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white shrink-0">
+                      <span className="text-xs leading-none">💎</span>
+                    </div>
+                    <span className="text-xs font-bold text-pink-300 truncate">Earnings</span>
+                  </div>
+
+                  <div className="text-xl sm:text-2xl font-black font-mono tabular-nums text-[#EC4899] tracking-tight truncate">
+                    {formatGiftNumber(diamonds)}
+                  </div>
+                  <div className="text-[11px] font-mono tabular-nums text-emerald-400 font-bold mt-0.5 truncate">
+                    ≈ {formatPkr(diamondsPkrValue)}
+                  </div>
+
+                  {(heldDiamonds || 0) > 0 ? (
+                    <div className="mt-1 flex items-center gap-1 text-[10px] font-mono tabular-nums text-amber-300 font-semibold truncate">
+                      <Lock className="w-3 h-3 shrink-0" />
+                      <span className="truncate">
+                        {formatGiftNumber(heldDiamonds)} 💎 ({formatPkr(heldDiamondsPkrValue)}) held
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="text-[10px] text-zinc-400 mt-0.5 truncate">
+                      60% Gift Share · Rs. {DIAMOND_RATE_PKR.toFixed(2)}
+                    </p>
+                  )}
+                </div>
+
                 <button
                   type="button"
                   onClick={() => setActiveTab('withdraw')}
-                  className="py-2 px-1.5 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-black text-[10px] uppercase tracking-wide shadow cursor-pointer hover:brightness-110 active:scale-95 transition-all flex items-center justify-center gap-1"
-                  title="Withdraw Earnings"
+                  className="mt-3 w-full min-h-[42px] px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-black text-xs shadow cursor-pointer hover:brightness-110 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
                 >
-                  <ArrowDownLeft className="w-3 h-3 shrink-0" />
-                  <span>Withdraw</span>
+                  <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
+                  <span className="truncate">Withdraw</span>
                 </button>
               </div>
             </div>
+
+            {/* Dedicated Full-Width Coin Exchange Bar (Clean spacing, zero button overlap) */}
+            <div className="relative z-10 mt-3 p-3 rounded-2xl bg-gradient-to-r from-[#7928CA]/35 via-[#A855F7]/20 to-[#EC4899]/35 border border-[#EC4899]/40 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-400 to-pink-500 text-black flex items-center justify-center shrink-0 shadow">
+                  <Repeat className="w-4 h-4 stroke-[2.5]" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-black text-white truncate">
+                    Coin Exchange (1 💎 = 1 Coin)
+                  </div>
+                  <p className="text-[11px] text-purple-200/90 truncate">
+                    Convert {formatGiftNumber(diamonds)} 💎 ({formatPkr(diamondsPkrValue)}) to Coins
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab('exchange')}
+                className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black shrink-0 whitespace-nowrap cursor-pointer active:scale-95 transition-all"
+              >
+                Exchange
+              </button>
+            </div>
           </div>
 
-          {/* Dedicated One-Tap Coin Exchange Bar (Always visible & front-and-center) */}
+          {/* Official Agency Center Banner */}
           <button
             type="button"
-            onClick={() => setActiveTab('exchange')}
-            className="relative z-10 mt-3 w-full p-3 rounded-2xl bg-gradient-to-r from-[#7928CA]/35 via-[#A855F7]/25 to-[#EC4899]/35 border border-[#EC4899]/45 hover:border-amber-300/70 flex items-center justify-between gap-3 cursor-pointer active:scale-[0.99] transition-all"
+            onClick={() => setCurrentScreen('agency_management')}
+            className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-[#2B1405] via-[#1B0A2E] to-[#120524] border border-amber-400/35 hover:border-amber-400 transition-all flex items-center justify-between gap-3 shadow-md cursor-pointer group active:scale-[0.99] text-left"
           >
-            <div className="flex items-center gap-2.5 min-w-0 text-left">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-400 to-pink-500 text-black flex items-center justify-center shrink-0 shadow">
-                <Repeat className="w-4 h-4 stroke-[2.5]" />
+            <div className="flex items-center gap-3 min-w-0 flex-1">
+              <div className="w-10 h-10 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0 border border-amber-400/30">
+                <Building2 className="w-4 h-4" />
               </div>
-              <div className="min-w-0">
-                <div className="text-xs font-black text-white">Coin Exchange (1 💎 = 1 Coin)</div>
-                <p className="text-[10px] text-purple-200 truncate">
-                  Convert your {formatGiftNumber(diamonds)} Earnings Diamonds into Gifting Coins instantly
+              <div className="min-w-0 flex-1">
+                <div className="text-xs font-black text-white group-hover:text-amber-300 transition-colors truncate">
+                  {hasApprovedCoinSellers
+                    ? 'Buy Coins from Official Agency'
+                    : 'Official Agency Center · Apply'}
+                </div>
+                <p className="text-[11px] text-zinc-400 truncate mt-0.5">
+                  {hasApprovedCoinSellers
+                    ? `${officialCoinSellerProfiles.length} Verified · Stock: ${formatGiftNumber(approvedCoinSellerStock)} Coins`
+                    : 'Apply for Coin Seller or Host Agency'}
                 </p>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-xl bg-amber-400 text-black text-[10px] font-black uppercase shrink-0">
-              Exchange
-            </span>
+            <ChevronRight className="w-4 h-4 text-zinc-400 group-hover:text-white shrink-0" />
           </button>
+
+          {/* 60/40 Gift Split Economy Summary Card */}
+          <div className="p-4 rounded-2xl bg-[#140929] border border-pink-500/25 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div className="min-w-0">
+                <h3 className="text-xs font-black text-white flex items-center gap-1.5">
+                  <Sparkles className="w-3.5 h-3.5 text-pink-400 shrink-0" />
+                  <span>60% Host Earnings / 40% App Split</span>
+                </h3>
+                <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
+                  Every gift deducts <strong className="text-amber-300">40% App Share</strong> and credits{' '}
+                  <strong className="text-pink-300">60% Diamonds</strong> (Rs. {DIAMOND_RATE_PKR.toFixed(2)} each) to
+                  the recipient&apos;s Earnings Wallet.
+                </p>
+              </div>
+              <span className="text-[11px] font-mono font-black text-pink-300 whitespace-nowrap shrink-0">
+                60 / 40
+              </span>
+            </div>
+
+            <div className="grid grid-cols-3 gap-2 text-center">
+              <div className="p-2.5 rounded-xl bg-black/35 border border-white/5 min-w-0">
+                <div className="text-[10px] text-zinc-400 truncate">Total Gifts</div>
+                <div className="text-xs font-mono tabular-nums font-black text-white truncate mt-0.5">
+                  {formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.totalCoins || 0), 0))}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-black/35 border border-pink-500/20 min-w-0">
+                <div className="text-[10px] text-pink-300 truncate">Host 60% 💎</div>
+                <div className="text-xs font-mono tabular-nums font-black text-pink-300 truncate mt-0.5">
+                  +{formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.hostDiamonds || 0), 0))}
+                </div>
+              </div>
+              <div className="p-2.5 rounded-xl bg-black/35 border border-amber-400/20 min-w-0">
+                <div className="text-[10px] text-amber-300 truncate">App 40%</div>
+                <div className="text-xs font-mono tabular-nums font-black text-amber-300 truncate mt-0.5">
+                  {formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.appShareCoins || 0), 0))}
+                </div>
+              </div>
+            </div>
+
+            {/* Demo Host Gift Test Buttons — Stacked cleanly in 3-column grid so zero overflow */}
+            <div className="pt-2.5 border-t border-white/10 space-y-2">
+              <div className="flex items-center justify-between text-[11px] text-zinc-400">
+                <span className="font-semibold text-zinc-300">Quick 60/40 Split Test</span>
+                <span className="font-mono text-[10px]">100 Coins → 60 💎 (Rs. 150)</span>
+              </div>
+              <div className="grid grid-cols-3 gap-2">
+                {[100, 500, 1000].map((amt) => {
+                  const hostEarn = Math.round(amt * 0.6);
+                  return (
+                    <button
+                      key={amt}
+                      type="button"
+                      onClick={() => {
+                        const res = simulateDemoHostGift(amt, `Demo ${amt} Gift`);
+                        showToast(res.message);
+                      }}
+                      className="min-h-[42px] px-2 py-1.5 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] hover:brightness-110 text-white font-bold cursor-pointer active:scale-95 transition-all flex flex-col items-center justify-center leading-tight"
+                    >
+                      <span className="text-[11px] font-black font-mono tabular-nums whitespace-nowrap">
+                        {amt} → +{hostEarn} 💎
+                      </span>
+                      <span className="text-[9.5px] text-white/85 font-mono tabular-nums whitespace-nowrap">
+                        {formatPkr(calculateDiamondValuePkr(hostEarn))}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
         </div>
 
-        {/* Official Agency Center / Verified Coin Seller Banner */}
-        <div
-          onClick={() => setCurrentScreen('agency_management')}
-          className="p-3 rounded-2xl bg-gradient-to-r from-[#2B1405] via-[#1B0A2E] to-[#120524] border border-amber-400/40 hover:border-amber-400 transition-all flex items-center justify-between gap-3 shadow-md cursor-pointer group active:scale-[0.99]"
-        >
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0 border border-amber-400/30">
-              <Building2 className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="flex items-center gap-1.5 flex-wrap">
-                <span className="text-xs font-black text-white group-hover:text-amber-300 transition-colors">
-                  {hasApprovedCoinSellers
-                    ? 'Get Coins Direct from Official Agency'
-                    : 'Official Agency Center • Apply for Agency'}
-                </span>
-                <span className="text-[8.5px] px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 font-black">
-                  {hasApprovedCoinSellers ? `${officialCoinSellerProfiles.length} VERIFIED` : 'ADMIN APPROVAL'}
-                </span>
-              </div>
-              <p className="text-[10px] text-zinc-400 truncate">
-                {hasApprovedCoinSellers
-                  ? `Verified Admin-Approved Agencies • Total Stock: ${approvedCoinSellerStock.toLocaleString()} Coins`
-                  : 'Apply for Coin Seller or Host Agency (Official Admin Review Required)'}
-              </p>
-            </div>
-          </div>
-          <ChevronRight className="w-4 h-4 text-zinc-400 group-hover:text-white shrink-0" />
-        </div>
-
-        {/* 60/40 Creator Economy & Demo Gift Verification Card */}
-        <div className="p-3.5 rounded-2xl bg-[#140929] border border-pink-500/25 space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h3 className="text-xs font-black text-white flex items-center gap-1.5">
-                <Sparkles className="w-3.5 h-3.5 text-pink-400" />
-                <span>60/40 Gift Split Economy</span>
-              </h3>
-              <p className="text-[10px] text-zinc-400">
-                Every gift credits <span className="text-pink-300 font-bold">60% Host Diamonds 💎</span> &amp;{' '}
-                <span className="text-amber-300 font-bold">40% App Share</span>
-              </p>
-            </div>
-            <span className="px-2 py-0.5 rounded-full bg-pink-500/15 border border-pink-500/30 text-[9.5px] font-mono font-black text-pink-300">
-              60% / 40%
-            </span>
-          </div>
-
-          <div className="grid grid-cols-3 gap-2 text-center">
-            <div className="p-2 rounded-xl bg-black/35 border border-white/5">
-              <div className="text-[9px] text-zinc-400 uppercase">Total Gifts</div>
-              <div className="text-xs font-mono font-black text-white">
-                {formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.totalCoins || 0), 0))} 💰
-              </div>
-            </div>
-            <div className="p-2 rounded-xl bg-black/35 border border-pink-500/20">
-              <div className="text-[9px] text-pink-300 uppercase">Host 60%</div>
-              <div className="text-xs font-mono font-black text-pink-300">
-                +{formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.hostDiamonds || 0), 0))} 💎
-              </div>
-            </div>
-            <div className="p-2 rounded-xl bg-black/35 border border-amber-400/20">
-              <div className="text-[9px] text-amber-300 uppercase">App 40%</div>
-              <div className="text-xs font-mono font-black text-amber-300">
-                {formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.appShareCoins || 0), 0))} 💰
-              </div>
-            </div>
-          </div>
-
-          <div className="flex items-center justify-between gap-2 pt-1 border-t border-white/5">
-            <span className="text-[10px] text-zinc-300 font-medium">Test Demo Host Gift:</span>
-            <div className="flex items-center gap-1.5">
-              {[100, 500, 1000].map((amt) => (
+        {/* Navigation Sub-Tabs — 4 Equal Columns, Stacked Icon + Crisp Label (Zero Overlap/Overflow) */}
+        <div className="px-4">
+          <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-[#140929] border border-white/10">
+            {(
+              [
+                { id: 'recharge', label: 'Top Up', icon: Coins },
+                { id: 'withdraw', label: 'Withdraw', icon: ArrowDownLeft },
+                { id: 'exchange', label: 'Exchange', icon: Repeat },
+                { id: 'history', label: 'Records', icon: History },
+              ] as const
+            ).map((tab) => {
+              const isActive = activeTab === tab.id;
+              const TabIcon = tab.icon;
+              return (
                 <button
-                  key={amt}
+                  key={tab.id}
                   type="button"
-                  onClick={() => {
-                    const res = simulateDemoHostGift(amt, `Demo ${amt} Gift`);
-                    showToast(res.message);
-                  }}
-                  className="px-2 py-1 rounded-lg bg-gradient-to-r from-[#7928CA] to-[#EC4899] hover:brightness-110 text-white text-[10px] font-black cursor-pointer active:scale-95 transition-all"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`min-h-[50px] px-1.5 py-2 rounded-xl transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
+                    isActive
+                      ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md font-black'
+                      : 'text-zinc-400 hover:text-white font-semibold'
+                  }`}
                 >
-                  {amt} → +{Math.round(amt * 0.6)} 💎
+                  <TabIcon className="w-4 h-4 shrink-0" />
+                  <span className="text-[11px] leading-none whitespace-nowrap truncate max-w-full">
+                    {tab.label}
+                  </span>
                 </button>
-              ))}
-            </div>
+              );
+            })}
           </div>
         </div>
-      </div>
 
-      {/* Navigation Sub-Tabs */}
-      <div className="px-4">
-        <div className="flex items-center gap-1 p-1 rounded-2xl bg-[#140929] border border-white/10 text-[11px] font-bold">
-          {[
-            { id: 'recharge', label: 'Top Up Coins', icon: Coins },
-            { id: 'withdraw', label: 'Cash Out 💸', icon: ArrowDownLeft },
-            { id: 'exchange', label: 'Convert 💎', icon: Repeat },
-            { id: 'history', label: 'Records', icon: History },
-          ].map((tab) => {
-            const isActive = activeTab === tab.id;
-            const TabIcon = tab.icon;
-            return (
-              <button
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id as any)}
-                className={`flex-1 py-2 rounded-xl transition-all flex items-center justify-center gap-1 cursor-pointer ${
-                  isActive
-                    ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md font-black'
-                    : 'text-zinc-400 hover:text-white'
+        {/* =========================================================================
+            TAB 1: BUY COINS (PKR 2.50 / COIN — EASYPAISA, JAZZCASH, BANK TRANSFER)
+            ========================================================================= */}
+        {activeTab === 'recharge' && (
+          <div className="p-4 space-y-4">
+            {/* Official Coin Rate Strip */}
+            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-500/15 via-purple-500/15 to-amber-500/15 border border-emerald-400/35 flex items-center justify-between gap-3">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
+                  <Coins className="w-4 h-4" />
+                </div>
+                <div className="min-w-0">
+                  <div className="text-xs font-black text-white truncate">
+                    Official Rate: Rs. {COIN_RATE_PKR.toFixed(2)} / Coin
+                  </div>
+                  <p className="text-[11px] text-zinc-300 mt-0.5 truncate">
+                    EasyPaisa, JazzCash &amp; Bank Transfer
+                  </p>
+                </div>
+              </div>
+              <span className="text-xs font-mono font-black text-emerald-300 whitespace-nowrap shrink-0">
+                Rs. 2.50
+              </span>
+            </div>
+
+            {/* Coin Packages Grid */}
+            <div>
+              <div className="flex items-center justify-between gap-2 mb-2.5">
+                <h3 className="text-xs font-black text-zinc-200">Select Coin Package</h3>
+                <span className="text-[11px] text-emerald-300 font-semibold whitespace-nowrap">
+                  1 Coin = Rs. {COIN_RATE_PKR.toFixed(2)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {coinPackages.map((pkg, idx) => {
+                  const isSelected = !customCoinsInput && selectedPackage.coins === pkg.coins;
+                  return (
+                    <button
+                      key={idx}
+                      type="button"
+                      onClick={() => {
+                        setCustomCoinsInput('');
+                        setSelectedPackage(pkg);
+                      }}
+                      className={`relative p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[104px] ${
+                        isSelected
+                          ? 'bg-[#2A114D] border-amber-400 shadow-lg shadow-amber-500/15'
+                          : 'bg-white/[0.04] border-white/10 hover:border-white/25'
+                      }`}
+                    >
+                      {pkg.popular && (
+                        <span className="absolute -top-2 right-2 px-2 py-0.5 rounded-md bg-gradient-to-r from-amber-400 to-rose-500 text-black text-[9px] font-black shadow whitespace-nowrap">
+                          Popular
+                        </span>
+                      )}
+                      {pkg.bestValue && (
+                        <span className="absolute -top-2 right-2 px-2 py-0.5 rounded-md bg-gradient-to-r from-emerald-400 to-teal-500 text-black text-[9px] font-black shadow whitespace-nowrap">
+                          Best Value
+                        </span>
+                      )}
+
+                      <div className="flex items-center gap-2 mb-2 min-w-0">
+                        <div className="w-7 h-7 rounded-full bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+                          <Coins className="w-4 h-4 fill-current" />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-base font-black font-mono tabular-nums text-white truncate">
+                            {formatGiftNumber(pkg.coins)}
+                          </div>
+                          {pkg.bonus > 0 && (
+                            <div className="text-[10px] font-bold text-emerald-400 font-mono tabular-nums truncate">
+                              +{pkg.bonus} Bonus
+                            </div>
+                          )}
+                        </div>
+                      </div>
+
+                      <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-1">
+                        <span className="text-xs font-black text-amber-300 font-mono tabular-nums truncate">
+                          {formatPkr(pkg.pricePkr)}
+                        </span>
+                        <span className="text-[10px] font-bold text-emerald-300 shrink-0">PKR</span>
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Custom Coin Amount Calculator */}
+            <div className="p-4 rounded-2xl bg-[#140929] border border-white/10 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-zinc-200">Custom Coins Amount</label>
+                <span className="text-xs font-mono tabular-nums font-black text-amber-300 whitespace-nowrap">
+                  Total: {formatPkr(effectivePurchasePkr)}
+                </span>
+              </div>
+              <input
+                type="number"
+                min={10}
+                step={10}
+                value={customCoinsInput}
+                onChange={(e) => setCustomCoinsInput(e.target.value)}
+                placeholder="e.g. 200, 1500, 20000"
+                className="w-full h-11 px-3.5 rounded-xl bg-black/40 border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-mono tabular-nums font-bold text-white"
+              />
+            </div>
+
+            {/* Payment Method Selector */}
+            <div>
+              <h3 className="text-xs font-bold text-zinc-200 mb-2">Payment Method</h3>
+              <div className="grid grid-cols-3 gap-2">
+                {(
+                  [
+                    { id: 'EasyPaisa', label: 'EasyPaisa', accent: 'from-emerald-600 to-green-500' },
+                    { id: 'JazzCash', label: 'JazzCash', accent: 'from-rose-600 to-amber-500' },
+                    { id: 'Bank Transfer', label: 'Bank', accent: 'from-blue-600 to-indigo-500' },
+                  ] as const
+                ).map((m) => {
+                  const isSelected = paymentMethod === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setPaymentMethod(m.id)}
+                      className={`min-h-[44px] px-2.5 py-2 rounded-xl text-center text-xs font-black border transition-all cursor-pointer active:scale-95 flex items-center justify-center whitespace-nowrap ${
+                        isSelected
+                          ? `bg-gradient-to-r ${m.accent} text-white border-white/40 shadow-lg`
+                          : 'bg-white/5 border-white/10 text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      <span className="truncate">{m.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Buy Coins Primary CTA */}
+            <button
+              type="button"
+              onClick={handleCheckout}
+              className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-gradient-to-r from-amber-400 via-pink-500 to-[#7928CA] hover:brightness-110 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-pink-500/25 transition-all cursor-pointer active:scale-[0.98]"
+            >
+              <CreditCard className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                Buy {formatGiftNumber(effectivePurchaseCoins)} Coins · {formatPkr(effectivePurchasePkr)}
+              </span>
+            </button>
+
+            {/* User's Submitted Coin Purchase Orders */}
+            {myPurchaseOrders.length > 0 && (
+              <div className="pt-3 border-t border-white/10 space-y-2">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-bold text-amber-300">
+                    My Coin Orders ({myPurchaseOrders.length})
+                  </span>
+                </div>
+                {myPurchaseOrders.slice(0, 6).map((ord) => (
+                  <div
+                    key={ord.id}
+                    className="p-3 rounded-2xl bg-[#150C28] border border-white/10 flex items-center justify-between gap-3"
+                  >
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-black text-white truncate">
+                        {formatGiftNumber(ord.coins)} Coins
+                        {ord.bonusCoins ? ` (+${ord.bonusCoins})` : ''} · {ord.paymentMethod}
+                      </div>
+                      <div className="text-[11px] text-zinc-400 font-mono truncate">
+                        {ord.paymentNumber} · {ord.accountHolderName}
+                      </div>
+                    </div>
+                    <div className="text-right shrink-0">
+                      <div className="text-xs font-mono tabular-nums font-black text-amber-300">
+                        {formatPkr(ord.totalPkr)}
+                      </div>
+                      <span
+                        className={`text-[10px] font-bold capitalize ${
+                          ord.status === 'approved'
+                            ? 'text-emerald-400'
+                            : ord.status === 'rejected'
+                            ? 'text-rose-400'
+                            : 'text-amber-300'
+                        }`}
+                      >
+                        {ord.status}
+                      </span>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* =========================================================================
+            TAB 2: WITHDRAW DIAMONDS (UNIFIED Rs. 2.50 PKR PER DIAMOND)
+            ========================================================================= */}
+        {activeTab === 'withdraw' && (
+          <form onSubmit={handleSubmitWithdrawal} className="p-4 space-y-4">
+            {/* Status & Eligibility Card */}
+            <div className="p-4 rounded-2xl bg-gradient-to-r from-[#170B28] via-[#100720] to-[#0A0314] border border-[#EC4899]/30 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-black text-white flex items-center gap-1.5">
+                  <span className="text-sm leading-none">💎</span>
+                  <span>Diamond Cash Out (PKR)</span>
+                </span>
+                <span className="text-[11px] font-mono font-bold text-emerald-400 whitespace-nowrap">
+                  1 💎 = Rs. {DIAMOND_RATE_PKR.toFixed(2)} PKR
+                </span>
+              </div>
+
+              <p className="text-[11px] text-zinc-300 leading-relaxed">
+                Your Earnings Diamonds carry the exact same value as Coins:{' '}
+                <strong className="text-white">Rs. {DIAMOND_RATE_PKR.toFixed(2)} PKR per Diamond</strong>. Withdraw
+                directly to JazzCash, EasyPaisa, any Pakistani Bank, or USDT TRC20.
+              </p>
+
+              <div
+                className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
+                  isEligibleForWithdraw
+                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
+                    : 'bg-rose-500/15 border-rose-500/30 text-rose-200'
                 }`}
               >
-                <TabIcon className="w-3.5 h-3.5" />
-                <span>{tab.label}</span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
-
-      {/* =========================================================================
-          TAB 1: BUY COINS (PKR 2.50 / COIN — EASYPAISA, JAZZCASH, BANK TRANSFER)
-          ========================================================================= */}
-      {activeTab === 'recharge' && (
-        <div className="p-4 space-y-4 animate-fade-in">
-          {/* Official Coin Rate Banner */}
-          <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-500/15 via-purple-500/15 to-amber-500/15 border border-emerald-400/40 flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2.5 min-w-0">
-              <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
-                <Coins className="w-4 h-4" />
-              </div>
-              <div className="min-w-0">
-                <div className="text-xs font-black text-white">Official Coin Rate: Rs. 2.50 / Coin</div>
-                <p className="text-[10.5px] text-zinc-300 mt-0.5">
-                  Fast purchase via EasyPaisa, JazzCash &amp; Bank Transfer
-                </p>
+                <Info className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>
+                  {isEligibleForWithdraw
+                    ? `Eligible! Available: ${diamonds.toLocaleString()} 💎 (${formatPkr(diamondsPkrValue)}). Minimum cash out is ${MIN_WITHDRAWAL_DIAMONDS} 💎 (${formatPkr(MIN_WITHDRAWAL_PKR)}).`
+                    : `Minimum withdrawal is ${MIN_WITHDRAWAL_DIAMONDS.toLocaleString()} 💎 (${formatPkr(MIN_WITHDRAWAL_PKR)}). You need ${(MIN_WITHDRAWAL_DIAMONDS - diamonds).toLocaleString()} more 💎.`}
+                </span>
               </div>
             </div>
-            <span className="px-2.5 py-1 rounded-full bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 text-[10px] font-mono font-black shrink-0">
-              ₨2.50
-            </span>
+
+            {/* Amount to Withdraw in Diamonds */}
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-zinc-200">Diamonds to Withdraw</label>
+                <span className="text-xs font-mono tabular-nums font-bold text-pink-300 whitespace-nowrap">
+                  Available: {diamonds.toLocaleString()} 💎
+                </span>
+              </div>
+
+              <div className="relative">
+                <span className="text-sm absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">💎</span>
+                <input
+                  type="number"
+                  min={MIN_WITHDRAWAL_DIAMONDS}
+                  max={Math.max(MIN_WITHDRAWAL_DIAMONDS, diamonds)}
+                  step={10}
+                  value={withdrawDiamondsAmount || ''}
+                  onChange={(e) => setWithdrawDiamondsAmount(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                  placeholder={String(MIN_WITHDRAWAL_DIAMONDS)}
+                  className="w-full h-12 pl-10 pr-28 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-sm font-mono tabular-nums font-bold text-white"
+                />
+                <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-mono tabular-nums font-black text-emerald-400 pointer-events-none">
+                  {formatPkr(estimatedPkrPayout)}
+                </span>
+              </div>
+
+              {/* Quick Diamond Presets (Clean responsive grid, zero overflow) */}
+              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 pt-1">
+                {withdrawPresets.map((preset) => {
+                  const isSelected = safeWithdrawDiamonds === preset.value && preset.value > 0;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => setWithdrawDiamondsAmount(preset.value)}
+                      className={`min-h-[46px] px-2 py-1.5 rounded-xl border transition-all cursor-pointer flex flex-col items-center justify-center leading-tight ${
+                        isSelected
+                          ? 'bg-emerald-500 text-black border-emerald-400 shadow font-black'
+                          : 'bg-white/5 hover:bg-white/10 text-zinc-200 border-white/10 font-bold'
+                      }`}
+                    >
+                      <span className="text-[11px] font-mono tabular-nums whitespace-nowrap">{preset.label}</span>
+                      <span
+                        className={`text-[9.5px] font-mono tabular-nums whitespace-nowrap mt-0.5 ${
+                          isSelected ? 'text-black/80' : 'text-zinc-400'
+                        }`}
+                      >
+                        {preset.sub}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Live Pakistani Rupee (PKR) Payout Breakdown Card */}
+            <div className="p-4 rounded-2xl bg-[#140A28] border border-amber-400/30 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-zinc-300">Net Payout (PKR)</span>
+                <span className="text-base font-mono tabular-nums font-black text-amber-300 whitespace-nowrap">
+                  {formatPkr(estimatedPkrPayout)}
+                </span>
+              </div>
+
+              <div className="grid grid-cols-2 gap-y-1.5 gap-x-3 text-[11px] text-zinc-400 font-mono pt-2 border-t border-white/10">
+                <div className="truncate">
+                  Rate: <strong className="text-white">Rs. {DIAMOND_RATE_PKR.toFixed(2)} / 💎</strong>
+                </div>
+                <div className="text-right truncate">
+                  Hold: <strong className="text-pink-300">{safeWithdrawDiamonds.toLocaleString()} 💎</strong>
+                </div>
+                {withdrawMethod === 'USDT' && (
+                  <>
+                    <div className="truncate">
+                      USDT Est: <strong className="text-emerald-300">≈ ${estimatedUsdtPayout}</strong>
+                    </div>
+                    <div className="text-right truncate">
+                      Ref: <strong className="text-zinc-300">1$ = {USD_TO_PKR_REFERENCE_RATE} PKR</strong>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              <p className="text-[11px] text-zinc-400 pt-1 leading-relaxed">
+                Upon submission, <strong className="text-zinc-200">{safeWithdrawDiamonds.toLocaleString()} 💎</strong>{' '}
+                are safely held until admin completes your payout (12–24 hours).
+              </p>
+            </div>
+
+            {/* Withdrawal Channel Selector — 2 Columns on Mobile, 4 on Desktop (Zero Overlap/Clip) */}
+            <div className="space-y-2">
+              <label className="text-xs font-bold text-zinc-200 block">Withdrawal Channel</label>
+              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                {(
+                  [
+                    { id: 'JazzCash', label: 'JazzCash' },
+                    { id: 'EasyPaisa', label: 'EasyPaisa' },
+                    { id: 'Bank', label: 'Bank Account' },
+                    { id: 'USDT', label: 'USDT TRC20' },
+                  ] as const
+                ).map((m) => {
+                  const isSelected = withdrawMethod === m.id;
+                  return (
+                    <button
+                      key={m.id}
+                      type="button"
+                      onClick={() => setWithdrawMethod(m.id)}
+                      className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center whitespace-nowrap ${
+                        isSelected
+                          ? 'bg-gradient-to-r from-emerald-600 to-teal-600 border-emerald-400 text-white shadow font-black'
+                          : 'bg-white/5 border-white/10 text-zinc-300 hover:text-white'
+                      }`}
+                    >
+                      <span className="truncate">{m.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Account Details Form */}
+            <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 space-y-3">
+              {withdrawMethod === 'Bank' && (
+                <>
+                  <div>
+                    <label className="text-xs font-semibold text-zinc-300 block mb-1.5">
+                      Select Pakistani Bank
+                    </label>
+                    <select
+                      value={bankName}
+                      onChange={(e) => setBankName(e.target.value)}
+                      className="w-full h-11 px-3 rounded-xl bg-[#140929] border border-white/15 focus:border-emerald-400 text-xs text-white"
+                    >
+                      {PAKISTANI_BANKS.map((bank, idx) => (
+                        <option key={idx} value={bank}>
+                          {bank}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  {bankName === 'Other / Custom Bank' && (
+                    <div>
+                      <label className="text-xs font-semibold text-zinc-300 block mb-1.5">Bank Name</label>
+                      <input
+                        type="text"
+                        value={customBankName}
+                        onChange={(e) => setCustomBankName(e.target.value)}
+                        placeholder="e.g. Dubai Islamic Bank Pakistan"
+                        className="w-full h-11 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs text-white"
+                      />
+                    </div>
+                  )}
+
+                  <div>
+                    <label className="text-xs font-semibold text-zinc-300 block mb-1.5">
+                      Branch Name / City (Optional)
+                    </label>
+                    <input
+                      type="text"
+                      value={branchCity}
+                      onChange={(e) => setBranchCity(e.target.value)}
+                      placeholder="e.g. Main Boulevard Lahore"
+                      className="w-full h-11 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs text-white"
+                    />
+                  </div>
+                </>
+              )}
+
+              <div>
+                <label className="text-xs font-semibold text-zinc-300 block mb-1.5">
+                  Account Title (Beneficiary Name)
+                </label>
+                <input
+                  type="text"
+                  value={accountTitle}
+                  onChange={(e) => setAccountTitle(e.target.value)}
+                  placeholder="e.g. Muhammad Ali Khan"
+                  className="w-full h-11 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs text-white"
+                />
+              </div>
+
+              <div>
+                <label className="text-xs font-semibold text-zinc-300 block mb-1.5">
+                  {withdrawMethod === 'Bank'
+                    ? 'Account Number / IBAN (PKxx...)'
+                    : withdrawMethod === 'USDT'
+                    ? 'USDT TRC-20 Wallet Address'
+                    : `${withdrawMethod} Mobile Number`}
+                </label>
+                <input
+                  type="text"
+                  value={accountNumber}
+                  onChange={(e) => setAccountNumber(e.target.value)}
+                  placeholder={
+                    withdrawMethod === 'Bank'
+                      ? 'PK36MEZN0000123456789012'
+                      : withdrawMethod === 'USDT'
+                      ? 'T9yD14Nj9j7xAB4dbGeiX9h8...'
+                      : '03001234567'
+                  }
+                  className="w-full h-11 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs font-mono text-white"
+                />
+              </div>
+            </div>
+
+            {/* Feedback */}
+            {withdrawError && (
+              <div className="p-3 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs flex items-center gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
+                <span>{withdrawError}</span>
+              </div>
+            )}
+
+            {withdrawSuccess && (
+              <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-xs flex items-center gap-2">
+                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
+                <span>{withdrawSuccess}</span>
+              </div>
+            )}
+
+            {/* Submit Withdrawal CTA */}
+            <button
+              type="submit"
+              disabled={
+                !isEligibleForWithdraw ||
+                isProcessingWithdraw ||
+                safeWithdrawDiamonds < MIN_WITHDRAWAL_DIAMONDS ||
+                diamonds < safeWithdrawDiamonds
+              }
+              className={`w-full min-h-[48px] px-4 py-3 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all ${
+                !isEligibleForWithdraw ||
+                isProcessingWithdraw ||
+                safeWithdrawDiamonds < MIN_WITHDRAWAL_DIAMONDS ||
+                diamonds < safeWithdrawDiamonds
+                  ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-60'
+                  : 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 text-white shadow-emerald-500/25 hover:brightness-110 active:scale-[0.98] cursor-pointer'
+              }`}
+            >
+              <ArrowDownLeft className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {isProcessingWithdraw
+                  ? 'Submitting Cash Out...'
+                  : `Withdraw ${safeWithdrawDiamonds.toLocaleString()} 💎 · ${formatPkr(estimatedPkrPayout)}`}
+              </span>
+            </button>
+
+            {/* Pending Cashouts List */}
+            {pendingWithdrawals.length > 0 && (
+              <div className="mt-4 pt-4 border-t border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <Clock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Pending Withdrawals ({pendingWithdrawals.length})</span>
+                  </span>
+                </div>
+
+                <div className="space-y-2">
+                  {pendingWithdrawals.map((tx) => {
+                    const txDiamonds = tx.heldDiamonds || (tx.currency === 'diamonds' ? tx.amount : 0);
+                    const txPkr = tx.pkrAmount ?? calculateDiamondValuePkr(txDiamonds);
+                    return (
+                      <div
+                        key={tx.id}
+                        className="p-3 rounded-2xl bg-[#170E28] border border-amber-400/30 flex items-center justify-between gap-3"
+                      >
+                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                          <div className="w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+                            <Clock className="w-4 h-4" />
+                          </div>
+                          <div className="min-w-0 flex-1">
+                            <div className="text-xs font-bold text-white truncate">{tx.title}</div>
+                            <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
+                              {txDiamonds.toLocaleString()} 💎 held · Pending Admin Review
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="text-right shrink-0">
+                          <div className="text-xs font-black text-amber-300 font-mono tabular-nums whitespace-nowrap">
+                            {formatPkr(txPkr)}
+                          </div>
+                          <div className="text-[10px] text-zinc-400 font-mono tabular-nums whitespace-nowrap">
+                            {txDiamonds.toLocaleString()} 💎
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </form>
+        )}
+
+        {/* =========================================================================
+            TAB 3: EXCHANGE DIAMONDS TO COINS (1:1 PARITY AT Rs. 2.50 PKR)
+            ========================================================================= */}
+        {activeTab === 'exchange' && (
+          <div className="p-4 space-y-4">
+            <div className="p-4 rounded-2xl bg-[#150A2B] border border-purple-400/30 space-y-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h3 className="text-sm font-black text-white flex items-center gap-1.5">
+                  <Repeat className="w-4 h-4 text-amber-400 shrink-0" />
+                  <span>Exchange Diamonds to Coins</span>
+                </h3>
+                <span className="text-[11px] font-mono font-bold text-amber-300 whitespace-nowrap">
+                  1 💎 = 1 Coin (Rs. {COIN_RATE_PKR.toFixed(2)})
+                </span>
+              </div>
+              <p className="text-xs text-zinc-300 leading-relaxed">
+                Convert your Earnings Diamonds into Gifting Coins instantly at exact <strong>1:1 parity</strong> (Rs.{' '}
+                {COIN_RATE_PKR.toFixed(2)} each). One-way swap — Coins cannot be converted back into Diamonds.
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-zinc-200">Diamonds to Convert</label>
+                <span className="text-xs font-mono tabular-nums font-bold text-pink-300 whitespace-nowrap">
+                  Available: {diamonds.toLocaleString()} 💎
+                </span>
+              </div>
+
+              <div className="relative">
+                <span className="text-sm absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">💎</span>
+                <input
+                  type="number"
+                  min={MIN_EXCHANGE_DIAMONDS}
+                  max={Math.max(MIN_EXCHANGE_DIAMONDS, diamonds)}
+                  step={10}
+                  value={exchangeAmount || ''}
+                  onChange={(e) => setExchangeAmount(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                  placeholder="100"
+                  className="w-full h-12 pl-10 pr-28 rounded-xl bg-white/5 border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-mono tabular-nums font-bold text-amber-300"
+                />
+                <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-mono tabular-nums font-bold text-zinc-300 pointer-events-none">
+                  {formatPkr(exchangePkrValue)}
+                </span>
+              </div>
+
+              {/* Quick Exchange Presets — 4 Equal Columns, Stacked Cleanly */}
+              <div className="grid grid-cols-4 gap-2 pt-1">
+                {exchangePresets.map((preset) => {
+                  const isSelected = safeExchangeAmount === preset.value && preset.value > 0;
+                  return (
+                    <button
+                      key={preset.label}
+                      type="button"
+                      onClick={() => setExchangeAmount(preset.value)}
+                      className={`min-h-[46px] px-2 py-1.5 rounded-xl border transition-all cursor-pointer flex flex-col items-center justify-center leading-tight ${
+                        isSelected
+                          ? 'bg-amber-400 text-black border-amber-300 font-black shadow'
+                          : 'bg-white/5 hover:bg-white/10 text-zinc-200 border-white/10 font-bold'
+                      }`}
+                    >
+                      <span className="text-[11px] font-mono tabular-nums whitespace-nowrap">{preset.label}</span>
+                      <span
+                        className={`text-[9.5px] font-mono tabular-nums whitespace-nowrap mt-0.5 ${
+                          isSelected ? 'text-black/80' : 'text-zinc-400'
+                        }`}
+                      >
+                        {preset.sub}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {/* Conversion Preview Card */}
+            <div className="p-4 rounded-2xl bg-black/45 border border-white/10 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
+              <div className="text-center min-w-0">
+                <span className="text-[10px] text-zinc-400 block">From Earnings</span>
+                <span className="text-sm font-mono tabular-nums font-black text-[#EC4899] block truncate mt-0.5">
+                  -{safeExchangeAmount.toLocaleString()} 💎
+                </span>
+                <span className="text-[10px] font-mono tabular-nums text-zinc-400 block truncate">
+                  {formatPkr(exchangePkrValue)}
+                </span>
+              </div>
+
+              <div className="w-8 h-8 rounded-full bg-white/5 border border-white/10 flex items-center justify-center shrink-0">
+                <Repeat className="w-4 h-4 text-amber-300" />
+              </div>
+
+              <div className="text-center min-w-0">
+                <span className="text-[10px] text-zinc-400 block">To Gifting Wallet</span>
+                <span className="text-sm font-mono tabular-nums font-black text-amber-300 block truncate mt-0.5">
+                  +{safeExchangeAmount.toLocaleString()} Coins
+                </span>
+                <span className="text-[10px] font-mono tabular-nums text-emerald-400 block truncate">
+                  {formatPkr(exchangePkrValue)}
+                </span>
+              </div>
+            </div>
+
+            {exchangeFeedback && (
+              <div
+                className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+                  exchangeFeedback.isError
+                    ? 'bg-rose-500/20 border-rose-500/40 text-rose-200'
+                    : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200'
+                }`}
+              >
+                {exchangeFeedback.isError ? (
+                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                ) : (
+                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                )}
+                <span>{exchangeFeedback.message}</span>
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={handleExecuteExchange}
+              disabled={isProcessingExchange || safeExchangeAmount < MIN_EXCHANGE_DIAMONDS || diamonds < safeExchangeAmount}
+              className={`w-full min-h-[48px] px-4 py-3 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all ${
+                isProcessingExchange || safeExchangeAmount < MIN_EXCHANGE_DIAMONDS || diamonds < safeExchangeAmount
+                  ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-60'
+                  : 'bg-gradient-to-r from-amber-400 via-pink-500 to-[#7928CA] text-white shadow-purple-500/25 hover:brightness-110 active:scale-[0.98] cursor-pointer'
+              }`}
+            >
+              <Repeat className="w-4 h-4 shrink-0" />
+              <span className="truncate">
+                {isProcessingExchange
+                  ? 'Converting...'
+                  : `Convert ${safeExchangeAmount.toLocaleString()} 💎 → Coins`}
+              </span>
+            </button>
           </div>
+        )}
 
-          {/* Coin Packages Grid */}
-          <div>
-            <div className="flex items-center justify-between mb-2">
-              <h3 className="text-xs font-black uppercase tracking-wider text-zinc-300">
-                Select Coin Package
-              </h3>
-              <span className="text-[10px] text-emerald-300 font-bold">1 Coin = Rs. 2.50 PKR</span>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-              {coinPackages.map((pkg, idx) => {
-                const isSelected = !customCoinsInput && selectedPackage.coins === pkg.coins;
+        {/* =========================================================================
+            TAB 4: TRANSACTION & WALLET RECORDS
+            ========================================================================= */}
+        {activeTab === 'history' && (
+          <div className="p-4 space-y-3">
+            {/* History filter buttons */}
+            <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+              {(
+                [
+                  { id: 'all', label: 'All' },
+                  { id: 'recharge', label: 'Top-Ups' },
+                  { id: 'withdrawal', label: 'Withdrawals' },
+                  { id: 'gift_received', label: 'Earnings' },
+                  { id: 'reward', label: 'Rewards' },
+                ] as const
+              ).map((f) => {
+                const isSelected = historyFilter === f.id;
                 return (
                   <button
-                    key={idx}
+                    key={f.id}
                     type="button"
-                    onClick={() => {
-                      setCustomCoinsInput('');
-                      setSelectedPackage(pkg);
-                    }}
-                    className={`relative p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between ${
+                    onClick={() => setHistoryFilter(f.id)}
+                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all border ${
                       isSelected
-                        ? 'bg-[#2A114D] border-amber-400 shadow-lg shadow-amber-500/20 scale-[1.02]'
-                        : 'bg-white/5 border-white/10 hover:border-white/25'
+                        ? 'bg-purple-600 text-white border-purple-400 shadow-sm'
+                        : 'bg-white/5 hover:bg-white/10 text-zinc-300 border-white/10'
                     }`}
                   >
-                    {pkg.popular && (
-                      <span className="absolute -top-2 right-2 px-2 py-0.2 rounded-full bg-gradient-to-r from-amber-400 to-rose-500 text-black text-[9px] font-black uppercase shadow">
-                        Popular
-                      </span>
-                    )}
-                    {pkg.bestValue && (
-                      <span className="absolute -top-2 right-2 px-2 py-0.2 rounded-full bg-gradient-to-r from-emerald-400 to-teal-500 text-black text-[9px] font-black uppercase shadow">
-                        Best Value
-                      </span>
-                    )}
+                    {f.label}
+                  </button>
+                );
+              })}
+            </div>
 
-                    <div className="flex items-center gap-2 mb-2">
-                      <div className="w-7 h-7 rounded-full bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
-                        <Coins className="w-4 h-4 fill-current" />
-                      </div>
-                      <div>
-                        <div className="text-base font-black font-mono text-white">
-                          {formatGiftNumber(pkg.coins)}
+            {filteredTransactions.length === 0 ? (
+              <div className="p-8 rounded-2xl bg-[#140929] border border-white/5 text-center space-y-1.5">
+                <History className="w-8 h-8 text-zinc-500 mx-auto" />
+                <p className="text-xs font-bold text-zinc-300">No transactions found</p>
+                <p className="text-[11px] text-zinc-500">
+                  Your top-ups, 60% gift earnings, exchanges and withdrawals will appear here.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {filteredTransactions.map((tx) => {
+                  const isPositive =
+                    tx.type === 'recharge' ||
+                    tx.type === 'reward' ||
+                    tx.type === 'gift_received' ||
+                    tx.type === 'diamond_exchange';
+                  const displayAmount =
+                    tx.currency === 'PKR'
+                      ? formatPkr(tx.amount)
+                      : tx.currency === 'USD'
+                      ? `$${tx.amount.toFixed(2)}`
+                      : tx.type === 'withdrawal'
+                      ? `${tx.amount.toLocaleString()} 💎`
+                      : `${tx.amount.toLocaleString()} ${tx.currency === 'diamonds' ? '💎' : 'Coins'}`;
+                  const subPkr =
+                    tx.pkrAmount ??
+                    (tx.currency === 'diamonds'
+                      ? calculateDiamondValuePkr(tx.amount)
+                      : tx.currency === 'coins'
+                      ? calculateCoinPricePkr(tx.amount)
+                      : undefined);
+
+                  return (
+                    <div
+                      key={tx.id}
+                      className="p-3.5 rounded-2xl bg-[#140D26] border border-white/10 flex items-center justify-between gap-3"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                        <div
+                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
+                            tx.type === 'withdrawal'
+                              ? 'bg-rose-500/20 text-rose-300'
+                              : isPositive
+                              ? 'bg-emerald-500/20 text-emerald-300'
+                              : 'bg-white/5 text-zinc-400'
+                          }`}
+                        >
+                          {tx.type === 'withdrawal' ? (
+                            <ArrowDownLeft className="w-4 h-4" />
+                          ) : isPositive ? (
+                            <ArrowUpRight className="w-4 h-4" />
+                          ) : (
+                            <Coins className="w-4 h-4" />
+                          )}
                         </div>
-                        {pkg.bonus > 0 && (
-                          <div className="text-[9.5px] font-bold text-emerald-400 font-mono">
-                            +{pkg.bonus} Bonus
+
+                        <div className="min-w-0 flex-1">
+                          <h4 className="text-xs font-bold text-white truncate">{tx.title}</h4>
+                          <div className="text-[10px] text-zinc-400 mt-0.5 font-mono truncate">
+                            {tx.date} · {tx.status === 'pending' ? 'Pending Review' : tx.status}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="text-right shrink-0">
+                        <div
+                          className={`text-xs font-black font-mono tabular-nums whitespace-nowrap ${
+                            tx.type === 'withdrawal'
+                              ? 'text-rose-400'
+                              : isPositive
+                              ? 'text-emerald-400'
+                              : 'text-zinc-300'
+                          }`}
+                        >
+                          {tx.type === 'withdrawal' ? '-' : isPositive ? '+' : '-'}
+                          {displayAmount}
+                        </div>
+                        {subPkr !== undefined && (
+                          <div className="text-[10px] text-zinc-400 font-mono tabular-nums whitespace-nowrap">
+                            {formatPkr(subPkr)}
                           </div>
                         )}
                       </div>
                     </div>
-
-                    <div className="pt-2 border-t border-white/10 flex items-center justify-between">
-                      <span className="text-xs font-black text-amber-300 font-mono">
-                        {formatPkr(pkg.pricePkr)}
-                      </span>
-                      <span className="text-[9px] font-bold text-emerald-300">PKR</span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Custom Coin Amount Calculator */}
-          <div className="p-3.5 rounded-2xl bg-[#140929] border border-white/10 space-y-2">
-            <div className="flex items-center justify-between">
-              <label className="text-[11px] font-black uppercase tracking-wider text-zinc-300">
-                Or Enter Custom Coins
-              </label>
-              <span className="text-xs font-mono font-black text-amber-300">
-                Total: {formatPkr(effectivePurchasePkr)}
-              </span>
-            </div>
-            <input
-              type="number"
-              min={10}
-              step={10}
-              value={customCoinsInput}
-              onChange={(e) => setCustomCoinsInput(e.target.value)}
-              placeholder="e.g. 200, 1500, 20000..."
-              className="w-full h-10 px-3.5 rounded-xl bg-black/40 border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-mono font-bold text-white"
-            />
-          </div>
-
-          {/* Payment Method Selector: EasyPaisa, JazzCash, Bank Transfer */}
-          <div>
-            <h3 className="text-xs font-black uppercase tracking-wider text-zinc-300 mb-2">
-              Choose Payment Method
-            </h3>
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'EasyPaisa', label: 'EasyPaisa', accent: 'from-emerald-600 to-green-500' },
-                  { id: 'JazzCash', label: 'JazzCash', accent: 'from-rose-600 to-amber-500' },
-                  { id: 'Bank Transfer', label: 'Bank Transfer', accent: 'from-blue-600 to-indigo-500' },
-                ] as const
-              ).map((m) => {
-                const isSelected = paymentMethod === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setPaymentMethod(m.id)}
-                    className={`py-3 px-2 rounded-2xl text-center text-xs font-black border transition-all cursor-pointer active:scale-95 ${
-                      isSelected
-                        ? `bg-gradient-to-r ${m.accent} text-white border-white/40 shadow-lg`
-                        : 'bg-white/5 border-white/10 text-zinc-300 hover:text-white'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Buy Coins Button -> Opens Payment Details Sheet */}
-          <button
-            type="button"
-            onClick={handleCheckout}
-            className="w-full h-12 rounded-2xl bg-gradient-to-r from-amber-400 via-pink-500 to-[#7928CA] hover:brightness-110 text-white font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg shadow-pink-500/25 transition-all cursor-pointer active:scale-95"
-          >
-            <CreditCard className="w-4 h-4" />
-            <span>
-              Buy {formatGiftNumber(effectivePurchaseCoins)} Coins — {formatPkr(effectivePurchasePkr)} ({paymentMethod})
-            </span>
-          </button>
-
-          {/* User's Submitted Coin Purchase Orders */}
-          {myPurchaseOrders.length > 0 && (
-            <div className="pt-3 border-t border-white/10 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-black uppercase tracking-wider text-amber-300">
-                  My Coin Purchase Orders ({myPurchaseOrders.length})
-                </span>
+                  );
+                })}
               </div>
-              {myPurchaseOrders.slice(0, 6).map((ord) => (
-                <div
-                  key={ord.id}
-                  className="p-3 rounded-2xl bg-[#150C28] border border-white/10 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-black text-white truncate">
-                      {formatGiftNumber(ord.coins)} Coins
-                      {ord.bonusCoins ? ` (+${ord.bonusCoins} bonus)` : ''} • {ord.paymentMethod}
-                    </div>
-                    <div className="text-[10px] text-zinc-400 font-mono truncate">
-                      {ord.paymentNumber} • {ord.accountHolderName}
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0">
-                    <div className="text-xs font-mono font-black text-amber-300">
-                      {formatPkr(ord.totalPkr)}
-                    </div>
-                    <span
-                      className={`text-[9px] px-2 py-0.5 rounded-full font-black uppercase ${
-                        ord.status === 'approved'
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : ord.status === 'rejected'
-                          ? 'bg-rose-500/20 text-rose-300'
-                          : 'bg-amber-400/20 text-amber-300'
-                      }`}
-                    >
-                      {ord.status}
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
-
-      {/* =========================================================================
-          TAB 2: CASH OUT / WITHDRAW DIAMONDS (USD Limit with Live PKR Calculation)
-          ========================================================================= */}
-      {activeTab === 'withdraw' && (
-        <form onSubmit={handleSubmitWithdrawal} className="p-4 space-y-4 animate-fade-in">
-          {/* Status & Eligibility Banner */}
-          <div className="p-4 rounded-3xl bg-gradient-to-r from-[#170B28] via-[#100720] to-[#0A0314] border border-[#EC4899]/30 space-y-2">
-            <div className="flex items-center justify-between">
-              <span className="text-xs font-black text-white flex items-center gap-1.5 uppercase tracking-wider">
-                <span className="text-base">💎</span>
-                <span>Diamond Cash Out Service</span>
-              </span>
-              <span className="text-[10px] font-mono text-emerald-400 font-bold">
-                1 USD ≈ {USD_TO_PKR_RATE} PKR
-              </span>
-            </div>
-
-            <p className="text-[11px] text-zinc-300 leading-relaxed">
-              International cash out limits are calculated in <strong>USD ($)</strong> for universal clarity.
-              For Pakistani hosts, your payout in <strong>PKR (Pakistani Rupee)</strong> is shown in real-time and
-              transferred directly to your attached JazzCash, EasyPaisa, or Bank Account.
-            </p>
-
-            <div
-              className={`p-2.5 rounded-xl border text-[11px] flex items-center gap-2 ${
-                isEligibleForWithdraw
-                  ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
-                  : 'bg-rose-500/15 border-rose-500/30 text-rose-200'
-              }`}
-            >
-              <Info className="w-4 h-4 shrink-0" />
-              <span>
-                {isEligibleForWithdraw
-                  ? 'Eligible! You meet the minimum threshold ($10.00 USD / 100,000 Diamonds).'
-                  : `Minimum withdrawal is $10.00 USD (100,000 Diamonds). You need ${(100000 - diamonds).toLocaleString()} more Diamonds.`}
-              </span>
-            </div>
-          </div>
-
-          {/* Amount to Withdraw in USD */}
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-[11px] font-black uppercase tracking-wider text-zinc-300">
-                Withdrawal Amount ($ USD)
-              </label>
-              <span className="text-xs font-mono font-bold text-pink-300">
-                Requires: {diamondsNeededForChosenUSD.toLocaleString()} 💎
-              </span>
-            </div>
-
-            <div className="relative">
-              <DollarSign className="w-4 h-4 text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2" />
-              <input
-                type="number"
-                min={10}
-                max={Math.max(10, Math.floor(diamonds / 10000))}
-                step={1}
-                value={withdrawAmountUSD}
-                onChange={(e) => setWithdrawAmountUSD(parseFloat(e.target.value) || 0)}
-                placeholder="10"
-                className="w-full h-11 pl-9 pr-3.5 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-sm font-mono font-bold text-white"
-              />
-            </div>
-
-            {/* Quick USD Presets */}
-            <div className="grid grid-cols-5 gap-1.5 mt-2">
-              {[10, 25, 50, 100, 250].map((amt) => (
-                <button
-                  key={amt}
-                  type="button"
-                  onClick={() => setWithdrawAmountUSD(amt)}
-                  className={`py-1 rounded-xl text-[10px] font-mono font-bold transition-all cursor-pointer ${
-                    withdrawAmountUSD === amt
-                      ? 'bg-emerald-500 text-black shadow font-black'
-                      : 'bg-white/5 hover:bg-white/10 text-zinc-300 border border-white/5'
-                  }`}
-                >
-                  ${amt}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Live Pakistani Rupee (PKR) Price Breakdown Card */}
-          <div className="p-3.5 rounded-2xl bg-[#140A28] border border-amber-400/30 space-y-2">
-            <div className="flex items-center justify-between text-xs">
-              <span className="font-bold text-zinc-300">Net Estimated Payout (PKR)</span>
-              <span className="text-sm font-mono font-black text-amber-300">
-                ₨ {estimatedPKRPayout.toLocaleString()} PKR
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2 text-[10px] text-zinc-400 font-mono pt-2 border-t border-white/10">
-              <div>
-                <span>USD Amount: </span>
-                <strong className="text-white">${withdrawAmountUSD.toFixed(2)}</strong>
-              </div>
-              <div className="text-right">
-                <span>Rate: </span>
-                <strong className="text-white">1 USD = {USD_TO_PKR_RATE} PKR</strong>
-              </div>
-              <div>
-                <span>Held Diamonds: </span>
-                <strong className="text-pink-300">{diamondsNeededForChosenUSD.toLocaleString()} 💎</strong>
-              </div>
-              <div className="text-right">
-                <span>Hold State: </span>
-                <strong className="text-amber-400">Locked on Submit</strong>
-              </div>
-            </div>
-
-            <p className="text-[9.5px] text-zinc-400 pt-1 leading-tight">
-              ⚡ Upon submission, <strong>{diamondsNeededForChosenUSD.toLocaleString()} Diamonds</strong> will be
-              securely held in your account. They cannot be spent or traded while pending admin approval.
-            </p>
-          </div>
-
-          {/* Withdrawal Destination Method */}
-          <div className="space-y-1.5">
-            <label className="text-[11px] font-black uppercase tracking-wider text-zinc-300 block">
-              Withdrawal Channel (Attach Account)
-            </label>
-            <div className="grid grid-cols-4 gap-2">
-              {[
-                { id: 'JazzCash', label: 'JazzCash' },
-                { id: 'EasyPaisa', label: 'EasyPaisa' },
-                { id: 'Bank', label: 'All Banks 🏦' },
-                { id: 'USDT', label: 'USDT TRC20' },
-              ].map((m) => {
-                const isSelected = withdrawMethod === m.id;
-                return (
-                  <button
-                    key={m.id}
-                    type="button"
-                    onClick={() => setWithdrawMethod(m.id as any)}
-                    className={`py-2 rounded-xl text-[10.5px] font-bold border transition-all cursor-pointer ${
-                      isSelected
-                        ? 'bg-gradient-to-r from-emerald-600 to-teal-600 border-emerald-400 text-white shadow font-black'
-                        : 'bg-white/5 border-white/5 text-zinc-400 hover:text-white'
-                    }`}
-                  >
-                    {m.label}
-                  </button>
-                );
-              })}
-            </div>
-          </div>
-
-          {/* Dynamic Account Details Form */}
-          <div className="p-3.5 rounded-2xl bg-white/5 border border-white/10 space-y-3">
-            {withdrawMethod === 'Bank' && (
-              <>
-                <div>
-                  <label className="text-[10.5px] font-bold text-zinc-300 block mb-1">
-                    Select Pakistani Bank (All Banks Supported)
-                  </label>
-                  <select
-                    value={bankName}
-                    onChange={(e) => setBankName(e.target.value)}
-                    className="w-full h-10 px-3 rounded-xl bg-[#140929] border border-white/15 focus:border-emerald-400 text-xs text-white"
-                  >
-                    {PAKISTANI_BANKS.map((bank, idx) => (
-                      <option key={idx} value={bank}>
-                        {bank}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-
-                {bankName === 'Other / Custom Bank' && (
-                  <div>
-                    <label className="text-[10.5px] font-bold text-zinc-300 block mb-1">
-                      Bank Name
-                    </label>
-                    <input
-                      type="text"
-                      value={customBankName}
-                      onChange={(e) => setCustomBankName(e.target.value)}
-                      placeholder="e.g. Dubai Islamic Bank Pakistan"
-                      className="w-full h-10 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs text-white"
-                    />
-                  </div>
-                )}
-
-                <div>
-                  <label className="text-[10.5px] font-bold text-zinc-300 block mb-1">
-                    Branch Name / City (Optional)
-                  </label>
-                  <input
-                    type="text"
-                    value={branchCity}
-                    onChange={(e) => setBranchCity(e.target.value)}
-                    placeholder="e.g. Main Boulevard Lahore"
-                    className="w-full h-10 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs text-white"
-                  />
-                </div>
-              </>
             )}
 
-            <div>
-              <label className="text-[10.5px] font-bold text-zinc-300 block mb-1">
-                Account Title (Beneficiary Name on CNIC / Bank)
-              </label>
-              <input
-                type="text"
-                value={accountTitle}
-                onChange={(e) => setAccountTitle(e.target.value)}
-                placeholder="e.g. Muhammad Ali Khan"
-                className="w-full h-10 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs text-white"
-              />
-            </div>
-
-            <div>
-              <label className="text-[10.5px] font-bold text-zinc-300 block mb-1">
-                {withdrawMethod === 'Bank'
-                  ? 'Account Number / IBAN (PKxx...)'
-                  : withdrawMethod === 'USDT'
-                  ? 'USDT TRC-20 Wallet Address (Starts with T)'
-                  : `${withdrawMethod} Mobile Wallet Number`}
-              </label>
-              <input
-                type="text"
-                value={accountNumber}
-                onChange={(e) => setAccountNumber(e.target.value)}
-                placeholder={
-                  withdrawMethod === 'Bank'
-                    ? 'PK36MEZN0000123456789012'
-                    : withdrawMethod === 'USDT'
-                    ? 'T9yD14Nj9j7xAB4dbGeiX9h8...'
-                    : '03001234567'
-                }
-                className="w-full h-10 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs font-mono text-white"
-              />
-            </div>
-          </div>
-
-          {/* Feedback */}
-          {withdrawError && (
-            <div className="p-3 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs flex items-center gap-2">
-              <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-              <span>{withdrawError}</span>
-            </div>
-          )}
-
-          {withdrawSuccess && (
-            <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-xs flex items-center gap-2">
-              <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-              <span>{withdrawSuccess}</span>
-            </div>
-          )}
-
-          {/* Submit Withdrawal Request Button */}
-          <button
-            type="submit"
-            disabled={!isEligibleForWithdraw || isProcessingWithdraw || withdrawAmountUSD < 10}
-            className={`w-full h-12 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-all ${
-              !isEligibleForWithdraw || isProcessingWithdraw || withdrawAmountUSD < 10
-                ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-60'
-                : 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 text-white shadow-emerald-500/25 hover:brightness-110 active:scale-95 cursor-pointer'
-            }`}
-          >
-            <ArrowDownLeft className="w-4 h-4" />
-            <span>
-              {isProcessingWithdraw
-                ? 'Locking Diamonds & Submitting...'
-                : `Submit Cash Out $${withdrawAmountUSD.toFixed(2)} USD (PKR ${estimatedPKRPayout.toLocaleString()})`}
-            </span>
-          </button>
-
-          {/* Pending Cashouts List (Direct Visibility on Cash Out tab) */}
-          {pendingWithdrawals.length > 0 && (
-            <div className="mt-4 pt-4 border-t border-white/10 space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-black uppercase tracking-wider text-amber-300 flex items-center gap-1.5">
-                  <Clock className="w-3.5 h-3.5" />
-                  <span>Pending Withdrawal Requests</span>
-                </span>
-                <span className="px-2 py-0.5 rounded-full bg-amber-400/20 text-amber-300 text-[9px] font-black border border-amber-400/30">
-                  {pendingWithdrawals.length} Pending
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                {pendingWithdrawals.map((tx) => (
+            {giftTransactions.length > 0 && (
+              <div className="pt-3 space-y-2">
+                <div className="flex items-center justify-between gap-2 px-1">
+                  <span className="text-xs font-bold text-pink-300">
+                    60/40 Gift Ledger ({giftTransactions.length})
+                  </span>
+                  <span className="text-[10px] text-zinc-400 whitespace-nowrap">60% Host · 40% App</span>
+                </div>
+                {giftTransactions.slice(0, 15).map((g) => (
                   <div
-                    key={tx.id}
-                    className="p-3 rounded-2xl bg-[#170E28] border border-amber-400/30 flex items-center justify-between gap-3"
+                    key={g.id}
+                    className="p-3 rounded-2xl bg-[#140D26] border border-pink-500/20 flex items-center justify-between gap-2"
                   >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div className="w-8 h-8 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
-                        <Clock className="w-4 h-4 animate-spin-slow" />
+                    <div className="min-w-0 flex-1">
+                      <div className="text-xs font-bold text-white truncate">
+                        {g.giftIcon} {g.giftName} {g.quantity > 1 ? `x${g.quantity}` : ''} → {g.recipientName}
                       </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="text-xs font-black text-white truncate">{tx.title}</span>
-                          <span className="px-1.5 py-0.2 rounded bg-amber-400/20 text-amber-300 text-[9px] font-black uppercase">
-                            Pending
-                          </span>
-                        </div>
-                        <p className="text-[10px] text-zinc-400 mt-0.5 truncate">
-                          {tx.heldDiamonds ? `${tx.heldDiamonds.toLocaleString()} 💎 Held` : 'Diamonds Held'} • Admin Review In Progress
-                        </p>
+                      <div className="text-[10px] text-zinc-400 font-mono mt-0.5 truncate">
+                        {g.totalCoins.toLocaleString()} Coins ({formatPkr(calculateCoinPricePkr(g.totalCoins))}) ·{' '}
+                        {g.context.toUpperCase()}
                       </div>
                     </div>
-
-                    <div className="text-right shrink-0">
-                      <div className="text-xs font-black text-amber-300 font-mono">
-                        ${tx.amount.toFixed(2)} USD
+                    <div className="text-right shrink-0 font-mono tabular-nums">
+                      <div className="text-[11px] font-black text-pink-300 whitespace-nowrap">
+                        +{g.hostDiamonds.toLocaleString()} 💎
                       </div>
-                      <div className="text-[10px] text-zinc-400 font-mono">
-                        ₨ {(tx.pkrAmount || tx.amount * 280).toLocaleString()} PKR
+                      <div className="text-[10px] text-emerald-400 whitespace-nowrap">
+                        {formatPkr(calculateDiamondValuePkr(g.hostDiamonds))}
                       </div>
                     </div>
                   </div>
                 ))}
               </div>
-            </div>
-          )}
-        </form>
-      )}
-
-      {/* =========================================================================
-          TAB 3: CONVERT DIAMONDS TO COINS (ONE-WAY EXCHANGE)
-          ========================================================================= */}
-      {activeTab === 'exchange' && (
-        <div className="p-4 space-y-4 animate-fade-in">
-          <div className="p-4 rounded-3xl bg-[#150A2B] border border-purple-400/30 space-y-2">
-            <h3 className="text-sm font-black text-white flex items-center gap-1.5">
-              <Repeat className="w-4 h-4 text-amber-400" />
-              <span>Convert Diamonds to Coins (One-Way)</span>
-            </h3>
-            <p className="text-[11px] text-zinc-300 leading-relaxed">
-              Instantly turn your earned Diamonds into Coins to send gifts to hosts or enter party PK matches.
-              <strong> 1 Diamond = 1 Coin.</strong> Note: Coins cannot be converted back into Diamonds.
-            </p>
+            )}
           </div>
-
-          <div>
-            <div className="flex items-center justify-between mb-1.5">
-              <label className="text-[11px] font-black uppercase tracking-wider text-zinc-300">
-                Diamonds to Convert
-              </label>
-              <span className="text-xs font-mono font-bold text-pink-300">
-                Available: {diamonds.toLocaleString()} 💎
-              </span>
-            </div>
-
-            <input
-              type="number"
-              min={1000}
-              max={diamonds}
-              step={1000}
-              value={exchangeAmount}
-              onChange={(e) => setExchangeAmount(parseInt(e.target.value, 10) || 0)}
-              className="w-full h-11 px-3.5 rounded-xl bg-white/5 border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-mono font-bold text-amber-300"
-            />
-
-            {/* Quick Chips */}
-            <div className="grid grid-cols-4 gap-1.5 mt-2">
-              {[10000, 50000, 100000, diamonds].map((val, idx) => (
-                <button
-                  key={idx}
-                  type="button"
-                  onClick={() => setExchangeAmount(val)}
-                  className="py-1 rounded-xl bg-white/5 hover:bg-white/10 text-[10px] font-mono font-bold text-zinc-300 border border-white/5 cursor-pointer"
-                >
-                  {val === diamonds ? 'All Diamonds' : `${(val / 1000).toFixed(0)}k 💎`}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          {/* Conversion Preview Box */}
-          <div className="p-3.5 rounded-2xl bg-black/40 border border-white/10 flex items-center justify-between">
-            <div className="text-center flex-1">
-              <span className="text-[10px] text-zinc-400 uppercase block">Converting</span>
-              <span className="text-sm font-mono font-black text-[#EC4899]">
-                -{exchangeAmount.toLocaleString()} 💎
-              </span>
-            </div>
-
-            <Repeat className="w-4 h-4 text-zinc-500" />
-
-            <div className="text-center flex-1">
-              <span className="text-[10px] text-zinc-400 uppercase block">Receiving</span>
-              <span className="text-sm font-mono font-black text-amber-300">
-                +{exchangeAmount.toLocaleString()} Coins
-              </span>
-            </div>
-          </div>
-
-          {exchangeFeedback && (
-            <div
-              className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
-                exchangeFeedback.isError
-                  ? 'bg-rose-500/20 border-rose-500/40 text-rose-200'
-                  : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200'
-              }`}
-            >
-              {exchangeFeedback.isError ? (
-                <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
-              ) : (
-                <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
-              )}
-              <span>{exchangeFeedback.message}</span>
-            </div>
-          )}
-
-          <button
-            type="button"
-            onClick={handleExecuteExchange}
-            disabled={isProcessingExchange || exchangeAmount <= 0 || diamonds < exchangeAmount}
-            className={`w-full h-12 rounded-2xl font-black text-xs uppercase tracking-wider flex items-center justify-center gap-2 shadow-lg transition-all ${
-              isProcessingExchange || exchangeAmount <= 0 || diamonds < exchangeAmount
-                ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-60'
-                : 'bg-gradient-to-r from-amber-400 via-pink-500 to-[#7928CA] text-white shadow-purple-500/25 hover:brightness-110 active:scale-95 cursor-pointer'
-            }`}
-          >
-            <Repeat className="w-4 h-4" />
-            <span>
-              {isProcessingExchange ? 'Converting...' : `Instant Convert to ${exchangeAmount.toLocaleString()} Coins`}
-            </span>
-          </button>
-        </div>
-      )}
-
-      {/* =========================================================================
-          TAB 4: TRANSACTION & WALLET RECORDS
-          ========================================================================= */}
-      {activeTab === 'history' && (
-        <div className="p-4 space-y-3 animate-fade-in">
-          {/* History filter chips */}
-          <div className="flex items-center gap-1.5 overflow-x-auto pb-1 scrollbar-none text-[10px] font-bold">
-            {[
-              { id: 'all', label: 'All Records' },
-              { id: 'recharge', label: 'Top-Ups' },
-              { id: 'withdrawal', label: 'Withdrawals' },
-              { id: 'gift_received', label: 'Earnings' },
-              { id: 'reward', label: 'Rewards' },
-            ].map((f) => {
-              const isSelected = historyFilter === f.id;
-              return (
-                <button
-                  key={f.id}
-                  type="button"
-                  onClick={() => setHistoryFilter(f.id as any)}
-                  className={`px-2.5 py-1 rounded-xl whitespace-nowrap cursor-pointer transition-all ${
-                    isSelected
-                      ? 'bg-purple-600 text-white shadow-sm border border-purple-400'
-                      : 'bg-white/5 hover:bg-white/10 text-zinc-400 border border-white/5'
-                  }`}
-                >
-                  {f.label}
-                </button>
-              );
-            })}
-          </div>
-
-          {filteredTransactions.length === 0 ? (
-            <div className="p-8 rounded-3xl bg-[#140929] border border-white/5 text-center space-y-1.5">
-              <History className="w-8 h-8 text-zinc-500 mx-auto" />
-              <p className="text-xs font-bold text-zinc-300">No transactions found</p>
-              <p className="text-[10px] text-zinc-500">
-                Your top-up, rewards, earnings and cashout logs will appear here.
-              </p>
-            </div>
-          ) : (
-            <div className="space-y-2">
-              {filteredTransactions.map((tx) => {
-                const isPositive =
-                  tx.type === 'recharge' ||
-                  tx.type === 'reward' ||
-                  tx.type === 'gift_received';
-
-                return (
-                  <div
-                    key={tx.id}
-                    className="p-3.5 rounded-2xl bg-[#140D26] border border-white/5 flex items-center justify-between gap-3 shadow-xs"
-                  >
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <div
-                        className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                          tx.type === 'withdrawal'
-                            ? 'bg-rose-500/20 text-rose-300'
-                            : isPositive
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-white/5 text-zinc-400'
-                        }`}
-                      >
-                        {tx.type === 'withdrawal' ? (
-                          <ArrowDownLeft className="w-4 h-4" />
-                        ) : isPositive ? (
-                          <ArrowUpRight className="w-4 h-4" />
-                        ) : (
-                          <Coins className="w-4 h-4" />
-                        )}
-                      </div>
-
-                      <div className="min-w-0">
-                        <h4 className="text-xs font-black text-white truncate">{tx.title}</h4>
-                        <div className="flex items-center gap-2 text-[10px] text-zinc-400 mt-0.5 font-mono">
-                          <span>{tx.date}</span>
-                          <span>•</span>
-                          <span className="uppercase text-[9px] text-zinc-500 font-bold">
-                            {tx.type}
-                          </span>
-                        </div>
-                      </div>
-                    </div>
-
-                    <div className="text-right shrink-0">
-                      <div
-                        className={`text-xs font-black font-mono ${
-                          tx.type === 'withdrawal'
-                            ? 'text-rose-400'
-                            : isPositive
-                            ? 'text-emerald-400'
-                            : 'text-zinc-300'
-                        }`}
-                      >
-                        {tx.type === 'withdrawal' ? '-' : isPositive ? '+' : '-'}
-                        {tx.currency === 'USD' ? `$${tx.amount.toFixed(2)}` : `${tx.amount.toLocaleString()} ${tx.currency}`}
-                      </div>
-
-                      <span
-                        className={`text-[8.5px] px-1.5 py-0.2 rounded font-black uppercase inline-block mt-0.5 ${
-                          tx.status === 'completed'
-                            ? 'bg-emerald-500/20 text-emerald-300'
-                            : 'bg-amber-400/20 text-amber-300 animate-pulse'
-                        }`}
-                      >
-                        {tx.status === 'pending' ? 'Pending Review' : tx.status}
-                      </span>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {giftTransactions.length > 0 && (
-            <div className="pt-3 space-y-2">
-              <div className="flex items-center justify-between px-1">
-                <span className="text-[11px] font-black uppercase tracking-wider text-pink-300">
-                  60/40 Gift Ledger ({giftTransactions.length})
-                </span>
-                <span className="text-[10px] text-zinc-400">60% Host 💎 • 40% App Coins</span>
-              </div>
-              {giftTransactions.slice(0, 15).map((g) => (
-                <div
-                  key={g.id}
-                  className="p-3 rounded-2xl bg-[#140D26] border border-pink-500/20 flex items-center justify-between gap-2"
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-bold text-white truncate">
-                      {g.giftIcon} {g.giftName} {g.quantity > 1 ? `x${g.quantity}` : ''} → {g.recipientName}
-                    </div>
-                    <div className="text-[10px] text-zinc-400 font-mono mt-0.5">
-                      Total: {g.totalCoins.toLocaleString()} Coins • {g.context.toUpperCase()}
-                    </div>
-                  </div>
-                  <div className="text-right shrink-0 font-mono">
-                    <div className="text-[11px] font-black text-pink-300">
-                      +{g.hostDiamonds.toLocaleString()} 💎 (60%)
-                    </div>
-                    <div className="text-[10px] text-amber-300">
-                      {g.appShareCoins.toLocaleString()} App (40%)
-                    </div>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
-      )}
+        )}
+      </div>
 
       {/* Coin Purchase Checkout Modal (EasyPaisa / JazzCash / Bank Transfer — Rs. 2.50/Coin) */}
       {showCheckoutModal && (
         <div
           onClick={() => !isSubmittingPurchase && setShowCheckoutModal(false)}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-fade-in"
+          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
         >
           <div
             onClick={(e) => e.stopPropagation()}
             className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-3xl bg-gradient-to-b from-[#1C0D34] via-[#120822] to-[#0A0414] border border-amber-400/40 shadow-2xl p-5 space-y-4"
           >
             <div className="flex items-start justify-between gap-2">
-              <div>
-                <span className="px-2.5 py-0.5 rounded-full bg-amber-400/20 border border-amber-400/40 text-amber-300 text-[10px] font-black uppercase tracking-wider">
+              <div className="min-w-0">
+                <div className="text-[11px] font-mono font-bold text-amber-300">
                   Rate: Rs. {COIN_RATE_PKR.toFixed(2)} / Coin
-                </span>
-                <h3 className="text-base font-black text-white mt-1.5">
+                </div>
+                <h3 className="text-base font-black text-white mt-0.5 truncate">
                   Buy Coins via {paymentMethod}
                 </h3>
                 <p className="text-[11px] text-zinc-400 mt-0.5">
-                  Enter your {paymentMethod} number to place your coin order.
+                  Enter your {paymentMethod} details to place your order.
                 </p>
               </div>
               <button
                 type="button"
                 disabled={isSubmittingPurchase}
                 onClick={() => setShowCheckoutModal(false)}
-                className="w-8 h-8 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-zinc-300 cursor-pointer shrink-0"
+                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-zinc-300 cursor-pointer shrink-0"
+                aria-label="Close modal"
               >
                 ✕
               </button>
             </div>
 
             {/* Order Summary Strip */}
-            <div className="p-3 rounded-2xl bg-[#1A1033] border border-[#A855F7]/30 flex items-center justify-between">
-              <div>
-                <div className="text-[10px] text-zinc-400 uppercase font-bold">Total Coins</div>
-                <div className="text-lg font-black text-amber-300 flex items-center gap-1">
-                  <Coins className="w-4 h-4 text-amber-400" />
+            <div className="p-3.5 rounded-2xl bg-[#1A1033] border border-[#A855F7]/30 flex items-center justify-between gap-2">
+              <div className="min-w-0">
+                <div className="text-[10px] text-zinc-400 font-bold">Total Coins</div>
+                <div className="text-base font-black font-mono tabular-nums text-amber-300 flex items-center gap-1 flex-wrap">
+                  <Coins className="w-4 h-4 text-amber-400 shrink-0" />
                   <span>{formatGiftNumber(effectivePurchaseCoins)}</span>
                   {effectivePurchaseBonus > 0 && (
                     <span className="text-[10px] font-bold text-emerald-300">
-                      +{formatGiftNumber(effectivePurchaseBonus)} Bonus
+                      +{formatGiftNumber(effectivePurchaseBonus)}
                     </span>
                   )}
                 </div>
               </div>
-              <div className="text-right">
-                <div className="text-[10px] text-zinc-400 uppercase font-bold">Total Payable</div>
-                <div className="text-lg font-black text-emerald-300">
+              <div className="text-right shrink-0">
+                <div className="text-[10px] text-zinc-400 font-bold">Payable</div>
+                <div className="text-base font-black font-mono tabular-nums text-emerald-300 whitespace-nowrap">
                   {formatPkr(effectivePurchasePkr)}
                 </div>
               </div>
             </div>
 
             {/* Payment Method Switcher inside modal */}
-            <div className="grid grid-cols-3 gap-1.5">
-              {(['EasyPaisa', 'JazzCash', 'Bank Transfer'] as const).map((method) => (
+            <div className="grid grid-cols-3 gap-2">
+              {(
+                [
+                  { id: 'EasyPaisa', label: 'EasyPaisa' },
+                  { id: 'JazzCash', label: 'JazzCash' },
+                  { id: 'Bank Transfer', label: 'Bank' },
+                ] as const
+              ).map((method) => (
                 <button
-                  key={method}
+                  key={method.id}
                   type="button"
-                  onClick={() => setPaymentMethod(method)}
-                  className={`py-2 px-1.5 rounded-xl text-[10px] font-bold border transition-all cursor-pointer ${
-                    paymentMethod === method
+                  onClick={() => setPaymentMethod(method.id)}
+                  className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center whitespace-nowrap ${
+                    paymentMethod === method.id
                       ? 'bg-[#7928CA] border-[#C084FC] text-white shadow-md'
                       : 'bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10'
                   }`}
                 >
-                  {method}
+                  <span className="truncate">{method.label}</span>
                 </button>
               ))}
             </div>
@@ -1466,13 +1565,11 @@ export const WalletScreen: React.FC = () => {
             <form onSubmit={handleSubmitCoinPurchase} className="space-y-3">
               {paymentMethod === 'Bank Transfer' && (
                 <div>
-                  <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
-                    Select Bank
-                  </label>
+                  <label className="text-[11px] font-bold text-zinc-300 block mb-1">Select Bank</label>
                   <select
                     value={payerBankName}
                     onChange={(e) => setPayerBankName(e.target.value)}
-                    className="w-full h-10 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+                    className="w-full h-11 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
                   >
                     {PAKISTANI_BANKS.map((bank) => (
                       <option key={bank} value={bank} className="bg-[#120822] text-white">
@@ -1484,10 +1581,10 @@ export const WalletScreen: React.FC = () => {
               )}
 
               <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
+                <label className="text-[11px] font-bold text-zinc-300 block mb-1">
                   {paymentMethod === 'Bank Transfer'
-                    ? 'Your Bank Account / IBAN Number'
-                    : `Your ${paymentMethod} Mobile Number`}
+                    ? 'Bank Account / IBAN Number'
+                    : `${paymentMethod} Mobile Number`}
                 </label>
                 <input
                   type="text"
@@ -1499,12 +1596,12 @@ export const WalletScreen: React.FC = () => {
                       ? 'PK00 MEZN 0000 0000 0000 0000'
                       : '03XX-XXXXXXX'
                   }
-                  className="w-full h-10 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
+                  className="w-full h-11 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
                 />
               </div>
 
               <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
+                <label className="text-[11px] font-bold text-zinc-300 block mb-1">
                   Account Holder Name
                 </label>
                 <input
@@ -1513,50 +1610,50 @@ export const WalletScreen: React.FC = () => {
                   value={payerName}
                   onChange={(e) => setPayerName(e.target.value)}
                   placeholder="Full account holder name"
-                  className="w-full h-10 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
+                  className="w-full h-11 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
                 />
               </div>
 
               <div>
-                <label className="text-[10px] font-bold uppercase tracking-wider text-zinc-400 block mb-1">
+                <label className="text-[11px] font-bold text-zinc-300 block mb-1">
                   Transaction ID / Reference (Optional)
                 </label>
                 <input
                   type="text"
                   value={payerTrxId}
                   onChange={(e) => setPayerTrxId(e.target.value)}
-                  placeholder="e.g. TID123456789 (if already sent)"
-                  className="w-full h-10 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
+                  placeholder="e.g. TID123456789"
+                  className="w-full h-11 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
                 />
               </div>
 
               {purchaseError && (
-                <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-[11px] text-red-200">
+                <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-200">
                   {purchaseError}
                 </div>
               )}
 
               {purchaseSuccess && (
-                <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-[11px] text-emerald-200">
+                <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-200">
                   {purchaseSuccess}
                 </div>
               )}
 
-              <div className="flex gap-2 pt-1">
+              <div className="grid grid-cols-[1fr_1.6fr] gap-2 pt-1">
                 <button
                   type="button"
                   disabled={isSubmittingPurchase}
                   onClick={() => setShowCheckoutModal(false)}
-                  className="flex-1 h-10 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer"
+                  className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
                 >
                   Close
                 </button>
                 <button
                   type="submit"
                   disabled={isSubmittingPurchase}
-                  className="flex-[1.5] h-10 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black text-xs font-black uppercase tracking-wide cursor-pointer disabled:opacity-60"
+                  className="min-h-[44px] px-3 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black text-xs font-black cursor-pointer disabled:opacity-60 whitespace-nowrap truncate"
                 >
-                  {isSubmittingPurchase ? 'Submitting...' : `Submit Order (${formatPkr(effectivePurchasePkr)})`}
+                  {isSubmittingPurchase ? 'Submitting...' : `Submit · ${formatPkr(effectivePurchasePkr)}`}
                 </button>
               </div>
             </form>

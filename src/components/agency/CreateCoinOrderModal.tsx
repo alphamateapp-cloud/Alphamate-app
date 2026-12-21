@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { useApp } from '../../context/AppContext';
 import { compressImage } from '../../utils/imageCompressor';
+import { COIN_RATE_PKR, calculateCoinPricePkr, formatPkr } from '../../utils/numberFormat';
 
 interface CreateCoinOrderModalProps {
   isOpen: boolean;
@@ -20,10 +21,10 @@ interface CreateCoinOrderModalProps {
 }
 
 const SAMPLE_PACKAGES = [
-  { amount: 10000, bonus: 1500, price: 'Rs. 2,500' },
-  { amount: 50000, bonus: 8000, price: 'Rs. 11,900' },
-  { amount: 100000, bonus: 18000, price: 'Rs. 22,500' },
-  { amount: 500000, bonus: 100000, price: 'Rs. 105,000' },
+  { amount: 500, bonus: 15, price: formatPkr(calculateCoinPricePkr(500)) },
+  { amount: 1000, bonus: 50, price: formatPkr(calculateCoinPricePkr(1000)) },
+  { amount: 5000, bonus: 400, price: formatPkr(calculateCoinPricePkr(5000)) },
+  { amount: 10000, bonus: 1000, price: formatPkr(calculateCoinPricePkr(10000)) },
 ];
 
 const PAYMENT_METHODS = [
@@ -150,9 +151,14 @@ export const CreateCoinOrderModal: React.FC<CreateCoinOrderModalProps> = ({
           <form onSubmit={handleSubmit} className="px-5 py-4 overflow-y-auto space-y-4 scrollbar-none flex-1">
             {/* Step 1: Select Package */}
             <div>
-              <label className="text-[11px] font-black uppercase tracking-wider text-zinc-300 block mb-1.5">
-                1. Select Coin Package
-              </label>
+              <div className="flex items-center justify-between gap-2 mb-1.5">
+                <label className="text-[11px] font-black uppercase tracking-wider text-zinc-300">
+                  1. Select Coin Package
+                </label>
+                <span className="text-[10px] font-mono font-bold text-emerald-300 whitespace-nowrap">
+                  Rs. {COIN_RATE_PKR.toFixed(2)} / Coin
+                </span>
+              </div>
               <div className="grid grid-cols-2 gap-2">
                 {SAMPLE_PACKAGES.map((pkg, idx) => {
                   const isSelected = selectedPackIndex === idx;

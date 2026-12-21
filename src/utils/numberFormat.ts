@@ -70,12 +70,24 @@ export function formatCompactNumber(value: number | string | null | undefined): 
   return Math.round(num).toLocaleString();
 }
 
-/** Official Alpha Mate coin rate: Rs. 2.50 PKR per coin */
+/** Official Alpha Mate economy constants (Unified Rs. 2.50 PKR Coin & Diamond parity) */
 export const COIN_RATE_PKR = 2.5;
+export const DIAMOND_RATE_PKR = 2.5;
+export const GIFT_HOST_DIAMOND_SHARE = 0.6;
+export const GIFT_APP_FEE_SHARE = 0.4;
+export const MIN_WITHDRAWAL_DIAMONDS = 400; // 400 Diamonds × Rs. 2.50 = Rs. 1,000 PKR
+export const MIN_WITHDRAWAL_PKR = 1000;
+export const MIN_EXCHANGE_DIAMONDS = 10;
+export const USD_TO_PKR_REFERENCE_RATE = 280;
 
 export function calculateCoinPricePkr(coins: number): number {
   const safeCoins = Math.max(0, Math.floor(Number(coins) || 0));
   return Math.round(safeCoins * COIN_RATE_PKR * 100) / 100;
+}
+
+export function calculateDiamondValuePkr(diamonds: number): number {
+  const safeDiamonds = Math.max(0, Math.floor(Number(diamonds) || 0));
+  return Math.round(safeDiamonds * DIAMOND_RATE_PKR * 100) / 100;
 }
 
 export function formatPkr(amount: number): string {

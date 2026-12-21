@@ -140,6 +140,7 @@ import {
   subscribeToAgencyTransactions,
   subscribeToUserWalletTransactions,
   exchangeDiamondsToCoinsFirestore,
+  withdrawDiamondsFirestore,
   submitHostAgencyRequestToFirestore,
   subscribeToMyHostAgencyRequests,
   subscribeToAgencyOwnerHostRequests,
@@ -150,6 +151,12 @@ import {
   FirebaseUser,
 } from '../services/firebase';
 import { buildIdempotentTxId } from '../services/financialLedgerService';
+import {
+  MIN_WITHDRAWAL_DIAMONDS,
+  MIN_WITHDRAWAL_PKR,
+  calculateDiamondValuePkr,
+  formatPkr,
+} from '../utils/numberFormat';
 import {
   calculateGiftProgression,
   getEffectiveCoinsSpent,
@@ -567,7 +574,7 @@ interface AppContextType {
   addDiamonds: (amount: number, reason: string) => void;
   rechargeCoins: (amount: number, priceUSD: number, paymentMethod: string) => Promise<boolean>;
   withdrawDiamonds: (
-    amountUSD: number,
+    diamondsAmount: number,
     method: string,
     accountDetails: { title: string; number: string; bankName?: string }
   ) => { success: boolean; message: string };
@@ -3472,10 +3479,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           hour: '2-digit',
           minute: '2-digit',
         });
+        const txType = (tx.type || 'recharge') as WalletTransaction['type'];
+        const amt = Number(tx.amount) || 0;
+        const isWithdrawal = txType === 'withdrawal';
+        const pkrVal = isWithdrawal ? calculateDiamondValuePkr(amt) : undefined;
         return {
           id: String(tx.id),
-          type: (tx.type || 'recharge') as WalletTransaction['type'],
-          amount: Number(tx.amount) || 0,
+          type: txType,
+          amount: amt,
           currency: tx.currency === 'diamonds' ? 'diamonds' : 'coins',
           walletType: tx.walletType === 'earnings' ? 'earnings' : 'gifting',
           direction: tx.direction === 'debit' ? 'debit' : 'credit',
@@ -3486,6 +3497,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           date: dateLabel,
           createdAtMs: ms,
           status: tx.status === 'pending' ? 'pending' : 'completed',
+          heldDiamonds: isWithdrawal ? amt : undefined,
+          pkrAmount: pkrVal,
         };
       });
       setTransactions((prev) => {
@@ -3494,7 +3507,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const localOnly = prev.filter((item) => {
           if (remoteIds.has(item.id)) return false;
           if (item.referenceId && remoteRefs.has(item.referenceId)) return false;
-          if (item.id.startsWith('tx_gift_') || item.id.startsWith('tx_earn_')) {
+          if (
+            item.id.startsWith('tx_gift_') ||
+            item.id.startsWith('tx_earn_') ||
+            item.id.startsWith('tx_withdraw_') ||
+            item.id.startsWith('tx_exchange_')
+          ) {
             return false;
           }
           return true;
@@ -8285,34 +8303,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const withdrawDiamonds = (
-    amountUSD: number,
+    diamondsAmount: number,
     method: string,
     accountDetails: { title: string; number: string; bankName?: string }
   ): { success: boolean; message: string } => {
-    if (amountUSD < 10) {
-      return { success: false, message: 'Minimum withdrawal amount is $10.00 (100,000 Diamonds)' };
-    }
-    const diamondsNeeded = Math.round(amountUSD * 10000);
-    if (diamonds < diamondsNeeded) {
+    const cleanDiamonds = Math.floor(Number(diamondsAmount) || 0);
+    if (cleanDiamonds < MIN_WITHDRAWAL_DIAMONDS) {
       return {
         success: false,
-        message: `Insufficient diamonds! You need ${diamondsNeeded.toLocaleString()} Diamonds for a $${amountUSD.toFixed(2)} withdrawal.`,
+        message: `Minimum withdrawal is ${MIN_WITHDRAWAL_DIAMONDS.toLocaleString()} Diamonds (${formatPkr(MIN_WITHDRAWAL_PKR)}).`,
+      };
+    }
+    const liveDiamonds = Math.max(diamondsRef.current, diamonds);
+    if (liveDiamonds < cleanDiamonds) {
+      return {
+        success: false,
+        message: `Insufficient diamonds! You have ${liveDiamonds.toLocaleString()} 💎 available.`,
       };
     }
 
-    // Exchange rate: 1 USD = ~280 PKR
-    const pkrAmount = Math.round(amountUSD * 280);
+    // Unified Rs. 2.50 PKR per Diamond parity
+    const pkrAmount = calculateDiamondValuePkr(cleanDiamonds);
+    const nextDiamonds = Math.max(0, liveDiamonds - cleanDiamonds);
+    const nextHeld = (heldDiamonds || 0) + cleanDiamonds;
 
     // Hold the diamonds immediately: deduct from available diamonds, add to heldDiamonds
-    setDiamonds((prev) => Math.max(0, prev - diamondsNeeded));
-    setHeldDiamonds((prev) => prev + diamondsNeeded);
+    diamondsRef.current = nextDiamonds;
+    setDiamonds(nextDiamonds);
+    setHeldDiamonds(nextHeld);
 
     setCurrentUser((prev) => {
       const updated = {
         ...prev,
-        diamonds: Math.max(0, (prev.diamonds || 0) - diamondsNeeded),
-        heldDiamonds: (prev.heldDiamonds || 0) + diamondsNeeded,
+        diamonds: nextDiamonds,
+        heldDiamonds: (prev.heldDiamonds || 0) + cleanDiamonds,
       };
+      currentUserRef.current = updated;
       try {
         localStorage.setItem('alphamate_current_user', JSON.stringify(updated));
       } catch {}
@@ -8322,13 +8348,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const newTx: WalletTransaction = {
       id: `tx_withdraw_${Date.now()}`,
       type: 'withdrawal',
-      amount: amountUSD,
-      currency: 'USD',
-      title: `Withdrawal via ${method} ($${amountUSD.toFixed(2)} / PKR ${pkrAmount.toLocaleString()})`,
+      amount: cleanDiamonds,
+      currency: 'diamonds',
+      walletType: 'earnings',
+      direction: 'debit',
+      title: `Withdrawal via ${method} (${formatPkr(pkrAmount)} · ${cleanDiamonds.toLocaleString()} 💎)`,
       date: 'Just now',
+      createdAtMs: Date.now(),
       status: 'pending',
-      heldDiamonds: diamondsNeeded,
-      pkrAmount: pkrAmount,
+      heldDiamonds: cleanDiamonds,
+      pkrAmount,
       accountDetails: {
         method,
         title: accountDetails.title,
@@ -8341,16 +8370,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const withdrawNotif: NotificationItem = {
       id: `notif_withdraw_${Date.now()}`,
       type: 'system',
-      title: '💸 Withdrawal Request Submitted (Pending)',
-      message: `Your withdrawal of $${amountUSD.toFixed(2)} (PKR ${pkrAmount.toLocaleString()}) via ${method} has been submitted to admin. ${diamondsNeeded.toLocaleString()} Diamonds are now securely held until approval. Processing time: 12-24 hours.`,
+      title: 'Withdrawal Request Submitted (Pending)',
+      message: `Your withdrawal of ${cleanDiamonds.toLocaleString()} Diamonds (${formatPkr(pkrAmount)}) via ${method} has been submitted for admin approval. Processing time: 12–24 hours.`,
       timestamp: 'Just now',
       isRead: false,
     };
     setNotifications((prev) => [withdrawNotif, ...prev]);
 
+    if (firebaseUser?.uid) {
+      withdrawDiamondsFirestore(cleanDiamonds, method, accountDetails)
+        .then((res) => {
+          diamondsRef.current = res.nextDiamonds;
+          setDiamonds(res.nextDiamonds);
+          setHeldDiamonds(res.nextHeldDiamonds);
+        })
+        .catch((err) => {
+          console.warn('[withdrawDiamonds] Firestore sync failed:', err);
+        });
+    }
+
     return {
       success: true,
-      message: `Withdrawal request for $${amountUSD.toFixed(2)} (PKR ${pkrAmount.toLocaleString()}) submitted! ${diamondsNeeded.toLocaleString()} Diamonds are held pending admin review.`,
+      message: `Withdrawal of ${cleanDiamonds.toLocaleString()} 💎 (${formatPkr(pkrAmount)}) via ${method} submitted! Diamonds are held pending admin review.`,
     };
   };
 
@@ -8379,13 +8420,14 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   ): { success: boolean; message: string } => {
     const cleanAmount = Math.floor(Number(diamondsAmount) || 0);
     if (cleanAmount <= 0) {
-      return { success: false, message: 'Please enter a valid amount of diamonds to exchange' };
+      return { success: false, message: 'Please enter a valid amount of diamonds to exchange.' };
     }
     const liveDiamonds = Math.max(diamondsRef.current, diamonds);
     if (liveDiamonds < cleanAmount) {
-      return { success: false, message: 'Insufficient diamonds balance' };
+      return { success: false, message: `Insufficient diamonds balance (${liveDiamonds.toLocaleString()} 💎 available).` };
     }
 
+    const pkrValue = calculateDiamondValuePkr(cleanAmount);
     const nextDiamonds = Math.max(0, liveDiamonds - cleanAmount);
     const nextCoins = Math.max(0, coinsRef.current + cleanAmount);
     diamondsRef.current = nextDiamonds;
@@ -8413,9 +8455,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       currency: 'coins',
       walletType: 'gifting',
       direction: 'credit',
-      title: `Converted ${cleanAmount.toLocaleString()} Diamonds to Coins`,
+      title: `Converted ${cleanAmount.toLocaleString()} 💎 → ${cleanAmount.toLocaleString()} Coins (${formatPkr(pkrValue)})`,
       date: 'Just now',
+      createdAtMs: Date.now(),
       status: 'completed',
+      pkrAmount: pkrValue,
     };
     setTransactions((prev) => [newTx, ...prev]);
 
@@ -8434,7 +8478,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return {
       success: true,
-      message: `Successfully converted ${cleanAmount.toLocaleString()} Diamonds into ${cleanAmount.toLocaleString()} Coins!`,
+      message: `Converted ${cleanAmount.toLocaleString()} 💎 into ${cleanAmount.toLocaleString()} Coins (${formatPkr(pkrValue)})!`,
     };
   };
 

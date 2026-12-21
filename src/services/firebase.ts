@@ -5549,6 +5549,85 @@ export async function exchangeDiamondsToCoinsFirestore(
   return { nextCoins, nextDiamonds, txId };
 }
 
+/**
+ * Atomic Firestore transaction placing earned Diamonds on hold for a PKR Withdrawal request.
+ * Uses unified Rs. 2.50 PKR per Diamond parity (minimum 400 Diamonds = Rs. 1,000 PKR).
+ */
+export async function withdrawDiamondsFirestore(
+  diamondsAmount: number,
+  method: string,
+  accountDetails: { title: string; number: string; bankName?: string }
+): Promise<{ nextDiamonds: number; nextHeldDiamonds: number; pkrAmount: number; txId: string }> {
+  const uid = auth.currentUser?.uid;
+  if (!uid) {
+    throw new Error('Please sign in to submit a withdrawal.');
+  }
+  const amount = Math.floor(Number(diamondsAmount) || 0);
+  if (amount < 400) {
+    throw new Error('Minimum withdrawal is 400 Diamonds (Rs. 1,000 PKR).');
+  }
+  const pkrAmount = Math.round(amount * 2.5 * 100) / 100;
+  const txId = `wd_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const userRef = doc(db, 'users', uid);
+  const walletTxRef = doc(db, 'users', uid, 'walletTransactions', txId);
+
+  let nextDiamonds = 0;
+  let nextHeldDiamonds = 0;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const snap = await tx.get(userRef);
+      if (!snap.exists()) {
+        throw new Error('User wallet not found.');
+      }
+      const data = snap.data() as Record<string, any>;
+      const curDiamonds = Math.max(0, Math.floor(Number(data.diamonds ?? 0) || 0));
+      const curHeld = Math.max(0, Math.floor(Number(data.heldDiamonds ?? 0) || 0));
+      if (curDiamonds < amount) {
+        throw new Error(`Insufficient diamonds. Available: ${curDiamonds.toLocaleString()} 💎.`);
+      }
+      nextDiamonds = curDiamonds - amount;
+      nextHeldDiamonds = curHeld + amount;
+
+      tx.update(userRef, {
+        diamonds: nextDiamonds,
+        heldDiamonds: nextHeldDiamonds,
+        updatedAt: nowIso,
+      });
+
+      const cleanMethod = String(method || 'JazzCash').trim().slice(0, 32);
+      const cleanAcct = String(accountDetails.number || '').trim().slice(0, 48);
+      const title = `Withdrawal via ${cleanMethod} (Rs. ${pkrAmount.toLocaleString()} · ${amount.toLocaleString()} 💎${cleanAcct ? ` · ${cleanAcct}` : ''})`.slice(
+        0,
+        240
+      );
+
+      tx.set(walletTxRef, {
+        id: txId,
+        userId: uid,
+        type: 'withdrawal',
+        direction: 'debit',
+        currency: 'diamonds',
+        walletType: 'earnings',
+        amount,
+        balanceBefore: curDiamonds,
+        balanceAfter: nextDiamonds,
+        referenceId: txId,
+        title,
+        status: 'pending',
+        createdAt: nowIso,
+        createdAtMs: nowMs,
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `users/${uid}/walletTransactions/${txId}`);
+  }
+
+  return { nextDiamonds, nextHeldDiamonds, pkrAmount, txId };
+}
+
 export interface CoinPurchaseOrderInput {
   coins: number;
   bonusCoins?: number;

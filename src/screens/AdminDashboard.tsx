@@ -2,6 +2,11 @@ import React, { useEffect, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { AlphaMateLogo } from '../components/brand/AlphaMateLogo';
 import {
+  calculateCoinPricePkr,
+  calculateDiamondValuePkr,
+  formatPkr,
+} from '../utils/numberFormat';
+import {
   subscribeToAccountDeletionRequests,
   adminProcessAccountDeletionRequest,
   subscribeToBroadAdminConfig,
@@ -290,14 +295,17 @@ export const AdminDashboard: React.FC = () => {
 
           <div className="p-5 rounded-3xl bg-[#120A24] border border-[#A855F7]/20 shadow-lg">
             <div className="flex items-center justify-between text-zinc-400 text-xs font-bold uppercase mb-2">
-              <span>60/40 Gift Revenue</span>
+              <span>60/40 Gift Revenue (Rs. 2.50)</span>
               <DollarSign className="w-4 h-4 text-amber-400" />
             </div>
             <div className="text-2xl font-black text-amber-300 font-mono">
               {totalGiftCoins.toLocaleString()} Coins
             </div>
+            <div className="text-[11px] text-emerald-300 font-mono font-bold mt-0.5">
+              Gross: {formatPkr(calculateCoinPricePkr(totalGiftCoins))} · App 40%: {formatPkr(calculateCoinPricePkr(totalAppShareCoins))}
+            </div>
             <div className="text-[11px] text-zinc-300 mt-1 font-mono">
-              <span>Host 60%: {totalHostDiamonds.toLocaleString()} 💎 • App 40%: {totalAppShareCoins.toLocaleString()}</span>
+              <span>Host 60%: {totalHostDiamonds.toLocaleString()} 💎 ({formatPkr(calculateDiamondValuePkr(totalHostDiamonds))})</span>
             </div>
           </div>
 
@@ -874,7 +882,7 @@ export const AdminDashboard: React.FC = () => {
               </div>
             </div>
             <span className="px-2.5 py-1 rounded-full bg-amber-400/15 text-amber-300 text-xs font-bold border border-amber-400/30 font-mono">
-              App 40% Share: {totalAppShareCoins.toLocaleString()} Coins
+              App 40%: {totalAppShareCoins.toLocaleString()} Coins ({formatPkr(calculateCoinPricePkr(totalAppShareCoins))})
             </span>
           </div>
 

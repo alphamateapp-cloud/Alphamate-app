@@ -78,15 +78,15 @@ define(['./workbox-39895644'], (function (workbox) { 'use strict';
    */
   workbox.precacheAndRoute([{
     "url": "index.html",
-    "revision": "dc5dd7becd6dd01f059c3c46c19281b0"
+    "revision": "0f3658c7b6098df46f370f8c3c4821d8"
   }, {
     "url": "assets/gifts/sample_alpha_crown.svg",
     "revision": null
   }, {
-    "url": "assets/index-CStZ-ibb.css",
+    "url": "assets/index-FdpEG8ca.js",
     "revision": null
   }, {
-    "url": "assets/index-CSY6bJHr.js",
+    "url": "assets/index-BZwkCmCU.css",
     "revision": null
   }, {
     "url": "assets/vendor-react-bRoSq-2W.js",
