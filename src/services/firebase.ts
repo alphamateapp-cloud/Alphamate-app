@@ -242,8 +242,24 @@ export function isFirestoreQuotaExceededError(error: unknown): boolean {
   );
 }
 
+export function isAuthNetworkError(error: unknown): boolean {
+  if (!error) return false;
+  const code = String((error as any)?.code || '').toLowerCase();
+  const message = String(error instanceof Error ? error.message : error).toLowerCase();
+  return (
+    code === 'auth/network-request-failed' ||
+    message.includes('auth/network-request-failed') ||
+    message.includes('fetching auth token failed') ||
+    message.includes('network-request-failed') ||
+    message.includes('failed to fetch') ||
+    message.includes('load failed') ||
+    message.includes('networkerror')
+  );
+}
+
 export function isTransientFirestoreNetworkError(error: unknown): boolean {
   if (!error) return false;
+  if (isAuthNetworkError(error)) return true;
   const code = String((error as any)?.code || '').toLowerCase();
   const message = String(error instanceof Error ? error.message : error).toLowerCase();
   return (
@@ -254,11 +270,88 @@ export function isTransientFirestoreNetworkError(error: unknown): boolean {
     message.includes('timed out') ||
     message.includes('deadline-exceeded') ||
     message.includes('the client is offline') ||
+    message.includes('could not reach cloud firestore backend') ||
     message.includes('unavailable') ||
     message.includes('network error') ||
     message.includes('failed to get document because the client is offline') ||
     message.includes('target id already exists')
   );
+}
+
+const inflightAuthTokenRefreshes = new Map<string, Promise<string | null>>();
+const lastValidAuthTokenAtByUid = new Map<string, number>();
+
+/**
+ * Deduplicated, retry-safe Firebase Auth ID token readiness helper.
+ * Prevents multiple startup listeners (testConnection, AppContext, giftCatalog, rtcEngineManager)
+ * from simultaneously hitting Firestore while an expired token is failing with
+ * `auth/network-request-failed`.
+ */
+export async function ensureFreshFirebaseAuthToken(
+  user: FirebaseUser | null | undefined,
+  options?: { forceRefresh?: boolean; maxAttempts?: number }
+): Promise<string | null> {
+  if (!user) return null;
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return null;
+  }
+
+  const uid = user.uid;
+  const forceRefresh = Boolean(options?.forceRefresh);
+  const maxAttempts = Math.max(1, Math.min(4, options?.maxAttempts ?? 3));
+
+  if (!forceRefresh) {
+    const inflight = inflightAuthTokenRefreshes.get(uid);
+    if (inflight) return inflight;
+  }
+
+  const task = (async (): Promise<string | null> => {
+    for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+        return null;
+      }
+      try {
+        const token = await withFirestoreTimeout(
+          user.getIdToken(forceRefresh && attempt === 1),
+          8000,
+          'Firebase Auth token check'
+        );
+        if (token) {
+          lastValidAuthTokenAtByUid.set(uid, Date.now());
+          return token;
+        }
+        return null;
+      } catch (err) {
+        const retryable = isAuthNetworkError(err) || isTransientFirestoreNetworkError(err);
+        if (!retryable || attempt >= maxAttempts) {
+          if (retryable) {
+            console.warn(
+              `[FirebaseAuth] Transient token refresh network delay for ${uid} (attempt ${attempt}/${maxAttempts}); deferring Firestore sync until network recovers.`
+            );
+          }
+          return null;
+        }
+        const delayMs = attempt === 1 ? 650 : 1500;
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
+      }
+    }
+    return null;
+  })().finally(() => {
+    if (inflightAuthTokenRefreshes.get(uid) === task) {
+      inflightAuthTokenRefreshes.delete(uid);
+    }
+  });
+
+  if (!forceRefresh) {
+    inflightAuthTokenRefreshes.set(uid, task);
+  }
+  return task;
+}
+
+export function hasRecentValidAuthToken(uid: string | null | undefined): boolean {
+  if (!uid) return false;
+  const ts = lastValidAuthTokenAtByUid.get(uid) || 0;
+  return ts > 0 && Date.now() - ts < 45 * 60 * 1000;
 }
 
 /**
@@ -500,6 +593,16 @@ export async function testConnection(): Promise<boolean> {
     return false;
   }
 
+  // If a user is signed in, ensure a fresh ID token BEFORE touching Firestore's WatchStream.
+  // Calling getDocFromServer while securetoken.googleapis.com is unreachable causes Firestore
+  // to emit `Fetching auth token failed: Firebase: Error (auth/network-request-failed)`.
+  if (auth.currentUser) {
+    const freshToken = await ensureFreshFirebaseAuthToken(auth.currentUser, { maxAttempts: 2 });
+    if (!freshToken) {
+      return false;
+    }
+  }
+
   for (let attempt = 1; attempt <= 2; attempt += 1) {
     try {
       await withFirestoreTimeout(
@@ -517,7 +620,9 @@ export async function testConnection(): Promise<boolean> {
         return false;
       }
       const message = error instanceof Error ? error.message : String(error || '');
+      const isAuthNetErr = isAuthNetworkError(error);
       const isOfflineOrTimeout =
+        isAuthNetErr ||
         message.includes('the client is offline') ||
         message.includes('timed out') ||
         message.includes('unavailable');
@@ -526,10 +631,18 @@ export async function testConnection(): Promise<boolean> {
         // Do NOT call enableNetwork(db) when network was never disabled; redundant calls
         // while WatchStream/WriteStream are active can trigger Target ID collisions or c050.
         await new Promise((resolve) => setTimeout(resolve, 2500));
+        if (auth.currentUser) {
+          const retryToken = await ensureFreshFirebaseAuthToken(auth.currentUser, { maxAttempts: 2 });
+          if (!retryToken) return false;
+        }
         continue;
       }
 
-      if (message.includes('the client is offline')) {
+      if (isAuthNetErr) {
+        console.warn(
+          'Firestore connection check deferred during transient auth token network delay; sync will resume automatically once online.'
+        );
+      } else if (message.includes('the client is offline')) {
         const restReachable = await verifyFirestoreRestReachability();
         if (restReachable) {
           console.warn(
@@ -547,11 +660,21 @@ export async function testConnection(): Promise<boolean> {
   return false;
 }
 
-// Trigger initial verification after Firebase Auth resolves its initial state so we never
-// race an unauthenticated WatchStream/getDocFromServer against an incoming ID token.
+// Trigger initial verification after Firebase Auth resolves its initial state AND its ID token
+// is confirmed fresh so we never race an unrefreshable token against WatchStream/getDocFromServer.
 if (typeof window !== 'undefined') {
   let bootConnectionVerified = false;
   let bootConnectionInFlight = false;
+  let bootRetryTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const scheduleBootRetry = () => {
+    if (bootConnectionVerified || bootRetryTimer) return;
+    bootRetryTimer = setTimeout(() => {
+      bootRetryTimer = null;
+      runBootConnectionTest();
+    }, 10_000);
+  };
+
   const runBootConnectionTest = () => {
     if (bootConnectionVerified || bootConnectionInFlight) return;
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
@@ -559,9 +682,19 @@ if (typeof window !== 'undefined') {
     bootConnectionInFlight = true;
     testConnection()
       .then((ok) => {
-        if (ok) bootConnectionVerified = true;
+        if (ok) {
+          bootConnectionVerified = true;
+          if (bootRetryTimer) {
+            clearTimeout(bootRetryTimer);
+            bootRetryTimer = null;
+          }
+        } else if (typeof navigator === 'undefined' || navigator.onLine !== false) {
+          scheduleBootRetry();
+        }
       })
-      .catch(() => {})
+      .catch(() => {
+        scheduleBootRetry();
+      })
       .finally(() => {
         bootConnectionInFlight = false;
       });
@@ -582,6 +715,10 @@ if (typeof window !== 'undefined') {
   // Re-run boot check when internet recovers or tab returns to foreground
   window.addEventListener('online', () => {
     if (!bootConnectionVerified) {
+      if (bootRetryTimer) {
+        clearTimeout(bootRetryTimer);
+        bootRetryTimer = null;
+      }
       runBootConnectionTest();
     }
   });
@@ -5501,7 +5638,7 @@ export function subscribeToAgencyHostMembers(
  */
 export async function exchangeDiamondsToCoinsFirestore(
   diamondsAmount: number
-): Promise<{ nextCoins: number; nextDiamonds: number; txId: string }> {
+): Promise<{ nextCoins: number; nextDiamonds: number; heldDiamonds: number; txId: string }> {
   const uid = auth.currentUser?.uid;
   if (!uid) {
     throw new Error('Please sign in to exchange diamonds.');
@@ -5518,6 +5655,7 @@ export async function exchangeDiamondsToCoinsFirestore(
 
   let nextCoins = 0;
   let nextDiamonds = 0;
+  let curHeld = 0;
 
   try {
     await runTransaction(db, async (tx) => {
@@ -5527,13 +5665,20 @@ export async function exchangeDiamondsToCoinsFirestore(
       }
       const data = snap.data() as Record<string, any>;
       const curDiamonds = Math.max(0, Math.floor(Number(data.diamonds ?? 0) || 0));
+      curHeld = Math.max(0, Math.floor(Number(data.heldDiamonds ?? 0) || 0));
       const curCoins = Math.max(0, Math.floor(Number(data.coins ?? 0) || 0));
       if (curDiamonds < amount) {
+        if (curHeld > 0) {
+          throw new Error(
+            `Cannot exchange diamonds locked in a pending withdrawal. Available to exchange: ${curDiamonds.toLocaleString()} 💎 (${curHeld.toLocaleString()} 💎 currently on hold).`
+          );
+        }
         throw new Error(`Insufficient diamonds. Available: ${curDiamonds.toLocaleString()} 💎.`);
       }
       nextDiamonds = curDiamonds - amount;
       nextCoins = curCoins + amount;
 
+      // Never touch heldDiamonds — held withdrawal diamonds remain strictly locked until paid or refunded
       tx.update(userRef, {
         diamonds: nextDiamonds,
         coins: nextCoins,
@@ -5558,10 +5703,13 @@ export async function exchangeDiamondsToCoinsFirestore(
       });
     });
   } catch (error) {
+    if (error instanceof Error && (error.message.includes('locked in a pending withdrawal') || error.message.includes('Insufficient diamonds'))) {
+      throw error;
+    }
     handleFirestoreError(error, OperationType.WRITE, `users/${uid}/walletTransactions/${txId}`);
   }
 
-  return { nextCoins, nextDiamonds, txId };
+  return { nextCoins, nextDiamonds, heldDiamonds: curHeld, txId };
 }
 
 /**

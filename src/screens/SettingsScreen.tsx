@@ -1,940 +1,1230 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { Capacitor } from '@capacitor/core';
-import { useTranslation } from 'react-i18next';
+import React, { useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
-import { APP_BUILD_NUMBER, APP_VERSION } from '../utils/appVersion';
-import {
-  applyWebAppRefreshUpdate,
-  compareVersions,
-  fetchLiveServerVersion,
-  openGooglePlayStore,
-} from '../services/appUpdateService';
-import { PullToRefresh } from '../components/common/PullToRefresh';
-import { AlphaMateLogo } from '../components/brand/AlphaMateLogo';
-import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
-import {
-  SUPPORTED_LANGUAGES,
-  SupportedLanguageCode,
-  getLanguageOption,
-} from '../i18n';
+import { useTheme } from '../context/ThemeContext';
 import {
   ArrowLeft,
-  User,
-  Shield,
   Bell,
-  Radio,
-  Globe,
-  CreditCard,
-  UserX,
-  HelpCircle,
-  Info,
-  LogOut,
-  Check,
   ChevronRight,
-  Smartphone,
+  CreditCard,
   FileText,
-  ShieldCheck,
-  Trash2,
-  Users,
-  Plus,
-  HardDrive,
-  X,
-  Sun,
-  Moon,
+  Globe,
+  HelpCircle,
+  History,
   Image as ImageIcon,
-  RotateCcw,
+  Info,
+  KeyRound,
+  Lock,
+  LogOut,
+  Moon,
+  Plus,
+  Radio,
+  Receipt,
+  Shield,
+  ShieldAlert,
+  ShieldCheck,
+  Sun,
+  Trash2,
+  User as UserIcon,
+  UserX,
+  Users,
+  Wallet,
+  X,
+  Check,
+  Loader2,
+  Crown,
 } from 'lucide-react';
-import { AndroidSetupModal } from '../components/modals/AndroidSetupModal';
-import { PWAInstallButton } from '../components/common/PWAInstallButton';
-import { ThemeToggle } from '../components/common/ThemeToggle';
-import { useTheme } from '../context/ThemeContext';
-import { clearProfileSnippetCache } from '../services/profileSnippetCache';
-import { auth } from '../services/firebase';
-import { isAuthorizedSuperAdminEmail } from '../services/superAdminService';
+import { APP_VERSION } from '../utils/appVersion';
+import { isCurrentAuthUserSuperAdmin } from '../services/superAdminService';
+import { getKycStatusMeta } from '../services/kycService';
+import {
+  maskAccountNumber,
+  WITHDRAWAL_METHOD_LABELS,
+} from '../services/withdrawalService';
+import { auth, db, sendPasswordReset } from '../services/firebase';
+import { doc, setDoc } from 'firebase/firestore';
+import type { SavedPaymentMethod, UserPrivacySettings, WithdrawalMethod } from '../types';
+
+type ActiveModal =
+  | null
+  | 'edit_profile'
+  | 'account_security'
+  | 'broadcast_quality'
+  | 'custom_background'
+  | 'language'
+  | 'payment_methods'
+  | 'blocked_users'
+  | 'privacy_settings'
+  | 'security_settings'
+  | 'help_support'
+  | 'about'
+  | 'logout_confirm';
+
+const DEFAULT_PRIVACY: UserPrivacySettings = {
+  whoCanMessage: 'everyone',
+  showOnlineStatus: true,
+  showProfileVisitors: true,
+  allowLiveInvites: true,
+  allowGiftNotifications: true,
+};
+
+const LANGUAGES = [
+  { code: 'en', label: 'English', native: 'English' },
+  { code: 'ur', label: 'Urdu', native: 'اردو' },
+  { code: 'ar', label: 'Arabic', native: 'العربية' },
+  { code: 'hi', label: 'Hindi', native: 'हिन्दी' },
+  { code: 'tr', label: 'Turkish', native: 'Türkçe' },
+];
+
+const QUALITY_OPTIONS: Array<{ id: 'auto' | 'low' | 'medium' | 'high'; label: string; detail: string }> = [
+  { id: 'auto', label: 'Auto (Recommended)', detail: 'Adapts dynamically to your network speed' },
+  { id: 'high', label: 'High (720p HD)', detail: 'Best video clarity for strong Wi-Fi / 5G' },
+  { id: 'medium', label: 'Medium (480p)', detail: 'Balanced quality and mobile data usage' },
+  { id: 'low', label: 'Data Saver (360p)', detail: 'Smooth playback on slower connections' },
+];
+
+interface SettingsRowProps {
+  icon: React.ReactNode;
+  iconBg?: string;
+  label: string;
+  value?: string;
+  valueClassName?: string;
+  statusDotClass?: string;
+  onClick?: () => void;
+  rightElement?: React.ReactNode;
+  danger?: boolean;
+  isLast?: boolean;
+}
+
+const SettingsRow: React.FC<SettingsRowProps> = ({
+  icon,
+  iconBg = 'bg-white/[0.06] text-zinc-200',
+  label,
+  value,
+  valueClassName = 'text-zinc-400',
+  statusDotClass,
+  onClick,
+  rightElement,
+  danger = false,
+  isLast = false,
+}) => {
+  const interactive = Boolean(onClick);
+  const Wrapper: any = interactive ? 'button' : 'div';
+  return (
+    <Wrapper
+      type={interactive ? 'button' : undefined}
+      onClick={onClick}
+      className={`w-full min-h-[52px] px-4 py-3 flex items-center justify-between gap-3 text-left transition-colors ${
+        interactive ? 'hover:bg-white/[0.04] active:bg-white/[0.07] cursor-pointer' : ''
+      } ${!isLast ? 'border-b border-white/[0.06]' : ''}`}
+    >
+      <div className="flex items-center gap-3.5 min-w-0">
+        <div
+          className={`w-8 h-8 rounded-lg flex items-center justify-center shrink-0 ${
+            danger ? 'bg-rose-500/15 text-rose-400' : iconBg
+          }`}
+        >
+          {icon}
+        </div>
+        <span
+          className={`text-[14px] font-medium truncate ${
+            danger ? 'text-rose-400' : 'text-zinc-900 dark:text-zinc-100'
+          }`}
+        >
+          {label}
+        </span>
+      </div>
+
+      <div className="flex items-center gap-2 shrink-0">
+        {value && (
+          <span className={`text-xs font-medium flex items-center gap-1.5 ${valueClassName}`}>
+            {statusDotClass && <span className={`w-1.5 h-1.5 rounded-full ${statusDotClass}`} />}
+            <span className="truncate max-w-[130px]">{value}</span>
+          </span>
+        )}
+        {rightElement}
+        {interactive && !rightElement && (
+          <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+        )}
+      </div>
+    </Wrapper>
+  );
+};
+
+const SectionHeader: React.FC<{ title: string }> = ({ title }) => (
+  <div className="px-4 pt-5 pb-2">
+    <h2 className="text-[11px] font-semibold uppercase tracking-[0.08em] text-zinc-500 dark:text-zinc-400">
+      {title}
+    </h2>
+  </div>
+);
 
 export const SettingsScreen: React.FC = () => {
-  const { t, i18n } = useTranslation();
   const {
-    isDark,
-    customAppBackground,
-    customAppBackgroundDim,
-    setCustomAppBackground,
-    setCustomAppBackgroundDim,
-  } = useTheme();
-  const bgFileInputRef = useRef<HTMLInputElement>(null);
-  const {
-    logout,
     navigateBack,
-    customLogoUrl,
-    setCustomLogoUrl,
     setCurrentScreen,
-    setActiveTab,
-    setShowPushSettingsModal,
-    notificationPreferences,
-    refreshScope,
     currentUser,
+    updateUserProfile,
+    coins,
+    diamonds,
+    userKyc,
+    myWithdrawals,
+    openWalletSection,
+    logoutFirebase,
+    notificationPreferences,
+    setShowPushSettingsModal,
     savedAccounts,
-    maxSavedAccounts,
     setShowAccountSwitcherModal,
-    startAddAccountFlow,
+    saveUserPaymentMethods,
+    updateUserPrivacySettings,
+    updateStreamQualityPreference,
+    updateAppLanguage,
+    unblockUserById,
+    realUsers,
   } = useApp();
-  const scrollContainerRef = useRef<HTMLDivElement>(null);
+  const { theme, toggleTheme, customAppBackground, setCustomAppBackground } = useTheme();
 
-  const [streamQuality, setStreamQuality] = useState<'1080p' | '720p'>('1080p');
-  const [showLanguageModal, setShowLanguageModal] = useState(false);
-  const [showLogoModal, setShowLogoModal] = useState(false);
-  const [showAndroidModal, setShowAndroidModal] = useState(false);
-  const [logoInputUrl, setLogoInputUrl] = useState('');
-  const [toastMessage, setToastMessage] = useState<string | null>(null);
+  const [activeModal, setActiveModal] = useState<ActiveModal>(null);
+  const [toastMsg, setToastMsg] = useState<string | null>(null);
+  const bgFileInputRef = useRef<HTMLInputElement | null>(null);
 
-  const activeLanguage = getLanguageOption(i18n.resolvedLanguage || i18n.language);
+  // Edit Profile form state
+  const [editDisplayName, setEditDisplayName] = useState(currentUser.displayName || '');
+  const [editBio, setEditBio] = useState(currentUser.bio || '');
+  const [editCountry, setEditCountry] = useState(currentUser.country || 'Pakistan');
+  const [savingProfile, setSavingProfile] = useState(false);
 
-  useEffect(() => {
-    if (!showLanguageModal) return;
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        setShowLanguageModal(false);
-      }
-    };
-    window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [showLanguageModal]);
+  // Security password reset state
+  const [sendingReset, setSendingReset] = useState(false);
+
+  // Payment method form state
+  const [pmMethod, setPmMethod] = useState<WithdrawalMethod>('jazzcash');
+  const [pmTitle, setPmTitle] = useState('');
+  const [pmNumber, setPmNumber] = useState('');
+  const [pmBankName, setPmBankName] = useState('');
+  const [savingPm, setSavingPm] = useState(false);
+
+  // Privacy state
+  const currentPrivacy: UserPrivacySettings = {
+    ...DEFAULT_PRIVACY,
+    ...(currentUser.privacySettings || {}),
+  };
+
+  // Support ticket state
+  const [supportSubject, setSupportSubject] = useState('');
+  const [supportCategory, setSupportCategory] = useState('Account & KYC');
+  const [supportMessage, setSupportMessage] = useState('');
+  const [submittingTicket, setSubmittingTicket] = useState(false);
+
+  const canAccessSuperAdmin = isCurrentAuthUserSuperAdmin(currentUser.email);
+  const effectiveKycStatus = userKyc?.status || currentUser.kycStatus || 'not_verified';
+  const kycMeta = getKycStatusMeta(effectiveKycStatus);
+  const savedPaymentMethods = currentUser.savedPaymentMethods || [];
+  const blockedIds = currentUser.blockedUserIds || [];
+  const pendingWithdrawalsCount = myWithdrawals.filter(
+    (w) => w.status === 'pending' || w.status === 'approved' || w.status === 'processing'
+  ).length;
+  const currentQuality = currentUser.streamQualityPreference || 'auto';
+  const currentLanguage =
+    LANGUAGES.find((l) => l.code === (currentUser.appLanguage || 'en'))?.label || 'English';
 
   const showToast = (msg: string) => {
-    setToastMessage(msg);
-    setTimeout(() => setToastMessage(null), 3000);
+    setToastMsg(msg);
+    window.setTimeout(() => setToastMsg(null), 2800);
   };
 
-  const handleSelectLanguage = async (code: SupportedLanguageCode) => {
-    const chosen = getLanguageOption(code);
-    await i18n.changeLanguage(code);
-    setShowLanguageModal(false);
-    showToast(i18n.t('settings.languageUpdatedToast', { language: chosen.nativeName }));
+  const openEditProfile = () => {
+    setEditDisplayName(currentUser.displayName || '');
+    setEditBio(currentUser.bio || '');
+    setEditCountry(currentUser.country || 'Pakistan');
+    setActiveModal('edit_profile');
   };
 
-  const handleApplyLogoUrl = () => {
-    if (logoInputUrl.trim()) {
-      setCustomLogoUrl(logoInputUrl.trim());
-      setShowLogoModal(false);
-      showToast(t('settings.logoAppliedToast'));
-    }
-  };
-
-  const handleResetLogo = () => {
-    setCustomLogoUrl(null);
-    setShowLogoModal(false);
-  };
-
-  const handleSelectCustomBackground = (event: React.ChangeEvent<HTMLInputElement>) => {
-    const file = event.target.files?.[0];
-    event.target.value = '';
-    if (!file) return;
-    if (!file.type.startsWith('image/')) {
-      showToast('Please select a valid image from your gallery.');
+  const handleSaveProfile = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = editDisplayName.trim();
+    if (cleanName.length < 2) {
+      showToast('Display name must be at least 2 characters.');
       return;
     }
+    setSavingProfile(true);
+    try {
+      updateUserProfile({
+        displayName: cleanName,
+        bio: editBio.trim().slice(0, 200),
+        country: editCountry.trim().slice(0, 60),
+      });
+      setActiveModal(null);
+      showToast('Profile updated successfully.');
+    } finally {
+      setSavingProfile(false);
+    }
+  };
 
+  const handleSendPasswordReset = async () => {
+    const email = auth.currentUser?.email || currentUser.email;
+    if (!email) {
+      showToast('No email address is linked to this account.');
+      return;
+    }
+    setSendingReset(true);
+    try {
+      await sendPasswordReset(email);
+      showToast(`Password reset link sent to ${email}`);
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to send password reset email right now.');
+    } finally {
+      setSendingReset(false);
+    }
+  };
+
+  const handleBackgroundFileSelect = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file || !file.type.startsWith('image/')) {
+      showToast('Please choose a valid image file.');
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
-      const img = new Image();
-      img.onload = () => {
-        try {
-          const maxDim = 1080;
-          const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
-          const canvas = document.createElement('canvas');
-          canvas.width = Math.max(1, Math.round(img.width * scale));
-          canvas.height = Math.max(1, Math.round(img.height * scale));
-          const ctx = canvas.getContext('2d');
-          if (!ctx) throw new Error('Canvas unavailable');
-          ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
-          const compressed = canvas.toDataURL('image/jpeg', 0.8);
-          setCustomAppBackground(compressed);
-          showToast('Custom app background applied from your gallery!');
-        } catch {
-          showToast('Could not process that image. Please try a smaller photo.');
-        }
-      };
-      img.onerror = () => showToast('Could not read the selected image.');
-      img.src = String(reader.result || '');
+      const dataUrl = String(reader.result || '');
+      if (dataUrl) {
+        setCustomAppBackground(dataUrl);
+        setActiveModal(null);
+        showToast('Custom app background updated.');
+      }
     };
     reader.readAsDataURL(file);
+    e.target.value = '';
+  };
+
+  const handleAddPaymentMethod = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const title = pmTitle.trim();
+    const num = pmNumber.trim().replace(/\s+/g, '');
+    const bank = pmBankName.trim();
+    if (title.length < 2 || num.length < 8) {
+      showToast('Please enter a valid account title and account number.');
+      return;
+    }
+    if (pmMethod === 'bank_transfer' && bank.length < 2) {
+      showToast('Please enter your bank name.');
+      return;
+    }
+    setSavingPm(true);
+    try {
+      const nextMethod: SavedPaymentMethod = {
+        id: `pm_${Date.now()}`,
+        method: pmMethod,
+        label:
+          pmMethod === 'bank_transfer'
+            ? `${bank} (${maskAccountNumber(num)})`
+            : `${WITHDRAWAL_METHOD_LABELS[pmMethod]} (${maskAccountNumber(num)})`,
+        accountTitle: title,
+        accountNumber: num,
+        maskedAccountNumber: maskAccountNumber(num),
+        bankName: pmMethod === 'bank_transfer' ? bank : undefined,
+        isDefault: savedPaymentMethods.length === 0,
+        createdAt: new Date().toISOString(),
+      };
+      await saveUserPaymentMethods([nextMethod, ...savedPaymentMethods]);
+      setPmTitle('');
+      setPmNumber('');
+      setPmBankName('');
+      showToast('Payment method saved.');
+    } finally {
+      setSavingPm(false);
+    }
+  };
+
+  const handleDeletePaymentMethod = async (id: string) => {
+    const next = savedPaymentMethods.filter((m) => m.id !== id);
+    await saveUserPaymentMethods(next);
+    showToast('Payment method removed.');
+  };
+
+  const handleSetDefaultPaymentMethod = async (id: string) => {
+    const next = savedPaymentMethods.map((m) => ({ ...m, isDefault: m.id === id }));
+    await saveUserPaymentMethods(next);
+    showToast('Default payment method updated.');
+  };
+
+  const handleSubmitSupportTicket = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (supportSubject.trim().length < 3 || supportMessage.trim().length < 10) {
+      showToast('Please provide a subject and at least 10 characters of detail.');
+      return;
+    }
+    const uid = auth.currentUser?.uid || currentUser.id;
+    if (!uid) return;
+    setSubmittingTicket(true);
+    try {
+      const ticketId = `ticket_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`;
+      await setDoc(doc(db, 'support_tickets', ticketId), {
+        id: ticketId,
+        userId: uid,
+        uid,
+        username: currentUser.username || '',
+        displayName: currentUser.displayName || '',
+        email: currentUser.email || auth.currentUser?.email || '',
+        category: supportCategory,
+        subject: supportSubject.trim(),
+        message: supportMessage.trim(),
+        status: 'open',
+        createdAt: new Date().toISOString(),
+        createdAtMs: Date.now(),
+      });
+      setSupportSubject('');
+      setSupportMessage('');
+      setActiveModal(null);
+      showToast('Support request submitted. Our team will respond shortly.');
+    } catch (err: any) {
+      showToast(err?.message || 'Unable to submit support request right now.');
+    } finally {
+      setSubmittingTicket(false);
+    }
   };
 
   return (
-    <div
-      ref={scrollContainerRef}
-      className="relative w-full h-full min-h-screen pb-24 bg-[#09070F] text-white overflow-y-auto"
-    >
-      <PullToRefresh
-        scrollContainerRef={scrollContainerRef}
-        label={t('settings.refreshing')}
-        onRefresh={() => refreshScope('settings')}
-      />
-      {/* Top Header */}
-      <div className="sticky top-0 z-30 w-full bg-[#09070F]/85 backdrop-blur-md border-b border-[#A855F7]/15 px-4 py-3 flex items-center justify-between">
-        <div className="flex items-center gap-3">
+    <div className="w-full h-full min-h-0 flex flex-col bg-[#F5F3FA] dark:bg-[#09070F] text-zinc-900 dark:text-white">
+      {/* Clean Sticky Header */}
+      <header className="shrink-0 sticky top-0 z-20 bg-[#F5F3FA]/95 dark:bg-[#09070F]/95 backdrop-blur-md border-b border-black/[0.06] dark:border-white/[0.07] px-3 h-14 flex items-center justify-between">
+        <div className="flex items-center gap-2">
           <button
             type="button"
             onClick={navigateBack}
-            className="w-8 h-8 rounded-full bg-[#1A1133] flex items-center justify-center text-zinc-300 hover:text-white cursor-pointer"
+            aria-label="Go back"
+            className="w-10 h-10 rounded-full flex items-center justify-center hover:bg-black/5 dark:hover:bg-white/[0.07] transition-colors cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4 rtl:rotate-180" />
+            <ArrowLeft className="w-5 h-5" />
           </button>
-          <span className="text-base font-bold text-white">{t('settings.title')}</span>
+          <h1 className="text-[17px] font-bold tracking-tight">Settings</h1>
         </div>
-        <div className="w-8" />
-      </div>
+        <span className="text-[11px] font-mono text-zinc-500 pr-2">
+          ID: {currentUser.uniqueId}
+        </span>
+      </header>
 
-      <div className="p-4 space-y-4 max-w-sm mx-auto">
-        {/* Brand Identity & Original Logo Card */}
-        <div className="p-4 rounded-3xl bg-gradient-to-r from-[#170E2E] to-[#120A24] border border-[#A855F7]/25 flex items-center justify-between">
-          <div className="flex items-center gap-3">
-            <AlphaMateLogo size="sm" showText={false} customLogoUrl={customLogoUrl} />
-            <div>
-              <h3 className="text-xs font-bold text-white uppercase tracking-wider">
-                {t('settings.identityTitle')}
-              </h3>
-              <p className="text-[10px] text-zinc-400">{t('settings.identitySubtitle')}</p>
-            </div>
-          </div>
-
-          <button
-            type="button"
-            onClick={() => setShowLogoModal(true)}
-            className="px-3 py-1.5 rounded-xl bg-[#2A184E] border border-[#A855F7]/40 text-xs font-semibold text-[#C084FC] hover:bg-[#39206B] transition-colors cursor-pointer"
-          >
-            {t('settings.logoAsset')}
-          </button>
-        </div>
-
-        {/* Android Environment Hub (APK & AAB Setup) */}
-        <div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-emerald-400 block px-1 mb-2 flex items-center gap-1.5">
-            <Smartphone className="w-3.5 h-3.5" />
-            <span>{t('settings.androidSection')}</span>
-          </span>
-          <div className="rounded-2xl bg-[#140D26] border border-emerald-500/30 divide-y divide-white/5 overflow-hidden">
-            <div
-              onClick={() => setShowAndroidModal(true)}
-              className="p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-xl bg-emerald-500/20 text-emerald-300 flex items-center justify-center shrink-0 border border-emerald-500/30">
-                  <Smartphone className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-bold text-white">
-                      {t('settings.androidTitle')}
-                    </span>
-                    <span className="text-[9px] px-1.5 py-0.2 rounded bg-emerald-500/20 text-emerald-300 font-bold uppercase">
-                      {t('settings.androidBadge')}
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-zinc-400">{t('settings.androidSubtitle')}</p>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0 rtl:rotate-180" />
-            </div>
-          </div>
-        </div>
-
-        {/* Offline Experience & App Install (Service Worker Cache) */}
-        <div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-violet-300 block px-1 mb-2 flex items-center gap-1.5">
-            <HardDrive className="w-3.5 h-3.5 text-[#A855F7]" />
-            <span>{t('settings.offlineSection')}</span>
-          </span>
-          <div className="rounded-2xl bg-[#140D26] border border-[#A855F7]/25 p-3.5 space-y-3">
-            <p className="text-[11px] text-zinc-300 leading-relaxed">
-              {t('settings.offlineDescription')}
-            </p>
-            <PWAInstallButton variant="card" />
-            <button
-              type="button"
-              onClick={() => {
-                clearProfileSnippetCache()
-                  .then(() => showToast(t('settings.clearCacheSuccess')))
-                  .catch(() => showToast(t('settings.clearCacheError')));
-              }}
-              className="w-full py-2 px-3 rounded-xl bg-white/[0.04] hover:bg-white/[0.08] border border-white/10 text-[11px] font-semibold text-zinc-200 transition cursor-pointer"
-            >
-              {t('settings.clearCacheButton')}
-            </button>
-          </div>
-        </div>
-
-        {/* Multi-Account System (Up to 5 Accounts Instant Switch) */}
-        <div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-[#C084FC] px-1 mb-2 flex items-center justify-between">
-            <span className="flex items-center gap-1.5">
-              <Users className="w-3.5 h-3.5 text-[#EC4899]" />
-              <span>{t('settings.multiAccountSection')}</span>
-            </span>
-            <span>
-              {t('settings.idsCount', {
-                current: Math.max(1, savedAccounts.length),
-                max: maxSavedAccounts,
-              })}
-            </span>
-          </span>
-          <div className="rounded-2xl bg-[#140D26] border border-[#A855F7]/30 divide-y divide-white/5 overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowAccountSwitcherModal(true)}
-              className="w-full min-h-[56px] p-3.5 flex items-center justify-between hover:bg-white/[0.03] cursor-pointer text-start"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <img
-                  src={safeImageSrc(currentUser.avatar, DEFAULT_AVATAR_URL)}
-                  alt={currentUser.displayName}
-                  referrerPolicy="no-referrer"
-                  className="w-9 h-9 rounded-full object-cover border border-[#EC4899]/60 shrink-0"
-                />
-                <div className="min-w-0">
-                  <div className="text-xs font-bold text-white truncate">
-                    {t('settings.switchAccount', {
-                      current: Math.max(1, savedAccounts.length),
-                      max: maxSavedAccounts,
-                    })}
-                  </div>
-                  <div className="text-[10px] text-zinc-400 truncate">
-                    {t('settings.activeAccountHint', { username: currentUser.username })}
-                  </div>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-zinc-400 shrink-0 rtl:rotate-180" />
-            </button>
-
-            {savedAccounts.length < maxSavedAccounts && (
-              <button
-                type="button"
-                onClick={async () => {
-                  const res = await startAddAccountFlow('register');
-                  if (!res.success && res.error) {
-                    showToast(res.error);
-                  }
-                }}
-                className="w-full min-h-[46px] px-3.5 py-2.5 flex items-center justify-between hover:bg-white/[0.03] cursor-pointer text-start"
-              >
-                <div className="flex items-center gap-3">
-                  <div className="w-8 h-8 rounded-xl bg-[#7928CA]/25 border border-[#A855F7]/40 flex items-center justify-center text-[#E9D5FF]">
-                    <Plus className="w-4 h-4" />
-                  </div>
-                  <div>
-                    <span className="text-xs font-bold text-white block">
-                      {t('settings.addNewAccount')}
-                    </span>
-                    <span className="text-[10px] text-zinc-400">
-                      {t('settings.addNewAccountHint', {
-                        free: maxSavedAccounts - savedAccounts.length,
-                      })}
-                    </span>
-                  </div>
-                </div>
-                <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0 rtl:rotate-180" />
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Strictly Allowlisted In-App Super Admin Entry (Hidden for all other users) */}
-        {isAuthorizedSuperAdminEmail(auth.currentUser?.email || currentUser?.email) && (
-          <div>
-            <span className="text-[11px] font-bold uppercase tracking-wider text-amber-400 block px-1 mb-2">
-              Super Admin
-            </span>
-            <button
-              type="button"
-              onClick={() => setCurrentScreen('super_admin')}
-              className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-amber-500/15 via-[#140D26] to-[#140D26] border border-amber-500/35 flex items-center justify-between active:scale-[0.99] transition cursor-pointer"
-            >
-              <div className="flex items-center gap-3 text-left">
-                <div className="w-9 h-9 rounded-xl bg-amber-500/20 border border-amber-500/40 flex items-center justify-center text-amber-400 shrink-0">
-                  <ShieldCheck className="w-5 h-5" />
-                </div>
-                <div>
-                  <span className="text-xs font-bold text-white block">
-                    In-App Super Admin Panel
-                  </span>
-                  <span className="text-[10px] text-amber-200/80 block">
-                    Gifts, Animations, Media Library, Store & App Controls
-                  </span>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-amber-400 shrink-0 rtl:rotate-180" />
-            </button>
-          </div>
-        )}
-
-        {/* Section 1: Account & Security */}
-        <div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 block px-1 mb-2">
-            {t('settings.accountSecuritySection')}
-          </span>
-          <div className="rounded-2xl bg-[#140D26] border border-white/5 divide-y divide-white/5 overflow-hidden">
-            <div
-              onClick={() => {
-                setActiveTab('me');
-                setCurrentScreen('profile');
-              }}
-              className="p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <User className="w-4 h-4 text-[#A855F7]" />
-                <span className="text-xs font-medium text-white">
-                  {t('settings.editProfile')}
-                </span>
-              </div>
-              <ChevronRight className="w-4 h-4 text-zinc-500 rtl:rotate-180" />
-            </div>
-
-            <div
-              onClick={() => showToast(t('settings.securityToast'))}
-              className="p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <Shield className="w-4 h-4 text-[#A855F7]" />
-                <span className="text-xs font-medium text-white">
-                  {t('settings.security2fa')}
-                </span>
-              </div>
-              <span className="text-[10px] text-emerald-400 font-semibold">
-                {t('settings.protected')}
-              </span>
-            </div>
-          </div>
-        </div>
-
-        {/* Section 2: Preferences & Live Settings */}
-        <div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 block px-1 mb-2">
-            {t('settings.preferencesSection')}
-          </span>
-          <div className="rounded-2xl bg-[#140D26] border border-white/5 divide-y divide-white/5 overflow-hidden">
-            <div
-              onClick={() => setShowPushSettingsModal(true)}
-              className="p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 rounded-xl bg-[#EC4899]/20 text-[#EC4899] flex items-center justify-center shrink-0 border border-[#EC4899]/30">
-                  <Bell className="w-4 h-4" />
-                </div>
-                <div>
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-xs font-bold text-white">
-                      {t('settings.pushHub')}
-                    </span>
-                    <span
-                      className={`text-[9px] px-1.5 py-0.2 rounded font-bold uppercase ${
-                        notificationPreferences.enabled
-                          ? 'bg-emerald-500/20 text-emerald-300'
-                          : 'bg-zinc-700 text-zinc-300'
-                      }`}
-                    >
-                      {notificationPreferences.enabled
-                        ? t('settings.pushOn')
-                        : t('settings.pushOff')}
-                    </span>
-                  </div>
-                  <p className="text-[10px] text-zinc-400">{t('settings.pushSubtitle')}</p>
-                </div>
-              </div>
-              <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0 rtl:rotate-180" />
-            </div>
-
-            <div className="p-3.5 flex items-center justify-between">
-              <div className="flex items-center gap-3">
-                <Radio className="w-4 h-4 text-[#EC4899]" />
-                <span className="text-xs font-medium text-white">
-                  {t('settings.broadcastQuality')}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => setStreamQuality(streamQuality === '1080p' ? '720p' : '1080p')}
-                className="px-2 py-0.5 rounded-md bg-[#251642] text-[10px] font-bold text-[#C084FC] cursor-pointer"
-              >
-                {streamQuality} HD
-              </button>
-            </div>
-
-            <div className="p-3.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-amber-500/15 dark:bg-[#A855F7]/20 text-amber-600 dark:text-amber-300 flex items-center justify-center shrink-0 border border-amber-500/30 dark:border-[#A855F7]/30">
-                  {isDark ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
-                </div>
-                <div className="min-w-0">
-                  <span className="text-xs font-bold text-white block">
-                    {t('settings.appearance')}
-                  </span>
-                  <span className="text-[10px] text-zinc-400 block truncate">
-                    {t('settings.appearanceSubtitle')}
-                  </span>
-                </div>
-              </div>
-              <ThemeToggle
-                variant="segmented"
-                onChange={(nextTheme) =>
-                  showToast(
-                    t('settings.themeSwitchedToast', {
-                      mode:
-                        nextTheme === 'dark'
-                          ? t('settings.themeDark')
-                          : t('settings.themeLight'),
-                    })
-                  )
-                }
-              />
-            </div>
-
-            {/* Custom App Background from Mobile Gallery */}
-            <div className="p-3.5 space-y-3">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="w-8 h-8 rounded-xl bg-[#7928CA]/25 text-[#E9D5FF] flex items-center justify-center shrink-0 border border-[#A855F7]/35">
-                    <ImageIcon className="w-4 h-4" />
-                  </div>
-                  <div className="min-w-0">
-                    <span className="text-xs font-bold text-white block">
-                      Custom App Background
-                    </span>
-                    <span className="text-[10px] text-zinc-400 block truncate">
-                      {customAppBackground
-                        ? 'Gallery photo active across app'
-                        : 'Pick any photo from your mobile gallery'}
-                    </span>
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 shrink-0">
-                  {customAppBackground && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setCustomAppBackground(null);
-                        showToast('Default app background restored.');
-                      }}
-                      className="h-8 px-2.5 rounded-xl bg-white/10 hover:bg-white/15 text-[10px] font-bold text-zinc-200 flex items-center gap-1 cursor-pointer"
-                    >
-                      <RotateCcw className="w-3 h-3" />
-                      <span>Reset</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => bgFileInputRef.current?.click()}
-                    className="h-8 px-3 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-[10px] font-bold text-white cursor-pointer"
-                  >
-                    {customAppBackground ? 'Change' : 'Gallery'}
-                  </button>
-                  <input
-                    ref={bgFileInputRef}
-                    type="file"
-                    accept="image/*"
-                    onChange={handleSelectCustomBackground}
-                    className="hidden"
-                  />
-                </div>
-              </div>
-
-              {customAppBackground && (
-                <div className="flex items-center gap-3 p-2.5 rounded-xl bg-black/30 border border-white/10">
-                  <img
-                    src={customAppBackground}
-                    alt="Custom app background preview"
-                    className="w-12 h-12 rounded-lg object-cover border border-white/20 shrink-0"
-                  />
-                  <div className="flex-1 min-w-0">
-                    <div className="flex items-center justify-between text-[10px] text-zinc-300 mb-1">
-                      <span>Background Dim</span>
-                      <span className="font-bold">{Math.round(customAppBackgroundDim * 100)}%</span>
-                    </div>
-                    <input
-                      type="range"
-                      min={0.15}
-                      max={0.85}
-                      step={0.05}
-                      value={customAppBackgroundDim}
-                      onChange={(e) => setCustomAppBackgroundDim(Number(e.target.value))}
-                      className="w-full accent-[#A855F7] cursor-pointer"
-                    />
-                  </div>
-                </div>
-              )}
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setShowLanguageModal(true)}
-              aria-haspopup="dialog"
-              aria-expanded={showLanguageModal}
-              className="w-full min-h-[54px] p-3.5 flex items-center justify-between gap-2 hover:bg-white/[0.03] transition-colors cursor-pointer text-start"
-            >
-              <div className="flex items-center gap-3 min-w-0">
-                <div className="w-8 h-8 rounded-xl bg-[#A855F7]/20 text-[#C084FC] flex items-center justify-center shrink-0 border border-[#A855F7]/30">
-                  <Globe className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <span className="text-xs font-bold text-white block">
-                    {t('settings.language')}
-                  </span>
-                  <span className="text-[10px] text-zinc-400 block truncate">
-                    {t('settings.languageSubtitle')}
-                  </span>
-                </div>
-              </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                <span className="px-2 py-0.5 rounded-md bg-[#251642] border border-[#A855F7]/30 text-[10px] font-semibold text-[#E9D5FF]">
-                  {activeLanguage.nativeName}
-                </span>
-                <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0 rtl:rotate-180" />
-              </div>
-            </button>
-          </div>
-        </div>
-
-        {/* Section 3: Billing & Payments */}
-        <div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 block px-1 mb-2">
-            {t('settings.financeSection')}
-          </span>
-          <div className="rounded-2xl bg-[#140D26] border border-white/5 divide-y divide-white/5 overflow-hidden">
-            <div
-              onClick={() => setCurrentScreen('wallet')}
-              className="p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <CreditCard className="w-4 h-4 text-amber-400" />
-                <span className="text-xs font-medium text-white">
-                  {t('settings.paymentMethods')}
-                </span>
-              </div>
-              <ChevronRight className="w-4 h-4 text-zinc-500 rtl:rotate-180" />
-            </div>
-
-            <div
-              onClick={() => showToast(t('settings.noBlockedToast'))}
-              className="p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <UserX className="w-4 h-4 text-zinc-400" />
-                <span className="text-xs font-medium text-white">
-                  {t('settings.blockedUsers')}
-                </span>
-              </div>
-              <span className="text-[10px] text-zinc-500">0</span>
-            </div>
-          </div>
-        </div>
-
-        {/* Section 4: About & Legal */}
-        <div>
-          <span className="text-[11px] font-bold uppercase tracking-wider text-zinc-400 block px-1 mb-2">
-            {t('settings.aboutSection')}
-          </span>
-          <div className="rounded-2xl bg-[#140D26] border border-white/5 divide-y divide-white/5 overflow-hidden">
-            <div
-              onClick={() => showToast(t('settings.aboutToast'))}
-              className="p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <Info className="w-4 h-4 text-zinc-400" />
-                <span className="text-xs font-medium text-white">
-                  {t('settings.aboutApp')}
-                </span>
-              </div>
-              <span className="text-[10px] text-zinc-500">v{APP_VERSION}</span>
-            </div>
-
-            <button
-              type="button"
-              onClick={async () => {
-                if (Capacitor.isNativePlatform()) {
-                  showToast('Opening Google Play Store...');
-                  await openGooglePlayStore();
-                  return;
-                }
-                showToast('Checking for latest update...');
-                const remote = await fetchLiveServerVersion();
-                if (
-                  remote &&
-                  (compareVersions(remote.version, APP_VERSION) > 0 ||
-                    (remote.buildNumber > 0 && remote.buildNumber > APP_BUILD_NUMBER))
-                ) {
-                  showToast(`New update v${remote.version} found! Refreshing...`);
-                  await applyWebAppRefreshUpdate();
-                } else {
-                  showToast(`You are on the latest version (v${APP_VERSION}). Opening Play Store...`);
-                  await openGooglePlayStore(remote?.playStoreUrl);
-                }
-              }}
-              className="w-full min-h-[44px] p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer text-start"
-            >
-              <div className="flex items-center gap-3">
-                <svg viewBox="0 0 24 24" className="w-4 h-4 shrink-0" aria-hidden="true">
-                  <path fill="#00D2FF" d="M3.6 2.3c-.4.4-.6 1-.6 1.8v15.8c0 .8.2 1.4.6 1.8l.1.1 8.9-8.9v-.2L3.7 2.2l-.1.1z" />
-                  <path fill="#00F076" d="M15.5 15.8l-3-3v-.2l3-3 .1.1 3.5 2c1 .6 1 1.5 0 2.1l-3.5 2-.1 0z" />
-                  <path fill="#FF3A44" d="M15.6 15.7l-3.1-3.1-8.9 8.9c.3.3.9.4 1.6 0l10.4-5.8z" />
-                  <path fill="#FFC900" d="M15.6 8.3L5.2 2.5c-.7-.4-1.3-.3-1.6 0l8.9 8.9 3.1-3.1z" />
-                </svg>
-                <div className="flex flex-col">
-                  <span className="text-xs font-semibold text-white">
-                    {Capacitor.isNativePlatform() ? 'Update on Google Play' : 'Check for Update / Play Store'}
-                  </span>
-                  <span className="text-[10px] text-zinc-400">
-                    {Capacitor.isNativePlatform()
-                      ? 'Open Alpha Mate on Google Play Store'
-                      : 'Refresh web app or open Google Play Store'}
-                  </span>
-                </div>
-              </div>
-              <span className="px-2 py-0.5 rounded-md bg-emerald-500/15 border border-emerald-400/30 text-[10px] font-bold text-emerald-300">
-                Play Store
-              </span>
-            </button>
-
-            <div
-              onClick={() => showToast(t('settings.helpToast'))}
-              className="p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer"
-            >
-              <div className="flex items-center gap-3">
-                <HelpCircle className="w-4 h-4 text-zinc-400" />
-                <span className="text-xs font-medium text-white">
-                  {t('settings.helpSupport')}
-                </span>
-              </div>
-              <ChevronRight className="w-4 h-4 text-zinc-500 rtl:rotate-180" />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => setCurrentScreen('terms_conditions')}
-              className="w-full min-h-[44px] p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer text-start"
-            >
-              <div className="flex items-center gap-3">
-                <FileText className="w-4 h-4 text-[#C084FC]" />
-                <span className="text-xs font-medium text-white">
-                  {t('settings.termsConditions')}
-                </span>
-              </div>
-              <ChevronRight className="w-4 h-4 text-zinc-500 rtl:rotate-180" />
-            </button>
-
-            <button
-              type="button"
-              onClick={() => setCurrentScreen('privacy_policy')}
-              className="w-full min-h-[44px] p-3.5 flex items-center justify-between hover:bg-white/[0.02] cursor-pointer text-start"
-            >
-              <div className="flex items-center gap-3">
-                <ShieldCheck className="w-4 h-4 text-[#EC4899]" />
-                <span className="text-xs font-medium text-white">
-                  {t('settings.privacyPolicy')}
-                </span>
-              </div>
-              <ChevronRight className="w-4 h-4 text-zinc-500 rtl:rotate-180" />
-            </button>
-          </div>
-        </div>
-
-        {/* Account Deactivation & Deletion (Placed right above Log Out) */}
+      {/* Main Scrollable Settings List */}
+      <div className="flex-1 overflow-y-auto overscroll-contain pb-10">
+        {/* Compact Account Identity Strip */}
         <button
           type="button"
-          onClick={() => setCurrentScreen('delete_account')}
-          className="w-full p-3.5 rounded-2xl bg-[#140D26] hover:bg-[#1C1235] border border-amber-500/25 flex items-center justify-between transition-colors cursor-pointer text-start"
+          onClick={openEditProfile}
+          className="w-full px-4 py-3.5 flex items-center justify-between gap-3 bg-white dark:bg-[#120D22] border-b border-black/[0.06] dark:border-white/[0.06] hover:bg-black/[0.02] dark:hover:bg-white/[0.03] transition-colors cursor-pointer"
         >
           <div className="flex items-center gap-3 min-w-0">
-            <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 text-amber-300 flex items-center justify-center shrink-0">
-              <Trash2 className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-white">
-                {t('settings.deleteAccount')}
+            <img
+              src={currentUser.avatar}
+              alt={currentUser.displayName}
+              className="w-12 h-12 rounded-full object-cover border border-white/15 shrink-0"
+            />
+            <div className="min-w-0 text-left">
+              <div className="flex items-center gap-1.5">
+                <p className="text-[15px] font-bold truncate">{currentUser.displayName}</p>
+                {effectiveKycStatus === 'approved' && (
+                  <ShieldCheck className="w-4 h-4 text-sky-400 shrink-0" />
+                )}
               </div>
-              <div className="text-[10px] text-zinc-400 truncate">
-                {t('settings.deleteAccountSubtitle')}
-              </div>
+              <p className="text-xs text-zinc-500 dark:text-zinc-400 truncate">
+                @{currentUser.username} · {currentUser.email || 'Alpha Mate Account'}
+              </p>
             </div>
           </div>
-          <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0 rtl:rotate-180" />
+          <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
         </button>
 
-        {/* Log Out Button */}
-        <button
-          type="button"
-          onClick={logout}
-          className="w-full h-12 rounded-2xl bg-rose-500/10 hover:bg-rose-500/20 border border-rose-500/30 text-rose-400 font-bold text-xs flex items-center justify-center gap-2 transition-colors cursor-pointer"
-        >
-          <LogOut className="w-4 h-4" />
-          <span>{t('settings.logOut')}</span>
-        </button>
+        {/* 1. ACCOUNT */}
+        <SectionHeader title="Account" />
+        <div className="bg-white dark:bg-[#120D22] border-y border-black/[0.06] dark:border-white/[0.06]">
+          <SettingsRow
+            icon={<UserIcon className="w-4 h-4" />}
+            iconBg="bg-violet-500/15 text-violet-400"
+            label="Edit Profile"
+            onClick={openEditProfile}
+          />
+          <SettingsRow
+            icon={<KeyRound className="w-4 h-4" />}
+            iconBg="bg-sky-500/15 text-sky-400"
+            label="Account Security & 2FA"
+            value={currentUser.emailVerified ? 'Protected' : 'Action needed'}
+            valueClassName={currentUser.emailVerified ? 'text-emerald-400' : 'text-amber-400'}
+            onClick={() => setActiveModal('account_security')}
+          />
+          <SettingsRow
+            icon={<ShieldCheck className="w-4 h-4" />}
+            iconBg={
+              effectiveKycStatus === 'approved'
+                ? 'bg-emerald-500/15 text-emerald-400'
+                : effectiveKycStatus === 'pending'
+                ? 'bg-amber-500/15 text-amber-400'
+                : effectiveKycStatus === 'rejected'
+                ? 'bg-rose-500/15 text-rose-400'
+                : 'bg-zinc-500/15 text-zinc-300'
+            }
+            label="KYC Verification"
+            value={kycMeta.shortLabel}
+            valueClassName={kycMeta.colorClass}
+            statusDotClass={kycMeta.dotClass}
+            onClick={() => setCurrentScreen('kyc_verification')}
+          />
+          <SettingsRow
+            icon={<Users className="w-4 h-4" />}
+            iconBg="bg-fuchsia-500/15 text-fuchsia-400"
+            label="Multi-Account Management"
+            value={`${Math.max(1, savedAccounts.length)} saved`}
+            onClick={() => setShowAccountSwitcherModal(true)}
+            isLast
+          />
+        </div>
+
+        {/* 2. PREFERENCES */}
+        <SectionHeader title="Preferences" />
+        <div className="bg-white dark:bg-[#120D22] border-y border-black/[0.06] dark:border-white/[0.06]">
+          <SettingsRow
+            icon={<Bell className="w-4 h-4" />}
+            iconBg="bg-amber-500/15 text-amber-400"
+            label="Push Notifications"
+            value={notificationPreferences.enabled ? 'On' : 'Paused'}
+            valueClassName={notificationPreferences.enabled ? 'text-emerald-400' : 'text-zinc-400'}
+            onClick={() => setShowPushSettingsModal(true)}
+          />
+          <SettingsRow
+            icon={<Radio className="w-4 h-4" />}
+            iconBg="bg-pink-500/15 text-pink-400"
+            label="Live Broadcast Quality"
+            value={currentQuality.toUpperCase()}
+            onClick={() => setActiveModal('broadcast_quality')}
+          />
+          <SettingsRow
+            icon={theme === 'dark' ? <Moon className="w-4 h-4" /> : <Sun className="w-4 h-4" />}
+            iconBg="bg-indigo-500/15 text-indigo-400"
+            label="Theme Mode"
+            value={theme === 'dark' ? 'Dark' : 'Light'}
+            onClick={toggleTheme}
+            rightElement={
+              <span
+                className={`w-10 h-6 rounded-full p-0.5 transition-colors flex items-center ${
+                  theme === 'dark' ? 'bg-violet-600 justify-end' : 'bg-zinc-400 justify-start'
+                }`}
+              >
+                <span className="w-5 h-5 rounded-full bg-white shadow-sm" />
+              </span>
+            }
+          />
+          <SettingsRow
+            icon={<ImageIcon className="w-4 h-4" />}
+            iconBg="bg-teal-500/15 text-teal-400"
+            label="Custom App Background"
+            value={customAppBackground ? 'Custom' : 'Default'}
+            onClick={() => setActiveModal('custom_background')}
+          />
+          <SettingsRow
+            icon={<Globe className="w-4 h-4" />}
+            iconBg="bg-blue-500/15 text-blue-400"
+            label="Language"
+            value={currentLanguage}
+            onClick={() => setActiveModal('language')}
+            isLast
+          />
+        </div>
+
+        {/* 3. FINANCE & WALLET */}
+        <SectionHeader title="Finance & Wallet" />
+        <div className="bg-white dark:bg-[#120D22] border-y border-black/[0.06] dark:border-white/[0.06]">
+          <SettingsRow
+            icon={<Wallet className="w-4 h-4" />}
+            iconBg="bg-emerald-500/15 text-emerald-400"
+            label="Wallet"
+            value={`${coins.toLocaleString()} Coins · ${diamonds.toLocaleString()} 💎`}
+            onClick={() => openWalletSection('gifting')}
+          />
+          <SettingsRow
+            icon={<CreditCard className="w-4 h-4" />}
+            iconBg="bg-cyan-500/15 text-cyan-400"
+            label="Payment Methods"
+            value={
+              savedPaymentMethods.length > 0
+                ? `${savedPaymentMethods.length} linked`
+                : 'Add method'
+            }
+            onClick={() => setActiveModal('payment_methods')}
+          />
+          <SettingsRow
+            icon={<Receipt className="w-4 h-4" />}
+            iconBg="bg-purple-500/15 text-purple-400"
+            label="Withdrawals & History"
+            value={
+              pendingWithdrawalsCount > 0
+                ? `${pendingWithdrawalsCount} active`
+                : `${myWithdrawals.length} records`
+            }
+            valueClassName={pendingWithdrawalsCount > 0 ? 'text-amber-400' : 'text-zinc-400'}
+            onClick={() => setCurrentScreen('withdrawal')}
+          />
+          <SettingsRow
+            icon={<History className="w-4 h-4" />}
+            iconBg="bg-violet-500/15 text-violet-400"
+            label="Transaction History"
+            onClick={() => openWalletSection('history')}
+            isLast
+          />
+        </div>
+
+        {/* 4. PRIVACY & SAFETY */}
+        <SectionHeader title="Privacy & Safety" />
+        <div className="bg-white dark:bg-[#120D22] border-y border-black/[0.06] dark:border-white/[0.06]">
+          <SettingsRow
+            icon={<UserX className="w-4 h-4" />}
+            iconBg="bg-rose-500/15 text-rose-400"
+            label="Blocked Users"
+            value={blockedIds.length > 0 ? `${blockedIds.length}` : 'None'}
+            onClick={() => setActiveModal('blocked_users')}
+          />
+          <SettingsRow
+            icon={<Lock className="w-4 h-4" />}
+            iconBg="bg-indigo-500/15 text-indigo-400"
+            label="Privacy Settings"
+            onClick={() => setActiveModal('privacy_settings')}
+          />
+          <SettingsRow
+            icon={<Shield className="w-4 h-4" />}
+            iconBg="bg-emerald-500/15 text-emerald-400"
+            label="Security Settings"
+            onClick={() => setActiveModal('security_settings')}
+            isLast
+          />
+        </div>
+
+        {/* 5. SUPPORT & INFORMATION */}
+        <SectionHeader title="Support & Information" />
+        <div className="bg-white dark:bg-[#120D22] border-y border-black/[0.06] dark:border-white/[0.06]">
+          <SettingsRow
+            icon={<HelpCircle className="w-4 h-4" />}
+            iconBg="bg-sky-500/15 text-sky-400"
+            label="Help & Support"
+            onClick={() => setActiveModal('help_support')}
+          />
+          <SettingsRow
+            icon={<Info className="w-4 h-4" />}
+            iconBg="bg-violet-500/15 text-violet-400"
+            label="About Alpha Mate"
+            onClick={() => setActiveModal('about')}
+          />
+          <SettingsRow
+            icon={<FileText className="w-4 h-4" />}
+            iconBg="bg-zinc-500/15 text-zinc-300"
+            label="Terms & Conditions"
+            onClick={() => setCurrentScreen('terms_conditions')}
+          />
+          <SettingsRow
+            icon={<ShieldAlert className="w-4 h-4" />}
+            iconBg="bg-zinc-500/15 text-zinc-300"
+            label="Privacy Policy"
+            onClick={() => setCurrentScreen('privacy_policy')}
+          />
+          <SettingsRow
+            icon={<Info className="w-4 h-4" />}
+            iconBg="bg-zinc-500/15 text-zinc-400"
+            label="App Version"
+            value={`v${APP_VERSION}`}
+            isLast
+          />
+        </div>
+
+        {/* Authorized Super Admin Entry (Strictly hidden from all normal users) */}
+        {canAccessSuperAdmin && (
+          <>
+            <SectionHeader title="Administration" />
+            <div className="bg-white dark:bg-[#120D22] border-y border-black/[0.06] dark:border-white/[0.06]">
+              <SettingsRow
+                icon={<Crown className="w-4 h-4" />}
+                iconBg="bg-amber-500/15 text-amber-400"
+                label="Super Admin Console"
+                value="KYC & Withdrawals"
+                valueClassName="text-amber-400"
+                onClick={() => setCurrentScreen('super_admin')}
+                isLast
+              />
+            </div>
+          </>
+        )}
+
+        {/* 6. ACCOUNT ACTIONS */}
+        <SectionHeader title="Account Actions" />
+        <div className="bg-white dark:bg-[#120D22] border-y border-black/[0.06] dark:border-white/[0.06]">
+          <SettingsRow
+            icon={<Trash2 className="w-4 h-4" />}
+            label="Delete or Deactivate Account"
+            danger
+            onClick={() => setCurrentScreen('delete_account')}
+          />
+          <SettingsRow
+            icon={<LogOut className="w-4 h-4" />}
+            label="Log Out"
+            danger
+            onClick={() => setActiveModal('logout_confirm')}
+            isLast
+          />
+        </div>
       </div>
 
-      {/* Language Selection Modal */}
-      {showLanguageModal && (
+      {/* Hidden File Input for Custom Background */}
+      <input
+        ref={bgFileInputRef}
+        type="file"
+        accept="image/*"
+        onChange={handleBackgroundFileSelect}
+        className="hidden"
+      />
+
+      {/* Toast Notification */}
+      {toastMsg && (
+        <div className="fixed bottom-6 inset-x-4 z-[80] flex justify-center pointer-events-none">
+          <div className="px-4 py-2.5 rounded-xl bg-[#1E1436] border border-violet-400/30 text-white text-xs font-medium shadow-xl">
+            {toastMsg}
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          FUNCTIONAL SUB-SHEETS / MODALS
+          ===================================================================== */}
+      {activeModal && (
         <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="language-modal-title"
-          onClick={() => setShowLanguageModal(false)}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
+          className="fixed inset-0 z-[70] bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"
+          onClick={() => setActiveModal(null)}
         >
           <div
             onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-[#171030] border border-[#A855F7]/30 p-5 shadow-2xl animate-scale-up"
+            className="w-full max-w-md max-h-[85dvh] overflow-y-auto rounded-t-3xl sm:rounded-2xl bg-[#120D22] border border-white/10 text-white shadow-2xl"
           >
-            <div className="flex items-start justify-between gap-3 mb-4">
-              <div className="flex items-center gap-3">
-                <div className="w-9 h-9 rounded-2xl bg-gradient-to-br from-[#7928CA]/40 to-[#EC4899]/30 border border-[#A855F7]/40 flex items-center justify-center text-[#E9D5FF] shrink-0">
-                  <Globe className="w-4 h-4" />
-                </div>
-                <div>
-                  <h3 id="language-modal-title" className="text-sm font-bold text-white">
-                    {t('settings.languageModalTitle')}
-                  </h3>
-                  <p className="text-[11px] text-zinc-400 mt-0.5 leading-snug">
-                    {t('settings.languageModalSubtitle')}
-                  </p>
-                </div>
-              </div>
+            {/* Modal Header */}
+            <div className="sticky top-0 z-10 px-5 py-4 bg-[#120D22] border-b border-white/[0.08] flex items-center justify-between">
+              <h3 className="text-sm font-bold tracking-tight">
+                {activeModal === 'edit_profile' && 'Edit Profile'}
+                {activeModal === 'account_security' && 'Account Security & 2FA'}
+                {activeModal === 'broadcast_quality' && 'Live Broadcast Quality'}
+                {activeModal === 'custom_background' && 'Custom App Background'}
+                {activeModal === 'language' && 'App Language'}
+                {activeModal === 'payment_methods' && 'Payment Methods'}
+                {activeModal === 'blocked_users' && 'Blocked Users'}
+                {activeModal === 'privacy_settings' && 'Privacy Settings'}
+                {activeModal === 'security_settings' && 'Security Settings'}
+                {activeModal === 'help_support' && 'Help & Support'}
+                {activeModal === 'about' && 'About Alpha Mate'}
+                {activeModal === 'logout_confirm' && 'Log Out'}
+              </h3>
               <button
                 type="button"
-                onClick={() => setShowLanguageModal(false)}
-                aria-label={t('settings.close')}
-                className="w-8 h-8 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-zinc-400 hover:text-white transition-colors shrink-0 cursor-pointer"
+                onClick={() => setActiveModal(null)}
+                className="w-8 h-8 rounded-full bg-white/[0.07] hover:bg-white/[0.12] flex items-center justify-center cursor-pointer"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
 
-            <div className="space-y-2">
-              {SUPPORTED_LANGUAGES.map((lang) => {
-                const isSelected = activeLanguage.code === lang.code;
-                return (
+            {/* Modal Content */}
+            <div className="p-5">
+              {activeModal === 'edit_profile' && (
+                <form onSubmit={handleSaveProfile} className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-400">Display Name</label>
+                    <input
+                      type="text"
+                      value={editDisplayName}
+                      onChange={(e) => setEditDisplayName(e.target.value)}
+                      maxLength={40}
+                      required
+                      className="w-full h-11 px-3.5 rounded-xl bg-white/[0.05] border border-white/10 text-sm text-white focus:border-violet-400 focus:outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-400">Bio</label>
+                    <textarea
+                      value={editBio}
+                      onChange={(e) => setEditBio(e.target.value)}
+                      rows={3}
+                      maxLength={200}
+                      className="w-full p-3.5 rounded-xl bg-white/[0.05] border border-white/10 text-sm text-white focus:border-violet-400 focus:outline-none resize-none"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-400">Country</label>
+                    <input
+                      type="text"
+                      value={editCountry}
+                      onChange={(e) => setEditCountry(e.target.value)}
+                      maxLength={60}
+                      className="w-full h-11 px-3.5 rounded-xl bg-white/[0.05] border border-white/10 text-sm text-white focus:border-violet-400 focus:outline-none"
+                    />
+                  </div>
                   <button
-                    key={lang.code}
-                    type="button"
-                    onClick={() => handleSelectLanguage(lang.code)}
-                    className={`w-full p-3 rounded-2xl border flex items-center justify-between gap-3 transition-all cursor-pointer text-start ${
-                      isSelected
-                        ? 'bg-gradient-to-r from-[#7928CA]/25 to-[#EC4899]/20 border-[#A855F7]/70 shadow-[0_0_20px_rgba(168,85,247,0.18)]'
-                        : 'bg-[#0F0A20] border-white/10 hover:border-[#A855F7]/40 hover:bg-[#140D2B]'
-                    }`}
+                    type="submit"
+                    disabled={savingProfile}
+                    className="w-full h-11 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-sm font-semibold cursor-pointer disabled:opacity-60"
                   >
-                    <div className="flex items-center gap-3 min-w-0">
-                      <div
-                        className={`w-10 h-10 rounded-xl flex items-center justify-center text-xs font-extrabold shrink-0 border ${
-                          isSelected
-                            ? 'bg-gradient-to-br from-[#7928CA] to-[#EC4899] text-white border-white/20'
-                            : 'bg-[#1A1133] text-zinc-300 border-white/10'
+                    {savingProfile ? 'Saving...' : 'Save Changes'}
+                  </button>
+                </form>
+              )}
+
+              {activeModal === 'account_security' && (
+                <div className="space-y-4">
+                  <div className="rounded-xl bg-white/[0.04] border border-white/[0.08] divide-y divide-white/[0.06] text-xs">
+                    <div className="p-3.5 flex items-center justify-between">
+                      <span className="text-zinc-400">Email Address</span>
+                      <span className="font-medium text-white truncate max-w-[200px]">
+                        {currentUser.email || 'Not set'}
+                      </span>
+                    </div>
+                    <div className="p-3.5 flex items-center justify-between">
+                      <span className="text-zinc-400">Email OTP / Verification</span>
+                      <span className={currentUser.emailVerified ? 'text-emerald-400 font-semibold' : 'text-amber-400 font-semibold'}>
+                        {currentUser.emailVerified ? 'Verified' : 'Pending'}
+                      </span>
+                    </div>
+                    <div className="p-3.5 flex items-center justify-between">
+                      <span className="text-zinc-400">Sign-In Method</span>
+                      <span className="capitalize text-white font-medium">
+                        {currentUser.authProvider || 'Email'}
+                      </span>
+                    </div>
+                    <div className="p-3.5 flex items-center justify-between">
+                      <span className="text-zinc-400">KYC Identity Status</span>
+                      <span className={`font-semibold ${kycMeta.colorClass}`}>{kycMeta.label}</span>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={handleSendPasswordReset}
+                    disabled={sendingReset}
+                    className="w-full h-11 rounded-xl bg-white/[0.08] hover:bg-white/[0.12] border border-white/10 text-sm font-semibold text-white cursor-pointer disabled:opacity-50"
+                  >
+                    {sendingReset ? 'Sending Reset Link...' : 'Send Password Reset Email'}
+                  </button>
+                </div>
+              )}
+
+              {activeModal === 'broadcast_quality' && (
+                <div className="space-y-2">
+                  {QUALITY_OPTIONS.map((opt) => {
+                    const active = currentQuality === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        type="button"
+                        onClick={async () => {
+                          await updateStreamQualityPreference(opt.id);
+                          setActiveModal(null);
+                          showToast(`Broadcast quality set to ${opt.label}`);
+                        }}
+                        className={`w-full p-3.5 rounded-xl border flex items-center justify-between gap-3 text-left transition-colors cursor-pointer ${
+                          active
+                            ? 'bg-violet-500/15 border-violet-400/40'
+                            : 'bg-white/[0.03] border-white/[0.08] hover:bg-white/[0.06]'
                         }`}
                       >
-                        {lang.shortCode}
-                      </div>
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-xs font-bold text-white">
-                            {lang.nativeName}
-                          </span>
-                          {lang.dir === 'rtl' && (
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300 border border-sky-400/30 font-bold uppercase">
-                              {t('settings.rtlBadge')}
-                            </span>
-                          )}
+                        <div>
+                          <p className="text-sm font-semibold text-white">{opt.label}</p>
+                          <p className="text-xs text-zinc-400 mt-0.5">{opt.detail}</p>
                         </div>
-                        <span className="text-[10px] text-zinc-400 block truncate">
-                          {lang.name} • {lang.region}
+                        {active && <Check className="w-4 h-4 text-violet-300 shrink-0" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {activeModal === 'custom_background' && (
+                <div className="space-y-4">
+                  <p className="text-xs text-zinc-400 leading-relaxed">
+                    Choose a personal photo from your device gallery to personalize your app backdrop.
+                  </p>
+                  {customAppBackground && (
+                    <div className="rounded-xl overflow-hidden border border-white/10 h-32">
+                      <img
+                        src={customAppBackground}
+                        alt="Custom backdrop preview"
+                        className="w-full h-full object-cover"
+                      />
+                    </div>
+                  )}
+                  <div className="flex flex-col gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => bgFileInputRef.current?.click()}
+                      className="w-full h-11 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-sm font-semibold cursor-pointer"
+                    >
+                      Choose Photo from Gallery
+                    </button>
+                    {customAppBackground && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setCustomAppBackground(null);
+                          setActiveModal(null);
+                          showToast('Default app background restored.');
+                        }}
+                        className="w-full h-11 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-sm font-medium text-zinc-200 cursor-pointer"
+                      >
+                        Reset to Default Background
+                      </button>
+                    )}
+                  </div>
+                </div>
+              )}
+
+              {activeModal === 'language' && (
+                <div className="space-y-2">
+                  {LANGUAGES.map((lang) => {
+                    const active = (currentUser.appLanguage || 'en') === lang.code;
+                    return (
+                      <button
+                        key={lang.code}
+                        type="button"
+                        onClick={async () => {
+                          await updateAppLanguage(lang.code);
+                          setActiveModal(null);
+                          showToast(`Language updated to ${lang.label}`);
+                        }}
+                        className={`w-full px-4 py-3 rounded-xl border flex items-center justify-between text-left cursor-pointer ${
+                          active
+                            ? 'bg-violet-500/15 border-violet-400/40'
+                            : 'bg-white/[0.03] border-white/[0.08] hover:bg-white/[0.06]'
+                        }`}
+                      >
+                        <div>
+                          <p className="text-sm font-semibold">{lang.label}</p>
+                          <p className="text-xs text-zinc-400">{lang.native}</p>
+                        </div>
+                        {active && <Check className="w-4 h-4 text-violet-300" />}
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+
+              {activeModal === 'payment_methods' && (
+                <div className="space-y-5">
+                  {savedPaymentMethods.length > 0 && (
+                    <div className="space-y-2">
+                      <p className="text-xs font-semibold text-zinc-400 uppercase tracking-wider">
+                        Saved Accounts
+                      </p>
+                      {savedPaymentMethods.map((pm) => (
+                        <div
+                          key={pm.id}
+                          className="p-3 rounded-xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-between gap-2"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-xs font-semibold text-white truncate">
+                              {WITHDRAWAL_METHOD_LABELS[pm.method]}
+                              {pm.bankName ? ` · ${pm.bankName}` : ''}
+                              {pm.isDefault ? ' (Default)' : ''}
+                            </p>
+                            <p className="text-[11px] text-zinc-400 truncate">
+                              {pm.accountTitle} · {pm.maskedAccountNumber}
+                            </p>
+                          </div>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {!pm.isDefault && (
+                              <button
+                                type="button"
+                                onClick={() => handleSetDefaultPaymentMethod(pm.id)}
+                                className="px-2.5 py-1 rounded-lg bg-white/[0.08] hover:bg-white/[0.15] text-[11px] font-medium cursor-pointer"
+                              >
+                                Default
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => handleDeletePaymentMethod(pm.id)}
+                              aria-label="Remove payment method"
+                              className="p-1.5 rounded-lg text-rose-400 hover:bg-rose-500/15 cursor-pointer"
+                            >
+                              <Trash2 className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  <form onSubmit={handleAddPaymentMethod} className="space-y-3 pt-2 border-t border-white/[0.08]">
+                    <p className="text-xs font-semibold text-zinc-300 flex items-center gap-1.5">
+                      <Plus className="w-3.5 h-3.5" /> Add Withdrawal Account
+                    </p>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['jazzcash', 'easypaisa', 'bank_transfer'] as WithdrawalMethod[]).map((m) => (
+                        <button
+                          key={m}
+                          type="button"
+                          onClick={() => setPmMethod(m)}
+                          className={`h-9 rounded-lg text-xs font-semibold border cursor-pointer ${
+                            pmMethod === m
+                              ? 'bg-violet-600/25 border-violet-400 text-white'
+                              : 'bg-white/[0.03] border-white/10 text-zinc-400'
+                          }`}
+                        >
+                          {WITHDRAWAL_METHOD_LABELS[m]}
+                        </button>
+                      ))}
+                    </div>
+                    {pmMethod === 'bank_transfer' && (
+                      <input
+                        type="text"
+                        value={pmBankName}
+                        onChange={(e) => setPmBankName(e.target.value)}
+                        placeholder="Bank Name (e.g., Meezan Bank, HBL)"
+                        required
+                        className="w-full h-10 px-3 rounded-xl bg-white/[0.05] border border-white/10 text-xs text-white focus:border-violet-400 focus:outline-none"
+                      />
+                    )}
+                    <input
+                      type="text"
+                      value={pmTitle}
+                      onChange={(e) => setPmTitle(e.target.value)}
+                      placeholder="Account Holder Full Name"
+                      required
+                      className="w-full h-10 px-3 rounded-xl bg-white/[0.05] border border-white/10 text-xs text-white focus:border-violet-400 focus:outline-none"
+                    />
+                    <input
+                      type="text"
+                      value={pmNumber}
+                      onChange={(e) => setPmNumber(e.target.value)}
+                      placeholder={
+                        pmMethod === 'bank_transfer'
+                          ? 'Bank Account Number or IBAN'
+                          : 'Mobile Account Number (03XX-XXXXXXX)'
+                      }
+                      required
+                      className="w-full h-10 px-3 rounded-xl bg-white/[0.05] border border-white/10 text-xs text-white focus:border-violet-400 focus:outline-none"
+                    />
+                    <button
+                      type="submit"
+                      disabled={savingPm}
+                      className="w-full h-10 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-semibold cursor-pointer disabled:opacity-60"
+                    >
+                      {savingPm ? 'Saving...' : 'Save Payment Method'}
+                    </button>
+                  </form>
+                </div>
+              )}
+
+              {activeModal === 'blocked_users' && (
+                <div className="space-y-3">
+                  {blockedIds.length === 0 ? (
+                    <p className="text-xs text-zinc-400 py-6 text-center">
+                      You have not blocked any users.
+                    </p>
+                  ) : (
+                    blockedIds.map((uid) => {
+                      const matched = realUsers.find((u) => u.id === uid);
+                      return (
+                        <div
+                          key={uid}
+                          className="p-3 rounded-xl bg-white/[0.04] border border-white/[0.08] flex items-center justify-between gap-3"
+                        >
+                          <div className="min-w-0">
+                            <p className="text-sm font-medium truncate">
+                              {matched?.displayName || uid}
+                            </p>
+                            {matched?.username && (
+                              <p className="text-xs text-zinc-400">@{matched.username}</p>
+                            )}
+                          </div>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              await unblockUserById(uid);
+                              showToast('User unblocked.');
+                            }}
+                            className="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/15 text-xs font-semibold cursor-pointer"
+                          >
+                            Unblock
+                          </button>
+                        </div>
+                      );
+                    })
+                  )}
+                </div>
+              )}
+
+              {activeModal === 'privacy_settings' && (
+                <div className="space-y-4">
+                  <div className="space-y-1.5">
+                    <label className="text-xs font-medium text-zinc-400">Who can message me</label>
+                    <div className="grid grid-cols-3 gap-2">
+                      {(['everyone', 'followers', 'none'] as const).map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() =>
+                            updateUserPrivacySettings({ ...currentPrivacy, whoCanMessage: opt })
+                          }
+                          className={`h-9 rounded-lg text-xs font-semibold capitalize border cursor-pointer ${
+                            currentPrivacy.whoCanMessage === opt
+                              ? 'bg-violet-600/25 border-violet-400 text-white'
+                              : 'bg-white/[0.03] border-white/10 text-zinc-400'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  {(
+                    [
+                      ['showOnlineStatus', 'Show Online Activity Status'],
+                      ['showProfileVisitors', 'Allow Profile Visitor Counter'],
+                      ['allowLiveInvites', 'Allow Live & PK Guest Invites'],
+                    ] as const
+                  ).map(([key, label]) => {
+                    const enabled = Boolean(currentPrivacy[key]);
+                    return (
+                      <button
+                        key={key}
+                        type="button"
+                        onClick={() =>
+                          updateUserPrivacySettings({ ...currentPrivacy, [key]: !enabled })
+                        }
+                        className="w-full py-2.5 flex items-center justify-between gap-3 border-t border-white/[0.06] cursor-pointer"
+                      >
+                        <span className="text-sm text-zinc-200">{label}</span>
+                        <span
+                          className={`w-10 h-6 rounded-full p-0.5 flex items-center transition-colors ${
+                            enabled ? 'bg-violet-600 justify-end' : 'bg-zinc-700 justify-start'
+                          }`}
+                        >
+                          <span className="w-5 h-5 rounded-full bg-white" />
                         </span>
-                      </div>
-                    </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
 
-                    <div className="shrink-0">
-                      {isSelected ? (
-                        <div className="w-6 h-6 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white shadow-md">
-                          <Check className="w-3.5 h-3.5 stroke-[3]" />
-                        </div>
-                      ) : (
-                        <div className="w-6 h-6 rounded-full border border-white/15" />
-                      )}
-                    </div>
+              {activeModal === 'security_settings' && (
+                <div className="space-y-3">
+                  <div className="p-3.5 rounded-xl bg-white/[0.04] border border-white/[0.08] space-y-1">
+                    <p className="text-xs font-semibold text-white">KYC Identity Protection</p>
+                    <p className="text-xs text-zinc-400 leading-relaxed">
+                      Withdrawals and Official Verified Badges are strictly protected by Super Admin KYC verification.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setActiveModal(null);
+                      setCurrentScreen('kyc_verification');
+                    }}
+                    className="w-full h-11 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-sm font-semibold text-white cursor-pointer"
+                  >
+                    Open KYC Verification ({kycMeta.shortLabel})
                   </button>
-                );
-              })}
+                  <button
+                    type="button"
+                    onClick={handleSendPasswordReset}
+                    disabled={sendingReset}
+                    className="w-full h-11 rounded-xl bg-white/[0.07] hover:bg-white/[0.12] text-sm font-semibold text-white cursor-pointer"
+                  >
+                    {sendingReset ? 'Sending Reset Email...' : 'Reset Account Password'}
+                  </button>
+                </div>
+              )}
+
+              {activeModal === 'help_support' && (
+                <form onSubmit={handleSubmitSupportTicket} className="space-y-3.5">
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-zinc-400">Category</label>
+                    <select
+                      value={supportCategory}
+                      onChange={(e) => setSupportCategory(e.target.value)}
+                      className="w-full h-10 px-3 rounded-xl bg-[#1C1433] border border-white/10 text-xs text-white focus:border-violet-400 focus:outline-none"
+                    >
+                      <option value="Account & KYC">Account & KYC Verification</option>
+                      <option value="Withdrawals & Wallet">Withdrawals & Wallet</option>
+                      <option value="Live & Party">Live Streaming & Party Rooms</option>
+                      <option value="Safety & Report">Safety & Abuse Report</option>
+                    </select>
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-zinc-400">Subject</label>
+                    <input
+                      type="text"
+                      value={supportSubject}
+                      onChange={(e) => setSupportSubject(e.target.value)}
+                      placeholder="Brief summary of your issue"
+                      required
+                      className="w-full h-10 px-3 rounded-xl bg-white/[0.05] border border-white/10 text-xs text-white focus:border-violet-400 focus:outline-none"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="text-xs font-medium text-zinc-400">Details</label>
+                    <textarea
+                      value={supportMessage}
+                      onChange={(e) => setSupportMessage(e.target.value)}
+                      rows={4}
+                      placeholder="Describe your request clearly so our support team can assist you quickly."
+                      required
+                      className="w-full p-3 rounded-xl bg-white/[0.05] border border-white/10 text-xs text-white focus:border-violet-400 focus:outline-none resize-none"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    disabled={submittingTicket}
+                    className="w-full h-11 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-sm font-semibold flex items-center justify-center gap-2 cursor-pointer disabled:opacity-60"
+                  >
+                    {submittingTicket && <Loader2 className="w-4 h-4 animate-spin" />}
+                    <span>{submittingTicket ? 'Submitting...' : 'Submit Support Request'}</span>
+                  </button>
+                </form>
+              )}
+
+              {activeModal === 'about' && (
+                <div className="space-y-3 text-xs text-zinc-300 leading-relaxed">
+                  <p className="text-sm font-bold text-white">Alpha Mate Live</p>
+                  <p>
+                    Alpha Mate is a real-time social live streaming, voice party, PK battle, and creator community platform built for authentic interaction and transparent creator earnings.
+                  </p>
+                  <div className="pt-2 border-t border-white/[0.08] flex items-center justify-between text-zinc-400">
+                    <span>Application Version</span>
+                    <span className="font-mono text-white">v{APP_VERSION}</span>
+                  </div>
+                </div>
+              )}
+
+              {activeModal === 'logout_confirm' && (
+                <div className="space-y-4">
+                  <p className="text-sm text-zinc-300">
+                    Are you sure you want to log out of{' '}
+                    <span className="font-semibold text-white">@{currentUser.username}</span>?
+                  </p>
+                  <div className="grid grid-cols-2 gap-2.5">
+                    <button
+                      type="button"
+                      onClick={() => setActiveModal(null)}
+                      className="h-11 rounded-xl bg-white/[0.08] hover:bg-white/[0.12] text-sm font-semibold text-white cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={async () => {
+                        setActiveModal(null);
+                        await logoutFirebase();
+                      }}
+                      className="h-11 rounded-xl bg-rose-600 hover:bg-rose-500 text-sm font-semibold text-white cursor-pointer"
+                    >
+                      Log Out
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
-
-            <button
-              type="button"
-              onClick={() => setShowLanguageModal(false)}
-              className="w-full mt-4 h-10 rounded-xl bg-white/[0.06] hover:bg-white/[0.1] border border-white/10 text-xs font-semibold text-zinc-200 transition-colors cursor-pointer"
-            >
-              {t('settings.close')}
-            </button>
-          </div>
-        </div>
-      )}
-
-      {/* Original Logo Asset Manager Modal */}
-      {showLogoModal && (
-        <div
-          onClick={() => setShowLogoModal(false)}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm rounded-3xl bg-[#171030] border border-[#A855F7]/30 p-6 shadow-2xl animate-scale-up"
-          >
-            <h3 className="text-base font-bold text-white mb-1">
-              {t('settings.logoModalTitle')}
-            </h3>
-            <p className="text-xs text-zinc-400 mb-4">
-              {t('settings.logoModalDescription')}
-            </p>
-
-            <div className="space-y-3">
-              <input
-                type="text"
-                placeholder="https://.../alpha-mate-logo.png"
-                value={logoInputUrl}
-                onChange={(e) => setLogoInputUrl(e.target.value)}
-                className="w-full h-11 px-3.5 rounded-xl bg-[#0F0A20] border border-[#A855F7]/30 text-white placeholder-zinc-500 text-xs focus:border-[#EC4899] focus:outline-none"
-              />
-
-              <div className="flex items-center gap-2 pt-2">
-                <button
-                  type="button"
-                  onClick={handleResetLogo}
-                  className="flex-1 h-11 rounded-xl bg-zinc-800 text-zinc-300 text-xs font-semibold hover:bg-zinc-700 cursor-pointer"
-                >
-                  {t('settings.logoReset')}
-                </button>
-                <button
-                  type="button"
-                  onClick={handleApplyLogoUrl}
-                  className="flex-1 h-11 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-bold cursor-pointer"
-                >
-                  {t('settings.logoApply')}
-                </button>
-              </div>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Android Setup Modal */}
-      <AndroidSetupModal
-        isOpen={showAndroidModal}
-        onClose={() => setShowAndroidModal(false)}
-      />
-
-      {/* Non-blocking in-app toast notification */}
-      {toastMessage && (
-        <div className="fixed bottom-16 inset-x-4 z-50 flex justify-center pointer-events-none animate-in fade-in slide-in-from-bottom-2 duration-200">
-          <div className="px-4 py-2.5 rounded-2xl bg-[#1E1136]/95 border border-[#A855F7]/40 text-xs font-semibold text-white shadow-2xl backdrop-blur-md flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-emerald-400" />
-            <span>{toastMessage}</span>
           </div>
         </div>
       )}
     </div>
   );
 };
-

@@ -98,33 +98,29 @@ export interface VerificationTicksProps {
 }
 
 /**
- * Dual-tick verification indicator:
- * - Green Tick: Automatic account verification badge
- * - Blue Tick: Official Admin-granted Respect Badge for Hosts & Gifters
+ * Official KYC-Only Verified Badge indicator.
+ * Automatic email/registration ticks are disabled — ONLY users with Super Admin-approved KYC display a Verified Badge.
  */
 export const VerificationTicks: React.FC<VerificationTicksProps> = ({
-  isAccountVerified = false,
   isBlueTickVerified = false,
   size = 'sm',
   onClick,
   className = '',
 }) => {
-  if (!isAccountVerified && !isBlueTickVerified) return null;
+  if (!isBlueTickVerified) return null;
 
-  const renderTick = (
-    type: 'green' | 'blue',
-    title: string,
-    ariaLabel: string,
-    icon: React.ReactNode
-  ) => {
-    if (onClick) {
-      return (
+  const title = 'Official KYC Verified Account';
+  const ariaLabel = 'Official KYC Verified Badge';
+  const icon = <BlueTickIcon size={size} />;
+
+  return (
+    <span className={`inline-flex items-center shrink-0 ${className}`}>
+      {onClick ? (
         <button
-          key={type}
           type="button"
           onClick={(e) => {
             e.stopPropagation();
-            onClick(type);
+            onClick('blue');
           }}
           title={title}
           aria-label={ariaLabel}
@@ -132,37 +128,11 @@ export const VerificationTicks: React.FC<VerificationTicksProps> = ({
         >
           {icon}
         </button>
-      );
-    }
-
-    return (
-      <span
-        key={type}
-        title={title}
-        aria-label={ariaLabel}
-        className="inline-flex items-center justify-center"
-      >
-        {icon}
-      </span>
-    );
-  };
-
-  return (
-    <span className={`inline-flex items-center gap-1 shrink-0 ${className}`}>
-      {isAccountVerified &&
-        renderTick(
-          'green',
-          'Green Tick — Verified Account (Automatic)',
-          'Verified Account Green Tick',
-          <GreenTickIcon size={size} />
-        )}
-      {isBlueTickVerified &&
-        renderTick(
-          'blue',
-          'Blue Tick — Official Respect Badge (Admin Granted for Hosts & Gifters)',
-          'Official Blue Tick Respect Badge',
-          <BlueTickIcon size={size} />
-        )}
+      ) : (
+        <span title={title} aria-label={ariaLabel} className="inline-flex items-center justify-center">
+          {icon}
+        </span>
+      )}
     </span>
   );
 };
@@ -180,7 +150,6 @@ export const VerificationTicksInfoModal: React.FC<VerificationTicksInfoModalProp
   isOpen,
   onClose,
   displayName,
-  isAccountVerified,
   isBlueTickVerified,
   isOwnProfile = false,
 }) => {
@@ -190,7 +159,7 @@ export const VerificationTicksInfoModal: React.FC<VerificationTicksInfoModalProp
     <div
       role="dialog"
       aria-modal="true"
-      aria-label="Profile Verification Badges"
+      aria-label="Official KYC Verification Badge"
       className="fixed inset-0 z-[70] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
       onClick={onClose}
     >
@@ -198,7 +167,6 @@ export const VerificationTicksInfoModal: React.FC<VerificationTicksInfoModalProp
         onClick={(e) => e.stopPropagation()}
         className="w-full max-w-md rounded-t-3xl sm:rounded-3xl bg-[#120A24] border border-[#A855F7]/35 shadow-2xl overflow-hidden text-white"
       >
-        {/* Header */}
         <div className="px-5 py-4 border-b border-white/10 bg-gradient-to-r from-[#1D1039] via-[#261248] to-[#170C2E] flex items-center justify-between">
           <div className="flex items-center gap-2.5">
             <div className="w-8 h-8 rounded-xl bg-white/10 border border-white/15 flex items-center justify-center">
@@ -206,7 +174,7 @@ export const VerificationTicksInfoModal: React.FC<VerificationTicksInfoModalProp
             </div>
             <div>
               <h3 className="text-sm font-black text-white tracking-tight">
-                Profile Verification Ticks
+                Official Verification Badge
               </h3>
               <p className="text-[11px] text-zinc-400 truncate max-w-[230px]">
                 {displayName}
@@ -223,53 +191,7 @@ export const VerificationTicksInfoModal: React.FC<VerificationTicksInfoModalProp
           </button>
         </div>
 
-        {/* Tick Cards */}
-        <div className="p-5 space-y-3.5">
-          {/* 1. Green Tick Card */}
-          <div
-            className={`p-4 rounded-2xl border transition-colors ${
-              isAccountVerified
-                ? 'bg-emerald-500/10 border-emerald-400/35'
-                : 'bg-white/[0.03] border-white/10'
-            }`}
-          >
-            <div className="flex items-start gap-3">
-              <div className="w-10 h-10 rounded-xl bg-emerald-500/15 border border-emerald-400/30 flex items-center justify-center shrink-0">
-                <GreenTickIcon size="lg" />
-              </div>
-              <div className="flex-1 min-w-0">
-                <div className="flex items-center justify-between gap-2 flex-wrap">
-                  <span className="text-xs font-black text-emerald-300">
-                    Green Tick • Verified Account
-                  </span>
-                  <span
-                    className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider ${
-                      isAccountVerified
-                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
-                        : 'bg-zinc-800 text-zinc-400 border border-white/10'
-                    }`}
-                  >
-                    {isAccountVerified ? 'Active' : 'Not Verified'}
-                  </span>
-                </div>
-                <p className="text-[11.5px] text-zinc-300 mt-1.5 leading-relaxed">
-                  Automatically awarded when a member completes official Alpha Mate account verification.
-                </p>
-                <div className="flex items-center gap-1.5 mt-2 text-[10px] font-semibold text-emerald-300/90">
-                  <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />
-                  <span>
-                    {isAccountVerified
-                      ? isOwnProfile
-                        ? 'Your account is verified — Green Tick is automatically active.'
-                        : 'This account has completed automatic verification.'
-                      : 'Complete email or Google account verification to receive automatically.'}
-                  </span>
-                </div>
-              </div>
-            </div>
-          </div>
-
-          {/* 2. Blue Tick Card */}
+        <div className="p-5 space-y-4">
           <div
             className={`p-4 rounded-2xl border transition-colors ${
               isBlueTickVerified
@@ -284,31 +206,33 @@ export const VerificationTicksInfoModal: React.FC<VerificationTicksInfoModalProp
               <div className="flex-1 min-w-0">
                 <div className="flex items-center justify-between gap-2 flex-wrap">
                   <span className="text-xs font-black text-sky-300">
-                    Blue Tick • Official Respect Badge
+                    Alpha Mate KYC Verified
                   </span>
                   <span
-                    className={`px-2 py-0.5 rounded-full text-[9.5px] font-black uppercase tracking-wider ${
+                    className={`px-2 py-0.5 rounded-md text-[10px] font-bold uppercase tracking-wider ${
                       isBlueTickVerified
-                        ? 'bg-sky-500/20 text-sky-300 border border-sky-400/40'
+                        ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-400/40'
                         : 'bg-zinc-800 text-zinc-400 border border-white/10'
                     }`}
                   >
-                    {isBlueTickVerified ? 'Active • Admin' : 'Admin Only'}
+                    {isBlueTickVerified ? 'KYC Approved' : 'Not Verified'}
                   </span>
                 </div>
-                <p className="text-[11.5px] text-zinc-300 mt-1.5 leading-relaxed">
-                  Exclusive respect honor awarded by Alpha Mate Admin to distinguished Hosts and top Gifters.
+                <p className="text-[12px] text-zinc-300 mt-1.5 leading-relaxed">
+                  The Official Alpha Mate Verified Badge is granted exclusively to members whose identity (KYC) has been verified and approved by Alpha Mate Super Admin.
                 </p>
-                <div className="flex items-center gap-1.5 mt-2 text-[10px] font-semibold text-sky-300/90">
+                <div className="flex items-center gap-1.5 mt-2.5 text-[11px] font-semibold text-sky-300/90">
                   {isBlueTickVerified ? (
-                    <Crown className="w-3.5 h-3.5 shrink-0 text-sky-300" />
+                    <CheckCircle2 className="w-3.5 h-3.5 shrink-0 text-emerald-400" />
                   ) : (
                     <ShieldCheck className="w-3.5 h-3.5 shrink-0 text-sky-400/80" />
                   )}
                   <span>
                     {isBlueTickVerified
-                      ? 'Granted by Alpha Mate Admin as an official Host / Gifter respect honor.'
-                      : 'Cannot be self-enabled — granted exclusively by Alpha Mate Admin.'}
+                      ? isOwnProfile
+                        ? 'Your KYC is approved — your official Verified Badge is active across Alpha Mate.'
+                        : 'This member has completed official Alpha Mate KYC identity verification.'
+                      : 'Complete KYC Verification in Settings to earn the official Verified Badge and unlock withdrawals.'}
                   </span>
                 </div>
               </div>
@@ -318,7 +242,7 @@ export const VerificationTicksInfoModal: React.FC<VerificationTicksInfoModalProp
           <button
             type="button"
             onClick={onClose}
-            className="w-full h-11 rounded-2xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-black shadow-lg shadow-[#7928CA]/25 hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer"
+            className="w-full h-11 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-bold shadow-lg shadow-[#7928CA]/25 hover:brightness-110 active:scale-[0.99] transition-all cursor-pointer"
           >
             Got It
           </button>

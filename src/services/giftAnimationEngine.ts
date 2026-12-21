@@ -25,7 +25,7 @@ import {
   UnifiedGiftConfig,
   UnifiedGiftKind,
 } from '../types';
-import { auth, db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, ensureFreshFirebaseAuthToken, handleFirestoreError, OperationType } from './firebase';
 import firebaseConfig from '../../firebase-applet-config.json';
 import {
   ALPHA_MATE_10_ANIMATED_GIFTS,
@@ -1406,13 +1406,52 @@ export function subscribeToUnifiedGiftCatalog(
     );
   };
 
-  // Attach Firestore gift catalog listeners only once Firebase Auth is ready,
-  // and trigger silent official-pack persistence for Official Admin.
+  // Attach Firestore gift catalog listeners only once Firebase Auth has a valid ID token,
+  // preventing `Fetching auth token failed: auth/network-request-failed` on offline/flaky boot.
+  let tokenBindEpoch = 0;
+  let tokenRetryTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearTokenRetry = () => {
+    if (tokenRetryTimer) {
+      clearTimeout(tokenRetryTimer);
+      tokenRetryTimer = null;
+    }
+  };
+
+  const ensureTokenAndAttach = (user: NonNullable<typeof auth.currentUser>) => {
+    const epoch = ++tokenBindEpoch;
+    clearTokenRetry();
+    void ensureFreshFirebaseAuthToken(user, { maxAttempts: 2 }).then((token) => {
+      if (disposed || epoch !== tokenBindEpoch || auth.currentUser?.uid !== user.uid) return;
+      if (!token) {
+        tokenRetryTimer = setTimeout(() => {
+          tokenRetryTimer = null;
+          if (!disposed && epoch === tokenBindEpoch && auth.currentUser?.uid === user.uid) {
+            ensureTokenAndAttach(user);
+          }
+        }, 8000);
+        return;
+      }
+      if (!unsubscribeCatalog) {
+        attachFirestoreListeners();
+      }
+    });
+  };
+
+  const handleOnlineRecovery = () => {
+    if (disposed || unsubscribeCatalog || !auth.currentUser) return;
+    ensureTokenAndAttach(auth.currentUser);
+  };
+  if (typeof window !== 'undefined') {
+    window.addEventListener('online', handleOnlineRecovery);
+  }
+
   const unsubscribeAuthSync = auth.onAuthStateChanged((user) => {
     if (disposed) return;
     if (!user) {
       activeUid = null;
       retriedAfterTokenRefresh = false;
+      tokenBindEpoch += 1;
+      clearTokenRetry();
       detachFirestoreListeners();
       emit();
       return;
@@ -1420,7 +1459,7 @@ export function subscribeToUnifiedGiftCatalog(
     if (activeUid !== user.uid || !unsubscribeCatalog) {
       activeUid = user.uid;
       retriedAfterTokenRefresh = false;
-      attachFirestoreListeners();
+      ensureTokenAndAttach(user);
     }
     if (catalogReady) {
       scheduleAdminPackSync();
@@ -1429,10 +1468,14 @@ export function subscribeToUnifiedGiftCatalog(
 
   if (auth.currentUser) {
     activeUid = auth.currentUser.uid;
-    attachFirestoreListeners();
+    ensureTokenAndAttach(auth.currentUser);
   }
 
   return () => {
+    clearTokenRetry();
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('online', handleOnlineRecovery);
+    }
     disposed = true;
     if (deferredAdminSyncTimer !== undefined) {
       clearTimeout(deferredAdminSyncTimer);

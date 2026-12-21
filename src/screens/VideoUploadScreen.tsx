@@ -590,13 +590,8 @@ export const VideoUploadScreen: React.FC = () => {
       avatar: currentUser.avatar,
       level: currentUser.level,
       vipTier: currentUser.vipTier,
-      isVerified: currentUser.isVerified,
-      isAccountVerified: Boolean(
-        currentUser.isAccountVerified ||
-          currentUser.greenTick ||
-          currentUser.emailOtpVerified ||
-          currentUser.emailVerified
-      ),
+      isVerified: Boolean(currentUser.kycStatus === 'approved' && currentUser.kycBadgeActive !== false),
+      isAccountVerified: false,
     };
     const parsedTags = tags.split(/\s+/).filter(Boolean);
     const normalizedVisibility = (privacy.toLowerCase() as 'public' | 'friends' | 'private') || 'public';

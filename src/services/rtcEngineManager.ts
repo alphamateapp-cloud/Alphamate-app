@@ -1,7 +1,7 @@
 import { Capacitor } from '@capacitor/core';
 import { onAuthStateChanged } from 'firebase/auth';
 import { addDoc, collection, doc, onSnapshot, setDoc } from 'firebase/firestore';
-import { auth, db } from './firebase';
+import { auth, db, ensureFreshFirebaseAuthToken } from './firebase';
 import { realtimeSocket } from './realtimeSocket';
 import type {
   RtcEngineConfig,
@@ -178,13 +178,33 @@ class RtcEngineManager {
       this.applyIncomingConfig(incoming);
     });
 
-    // 2. Live Firestore real-time config listener (requires authenticated user)
-    onAuthStateChanged(auth, (user) => {
+    // 2. Live Firestore real-time config listener (requires authenticated user with a fresh ID token)
+    let authBindEpoch = 0;
+    let pendingRetryTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearPendingRetry = () => {
+      if (pendingRetryTimer) {
+        clearTimeout(pendingRetryTimer);
+        pendingRetryTimer = null;
+      }
+    };
+
+    const bindRtcFirestoreForUser = async (user: NonNullable<typeof auth.currentUser>, epoch: number) => {
+      clearPendingRetry();
+      const token = await ensureFreshFirebaseAuthToken(user, { maxAttempts: 2 });
+      if (epoch !== authBindEpoch || auth.currentUser?.uid !== user.uid) return;
+      if (!token) {
+        pendingRetryTimer = setTimeout(() => {
+          pendingRetryTimer = null;
+          if (epoch === authBindEpoch && auth.currentUser?.uid === user.uid) {
+            void bindRtcFirestoreForUser(user, epoch);
+          }
+        }, 8000);
+        return;
+      }
       if (this.firestoreUnsub) {
         this.firestoreUnsub();
         this.firestoreUnsub = null;
       }
-      if (!user) return;
       try {
         const ref = doc(db, 'app_settings', 'rtc_engine');
         this.firestoreUnsub = onSnapshot(
@@ -203,6 +223,24 @@ class RtcEngineManager {
         // ignore
       }
       void this.refreshFromBackend();
+    };
+
+    window.addEventListener('online', () => {
+      const user = auth.currentUser;
+      if (user && !this.firestoreUnsub) {
+        void bindRtcFirestoreForUser(user, authBindEpoch);
+      }
+    });
+
+    onAuthStateChanged(auth, (user) => {
+      authBindEpoch += 1;
+      clearPendingRetry();
+      if (this.firestoreUnsub) {
+        this.firestoreUnsub();
+        this.firestoreUnsub = null;
+      }
+      if (!user) return;
+      void bindRtcFirestoreForUser(user, authBindEpoch);
     });
 
     // 3. Initial public config hydration

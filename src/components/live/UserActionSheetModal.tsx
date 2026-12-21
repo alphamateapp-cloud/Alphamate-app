@@ -164,11 +164,9 @@ export const UserActionSheetModal: React.FC<UserActionSheetModalProps> = ({
       Number(followCounts ? followCounts.followingCount : (liveProfile?.followingCount ?? user.followingCount ?? 0))
     ),
     isVerified: liveProfile
-      ? resolveUserBlueTickVerified(liveProfile, Boolean(user.isVerified))
-      : Boolean(user.isVerified),
-    isAccountVerified: liveProfile
-      ? resolveUserGreenTickVerified(liveProfile, Boolean(user.isAccountVerified || user.greenTick))
-      : resolveUserGreenTickVerified(user as Record<string, any>, false),
+      ? resolveUserBlueTickVerified(liveProfile, false)
+      : resolveUserBlueTickVerified(user as Record<string, any>, false),
+    isAccountVerified: false,
     country: liveProfile?.country ?? user.country,
     countryFlag: liveProfile?.countryFlag ?? user.countryFlag,
     familyCrew: liveProfile?.familyCrew ?? user.familyCrew,

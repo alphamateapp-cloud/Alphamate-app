@@ -26,7 +26,9 @@ export type ScreenType =
   | 'privacy_policy'
   | 'terms_conditions'
   | 'delete_account'
-  | 'account_recovery';
+  | 'account_recovery'
+  | 'kyc_verification'
+  | 'withdrawal';
 
 export type MainTabType = 'home' | 'party' | 'moments' | 'store' | 'chat' | 'me';
 
@@ -146,6 +148,22 @@ export interface User {
   latestWarning?: Record<string, any> | null;
   warnings?: Array<Record<string, any>>;
   lastAdminAction?: Record<string, any> | null;
+  // Official KYC Verification & Withdrawal fields (server/Super-Admin controlled)
+  kycStatus?: KycStatus;
+  kycVerified?: boolean;
+  kycBadgeActive?: boolean;
+  kycRequestId?: string | null;
+  kycSubmittedAt?: string | null;
+  kycApprovedAt?: string | null;
+  kycApprovedBy?: string | null;
+  kycRejectionReason?: string | null;
+  totalWithdrawnDiamonds?: number;
+  totalWithdrawnPkr?: number;
+  savedPaymentMethods?: SavedPaymentMethod[];
+  blockedUserIds?: string[];
+  privacySettings?: UserPrivacySettings;
+  streamQualityPreference?: 'auto' | 'low' | 'medium' | 'high';
+  appLanguage?: string;
 }
 
 export type AdminActionKind =
@@ -704,7 +722,16 @@ export interface VideoPost {
 
 export interface WalletTransaction {
   id: string;
-  type: 'recharge' | 'reward' | 'gift_sent' | 'gift_received' | 'vip_upgrade' | 'withdrawal' | 'agency_transfer' | 'diamond_exchange';
+  type:
+    | 'recharge'
+    | 'reward'
+    | 'gift_sent'
+    | 'gift_received'
+    | 'vip_upgrade'
+    | 'withdrawal'
+    | 'withdrawal_refund'
+    | 'agency_transfer'
+    | 'diamond_exchange';
   amount: number;
   currency: 'coins' | 'diamonds' | 'PKR' | 'USD';
   walletType?: 'gifting' | 'earnings';
@@ -715,7 +742,7 @@ export interface WalletTransaction {
   title: string;
   date: string;
   createdAtMs?: number;
-  status: 'completed' | 'pending';
+  status: 'completed' | 'pending' | 'approved' | 'processing' | 'paid' | 'rejected' | 'failed' | 'cancelled';
   heldDiamonds?: number;
   pkrAmount?: number;
   accountDetails?: {
@@ -1217,5 +1244,196 @@ export interface RtcEngineTestResult {
   code?: string;
   error?: string;
 }
+
+export type KycStatus =
+  | 'not_verified'
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'resubmission_required';
+
+export type KycDocumentType = 'cnic_front' | 'cnic_back' | 'selfie';
+
+export interface UserKycRecord {
+  userId: string;
+  requestId: string;
+  username?: string;
+  uniqueId?: string;
+  displayName?: string;
+  avatar?: string;
+  email?: string;
+  fullLegalName: string;
+  cnicNumber: string;
+  maskedCnic: string;
+  dateOfBirth?: string;
+  city?: string;
+  address?: string;
+  phoneNumber?: string;
+  frontDocKey: string;
+  backDocKey: string;
+  selfieDocKey: string;
+  status: KycStatus;
+  submissionCount: number;
+  submittedAt: string;
+  submittedAtMs: number;
+  targetReviewHours?: number;
+  reviewedBy?: string | null;
+  reviewedByEmail?: string | null;
+  reviewedAt?: string | null;
+  reviewedAtMs?: number | null;
+  rejectionReason?: string | null;
+  adminNotes?: string | null;
+  updatedAt: string;
+  updatedAtMs: number;
+}
+
+export interface KycDocumentRecord {
+  id: string;
+  userId: string;
+  requestId: string;
+  docType: KycDocumentType;
+  docKey: string;
+  fileName: string;
+  mimeType: string;
+  sizeBytes: number;
+  uploadedAt: string;
+  uploadedAtMs: number;
+}
+
+export interface KycReviewRecord {
+  id: string;
+  userId: string;
+  requestId: string;
+  action: 'submitted' | 'approved' | 'rejected' | 'resubmission_required' | 'revoked';
+  previousStatus: KycStatus;
+  newStatus: KycStatus;
+  reason?: string;
+  actorUid: string;
+  actorEmail?: string;
+  actorRole: 'user' | 'super_admin';
+  createdAt: string;
+  createdAtMs: number;
+}
+
+export type WithdrawalMethod = 'jazzcash' | 'easypaisa' | 'bank_transfer';
+
+export type WithdrawalStatus =
+  | 'pending'
+  | 'approved'
+  | 'rejected'
+  | 'processing'
+  | 'paid'
+  | 'failed'
+  | 'cancelled';
+
+export interface SavedPaymentMethod {
+  id: string;
+  method: WithdrawalMethod;
+  label: string;
+  accountTitle: string;
+  accountNumber: string;
+  maskedAccountNumber: string;
+  bankName?: string;
+  isDefault?: boolean;
+  createdAt: string;
+}
+
+export interface UserPrivacySettings {
+  whoCanMessage: 'everyone' | 'followers' | 'none';
+  showOnlineStatus: boolean;
+  showProfileVisitors: boolean;
+  allowLiveInvites: boolean;
+  allowGiftNotifications: boolean;
+}
+
+export interface WithdrawalRequestRecord {
+  id: string;
+  userId: string;
+  username?: string;
+  uniqueId?: string;
+  displayName?: string;
+  avatar?: string;
+  email?: string;
+  kycStatusAtRequest: KycStatus;
+  amountDiamonds: number;
+  amountPkr: number;
+  ratePkrPerDiamond: number;
+  paymentMethod: WithdrawalMethod;
+  accountTitle: string;
+  accountNumber: string;
+  maskedAccountNumber: string;
+  bankName?: string;
+  status: WithdrawalStatus;
+  rejectionReason?: string | null;
+  failureReason?: string | null;
+  paymentReference?: string | null;
+  adminNotes?: string | null;
+  reviewedBy?: string | null;
+  reviewedByEmail?: string | null;
+  reviewedAt?: string | null;
+  reviewedAtMs?: number | null;
+  paidAt?: string | null;
+  paidAtMs?: number | null;
+  cancelledAt?: string | null;
+  cancelledAtMs?: number | null;
+  createdAt: string;
+  createdAtMs: number;
+  updatedAt: string;
+  updatedAtMs: number;
+}
+
+export interface WithdrawalPaymentRecord {
+  id: string;
+  requestId: string;
+  userId: string;
+  username?: string;
+  displayName?: string;
+  amountDiamonds: number;
+  amountPkr: number;
+  paymentMethod: WithdrawalMethod;
+  accountTitle: string;
+  maskedAccountNumber: string;
+  bankName?: string;
+  paymentReference: string;
+  paidByUid: string;
+  paidByEmail: string;
+  notes?: string;
+  paidAt: string;
+  paidAtMs: number;
+}
+
+export interface WithdrawalAuditLogRecord {
+  id: string;
+  requestId: string;
+  userId: string;
+  action: 'submitted' | 'approved' | 'rejected' | 'processing' | 'paid' | 'failed' | 'cancelled';
+  previousStatus: string;
+  newStatus: WithdrawalStatus;
+  amountDiamonds: number;
+  amountPkr: number;
+  actorUid: string;
+  actorEmail?: string;
+  actorRole: 'user' | 'super_admin';
+  reason?: string;
+  paymentReference?: string;
+  createdAt: string;
+  createdAtMs: number;
+}
+
+export interface AdminActivityLogRecord {
+  id: string;
+  module: 'kyc' | 'withdrawal' | 'settings' | 'moderation';
+  action: string;
+  targetUid?: string;
+  targetRequestId?: string;
+  adminUid: string;
+  adminEmail: string;
+  summary: string;
+  reason?: string;
+  metadata?: Record<string, any>;
+  createdAt: string;
+  createdAtMs: number;
+}
+
 
 

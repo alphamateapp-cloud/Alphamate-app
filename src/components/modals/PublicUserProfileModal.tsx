@@ -160,14 +160,9 @@ export const PublicUserProfileModal: React.FC = () => {
     level: Math.max(0, Number(liveProfile?.level ?? viewingPublicUser.level ?? 0)),
     vipTier: Math.max(0, Number(liveProfile?.vipTier ?? viewingPublicUser.vipTier ?? 0)),
     isVerified: liveProfile
-      ? resolveUserBlueTickVerified(liveProfile, Boolean(viewingPublicUser.isVerified))
-      : Boolean(viewingPublicUser.isVerified),
-    isAccountVerified: liveProfile
-      ? resolveUserGreenTickVerified(
-          liveProfile,
-          Boolean(viewingPublicUser.isAccountVerified || viewingPublicUser.greenTick)
-        )
-      : resolveUserGreenTickVerified(viewingPublicUser as Record<string, any>, false),
+      ? resolveUserBlueTickVerified(liveProfile, false)
+      : resolveUserBlueTickVerified(viewingPublicUser as Record<string, any>, false),
+    isAccountVerified: false,
     countryFlag: liveProfile?.countryFlag ?? viewingPublicUser.countryFlag,
   };
 

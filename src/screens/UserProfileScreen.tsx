@@ -147,15 +147,12 @@ export const UserProfileScreen: React.FC = () => {
     user?: { displayName: string };
   } | null>(null);
 
-  const isGreenTickActive = Boolean(
-    isEmailVerified ||
-      currentUser.isAccountVerified ||
-      currentUser.greenTick ||
-      currentUser.emailOtpVerified ||
-      currentUser.emailVerified ||
-      currentUser.authProvider === 'google'
+  const isGreenTickActive = false;
+  const isBlueTickActive = Boolean(
+    currentUser.kycStatus === 'approved' &&
+      currentUser.kycBadgeActive !== false &&
+      currentUser.kycVerified !== false
   );
-  const isBlueTickActive = Boolean(currentUser.isVerified);
   const [showJoinAgencyModal, setShowJoinAgencyModal] = useState(false);
   const [showTopAchievementsModal, setShowTopAchievementsModal] = useState(false);
   const [showShortcutModal, setShowShortcutModal] = useState<{

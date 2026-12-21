@@ -78,6 +78,12 @@ const DeleteAccountScreen = lazy(() =>
 const AccountRecoveryScreen = lazy(() =>
   import('./screens/AccountRecoveryScreen').then((m) => ({ default: m.AccountRecoveryScreen }))
 );
+const KycVerificationScreen = lazy(() =>
+  import('./screens/KycVerificationScreen').then((m) => ({ default: m.KycVerificationScreen }))
+);
+const WithdrawalScreen = lazy(() =>
+  import('./screens/WithdrawalScreen').then((m) => ({ default: m.WithdrawalScreen }))
+);
 import { BottomNavigation } from './components/navigation/BottomNavigation';
 import { pushService } from './services/pushNotificationService';
 import { keepScreenAwake } from './services/keepScreenAwake';
@@ -598,6 +604,10 @@ const AppContent: React.FC = () => {
         return <AgencyManagementScreen />;
       case 'super_admin':
         return <SuperAdminScreen />;
+      case 'kyc_verification':
+        return <KycVerificationScreen />;
+      case 'withdrawal':
+        return <WithdrawalScreen />;
       default:
         return null;
     }

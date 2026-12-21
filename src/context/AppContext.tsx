@@ -34,7 +34,16 @@ import {
   UnifiedGiftConfig,
   UnifiedGiftCatalogSyncStats,
   BroadAdminConfig,
+  UserKycRecord,
+  WithdrawalRequestRecord,
+  SavedPaymentMethod,
+  UserPrivacySettings,
 } from '../types';
+import { subscribeToMyKyc } from '../services/kycService';
+import {
+  subscribeToMyWithdrawals,
+  KYC_REQUIRED_WITHDRAWAL_MESSAGE,
+} from '../services/withdrawalService';
 import {
   ALPHA_MATE_10_ANIMATED_GIFTS,
   DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG,
@@ -92,6 +101,7 @@ import {
   logoutUser,
   onAuthStateChanged,
   onIdTokenChanged,
+  ensureFreshFirebaseAuthToken,
   syncUserProfileToFirestore,
   getUserProfileFromFirestore,
   subscribeToUserProfile,
@@ -578,9 +588,10 @@ interface AppContextType {
     method: string,
     accountDetails: { title: string; number: string; bankName?: string }
   ) => { success: boolean; message: string };
+  syncWalletHoldState: (nextDiamonds: number, nextHeldDiamonds: number) => void;
   exchangeDiamondsToCoins: (
     diamondsAmount: number
-  ) => { success: boolean; message: string };
+  ) => Promise<{ success: boolean; message: string }>;
   purchaseStoreItem: (cost: number, currency: 'coins' | 'diamonds', itemTitle: string) => boolean;
   equipFrame: (frameId: string) => void;
   equipHonorTitle: (title: string) => void;
@@ -772,6 +783,19 @@ interface AppContextType {
   saveAdvancedGift: (config: AdvancedGiftConfig) => Promise<{ success: boolean; message: string }>;
   deleteAdvancedGift: (giftId: string) => Promise<{ success: boolean; message: string }>;
   migrateUnifiedGiftCatalog: () => Promise<{ success: boolean; message: string }>;
+
+  // Official KYC Verification, Withdrawal Management & Settings Preferences
+  userKyc: UserKycRecord | null;
+  myWithdrawals: WithdrawalRequestRecord[];
+  walletInitialTab: 'gifting' | 'earnings' | 'withdraw' | 'exchange' | 'history';
+  setWalletInitialTab: (tab: 'gifting' | 'earnings' | 'withdraw' | 'exchange' | 'history') => void;
+  openWalletSection: (tab: 'gifting' | 'earnings' | 'withdraw' | 'exchange' | 'history') => void;
+  saveUserPaymentMethods: (methods: SavedPaymentMethod[]) => Promise<void>;
+  updateUserPrivacySettings: (settings: UserPrivacySettings) => Promise<void>;
+  updateStreamQualityPreference: (quality: 'auto' | 'low' | 'medium' | 'high') => Promise<void>;
+  updateAppLanguage: (lang: string) => Promise<void>;
+  blockUserById: (userId: string) => Promise<void>;
+  unblockUserById: (userId: string) => Promise<void>;
 }
 
 const AppContext = createContext<AppContextType | undefined>(undefined);
@@ -996,11 +1020,60 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
   const [firebaseAuthLoading, setFirebaseAuthLoading] = useState<boolean>(true);
+  const [firebaseAuthTokenReady, setFirebaseAuthTokenReady] = useState<boolean>(false);
   const [isEmailVerified, setIsEmailVerified] = useState<boolean>(false);
+  const [userKyc, setUserKyc] = useState<UserKycRecord | null>(null);
+  const [myWithdrawals, setMyWithdrawals] = useState<WithdrawalRequestRecord[]>([]);
+  const [walletInitialTab, setWalletInitialTab] = useState<
+    'gifting' | 'earnings' | 'withdraw' | 'exchange' | 'history'
+  >('gifting');
+
+  // Automatic background recovery when initial Firebase Auth token refresh was deferred due to
+  // `auth/network-request-failed` or offline boot.
+  useEffect(() => {
+    if (!firebaseUser?.uid || firebaseAuthTokenReady) return;
+    let cancelled = false;
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const attemptTokenRecovery = async () => {
+      if (cancelled) return;
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const token = await ensureFreshFirebaseAuthToken(firebaseUser, { maxAttempts: 2 });
+      if (cancelled) return;
+      if (token) {
+        setFirebaseAuthTokenReady(true);
+        return;
+      }
+      retryTimer = setTimeout(() => {
+        retryTimer = null;
+        void attemptTokenRecovery();
+      }, 8000);
+    };
+
+    const handleOnline = () => {
+      if (retryTimer) {
+        clearTimeout(retryTimer);
+        retryTimer = null;
+      }
+      void attemptTokenRecovery();
+    };
+
+    retryTimer = setTimeout(() => {
+      retryTimer = null;
+      void attemptTokenRecovery();
+    }, 6000);
+    window.addEventListener('online', handleOnline);
+
+    return () => {
+      cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      window.removeEventListener('online', handleOnline);
+    };
+  }, [firebaseUser, firebaseAuthTokenReady]);
 
   // Subscribe to single canonical `/gifts` Unified Gift Catalog once Firebase Auth is ready & signed in
   useEffect(() => {
-    if (firebaseAuthLoading || !firebaseUser?.uid) return;
+    if (firebaseAuthLoading || !firebaseUser?.uid || !firebaseAuthTokenReady) return;
     const unsubscribeUnified = subscribeToUnifiedGiftCatalog(
       ({ gifts, initialized, stats }) => {
         setUnifiedCatalogGifts(gifts);
@@ -1014,7 +1087,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       unsubscribeUnified();
     };
-  }, [firebaseAuthLoading, firebaseUser?.uid]);
+  }, [firebaseAuthLoading, firebaseUser?.uid, firebaseAuthTokenReady]);
 
   // Multi-Account (Up to 5 Accounts on Device) & In-App Registration Window State
   const [savedAccounts, setSavedAccounts] = useState<SavedDeviceAccount[]>(() =>
@@ -1151,8 +1224,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       coins: 0,
       diamonds: 0,
       isVerified: false,
-      isAccountVerified: isFirebaseUserVerified(fbUser),
-      greenTick: isFirebaseUserVerified(fbUser),
+      isAccountVerified: false,
+      greenTick: false,
+      kycStatus: 'not_verified',
+      kycVerified: false,
+      kycBadgeActive: false,
       emailVerified: isFirebaseUserVerified(fbUser),
       hasPassword: hasPass,
       profileCompleted: false,
@@ -1172,17 +1248,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (!active) return;
 
       if (fbUser) {
-        // Ensure a valid, non-expired Firebase Auth ID token is ready before
-        // mounting authenticated Firestore listeners (notifications, badgeStats, partyRooms).
-        await fbUser
-          .getIdToken()
-          .catch(() => fbUser.getIdToken(true).catch(() => ''));
+        // Ensure a valid, non-expired Firebase Auth ID token is ready BEFORE
+        // hitting Firestore (profile fetch or authenticated listeners) so an offline/flaky
+        // boot never triggers Firestore's `Fetching auth token failed: auth/network-request-failed`.
+        const freshIdToken = await ensureFreshFirebaseAuthToken(fbUser, { maxAttempts: 3 });
         if (!active) return;
+        setFirebaseAuthTokenReady(Boolean(freshIdToken));
         setFirebaseUser(fbUser);
         const providerVerified = isFirebaseUserVerified(fbUser);
         setIsEmailVerified(providerVerified);
 
         try {
+          if (!freshIdToken) {
+            throw new Error('Firebase Auth token refresh deferred (offline/network delay); hydrating cached profile.');
+          }
           const remoteProfile = await getUserProfileFromFirestore(fbUser.uid);
           if (!active) return;
 
@@ -1192,7 +1271,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           const hasPass =
             hasFirebasePasswordProvider(fbUser) || Boolean(remoteProfile?.hasPassword);
           const completed = remoteProfile ? isProfileRegistrationCompleted(remoteProfile) : false;
-          const resolvedGreenTick = verified || resolveUserGreenTickVerified(remoteProfile, false);
 
           const remoteSpent = remoteProfile
             ? getEffectiveCoinsSpent({
@@ -1208,6 +1286,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 level: remoteProfile.level,
               })
             : null;
+          const isKycVerifiedUser = resolveUserBlueTickVerified(remoteProfile, false);
           const mergedUser: User = remoteProfile
             ? {
                 ...buildNewUserFromFirebase(fbUser),
@@ -1224,17 +1303,23 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   Number(remoteProfile.vipTier ?? 0) || 0,
                   remoteProgStats ? remoteProgStats.vipTierFromLevel : 0
                 ),
-                isVerified: resolveUserBlueTickVerified(remoteProfile, false),
-                isAccountVerified: resolvedGreenTick,
-                greenTick: resolvedGreenTick,
+                isVerified: isKycVerifiedUser,
+                isAccountVerified: false,
+                greenTick: false,
+                kycStatus: (remoteProfile.kycStatus || 'not_verified') as User['kycStatus'],
+                kycVerified: isKycVerifiedUser,
+                kycBadgeActive: isKycVerifiedUser,
                 emailVerified: verified,
                 hasPassword: hasPass,
                 profileCompleted: completed,
               }
             : buildNewUserFromFirebase(fbUser, {
                 isVerified: false,
-                isAccountVerified: verified,
-                greenTick: verified,
+                isAccountVerified: false,
+                greenTick: false,
+                kycStatus: 'not_verified',
+                kycVerified: false,
+                kycBadgeActive: false,
                 emailVerified: verified,
                 hasPassword: hasPass,
                 profileCompleted: false,
@@ -1245,24 +1330,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
               background: true,
               isNewUserDoc: true,
             }).catch(() => {});
-          } else if (
-            resolvedGreenTick &&
-            (remoteProfile.greenTick !== true || remoteProfile.isAccountVerified !== true)
-          ) {
-            // Automatically backfill Green Tick on Firestore for already-verified accounts so other users see it too
-            syncUserProfileToFirestore(
-              {
-                id: fbUser.uid,
-                username: mergedUser.username,
-                displayName: mergedUser.displayName,
-                uniqueId: mergedUser.uniqueId,
-                avatar: mergedUser.avatar,
-                isAccountVerified: true,
-                greenTick: true,
-                emailVerified: verified,
-              },
-              { background: true }
-            ).catch(() => {});
           }
           if (remoteProfile?.notificationPreferences) {
             const hydratedPrefs = pushService.setLocalPreferences({
@@ -1328,9 +1395,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                   followersCount: swSnippet.followersCount,
                   followingCount: swSnippet.followingCount,
                   likesCount: swSnippet.likesCount,
-                  isVerified: swSnippet.isVerified,
-                  isAccountVerified: swSnippet.isAccountVerified,
-                  greenTick: swSnippet.isAccountVerified,
+                  isVerified: swSnippet.kycStatus === 'approved',
+                  isAccountVerified: false,
+                  greenTick: false,
+                  kycStatus: (swSnippet.kycStatus as User['kycStatus']) || 'not_verified',
                   isHost: swSnippet.isHost,
                   country: swSnippet.country,
                   countryFlag: swSnippet.countryFlag,
@@ -1363,16 +1431,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           }
           const verified = providerVerified || Boolean(cachedForSameUid?.emailOtpVerified);
           setIsEmailVerified(verified);
-          const fallbackGreenTick =
-            verified || resolveUserGreenTickVerified(cachedForSameUid as Record<string, any>, false);
+          const fallbackKycVerified = resolveUserBlueTickVerified(
+            cachedForSameUid as Record<string, any>,
+            false
+          );
           const fallbackUser: User = cachedForSameUid
             ? {
                 ...defaults,
                 ...cachedForSameUid,
                 id: fbUser.uid,
-                isVerified: resolveUserBlueTickVerified(cachedForSameUid as Record<string, any>, false),
-                isAccountVerified: fallbackGreenTick,
-                greenTick: fallbackGreenTick,
+                isVerified: fallbackKycVerified,
+                isAccountVerified: false,
+                greenTick: false,
+                kycStatus: (cachedForSameUid.kycStatus || 'not_verified') as User['kycStatus'],
+                kycVerified: fallbackKycVerified,
+                kycBadgeActive: fallbackKycVerified,
                 emailVerified: verified,
                 hasPassword:
                   hasFirebasePasswordProvider(fbUser) || Boolean(cachedForSameUid.hasPassword),
@@ -1405,6 +1478,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       } else {
         setFirebaseUser(null);
+        setFirebaseAuthTokenReady(true);
         setIsEmailVerified(false);
         setIsAuthenticated(false);
         if (!isAddingAccountRef.current) {
@@ -1442,7 +1516,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Real-time Firestore + WebSocket discovery listeners (rebinds automatically on auth transitions)
   useEffect(() => {
-    if (firebaseAuthLoading) return;
+    if (firebaseAuthLoading || (firebaseUser?.uid && !firebaseAuthTokenReady)) return;
     let firestoreRooms: PartyRoom[] = [];
     let firestoreStreams: LiveStream[] = [];
     const wsPartyMap = new Map<string, PartyRoom & { _localReceivedAtMs?: number }>();
@@ -2174,7 +2248,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubscribeRooms();
       unsubscribeLiveStreams();
     };
-  }, [firebaseAuthLoading, firebaseUser?.uid, discoveryRefreshEpoch]);
+  }, [firebaseAuthLoading, firebaseUser?.uid, firebaseAuthTokenReady, discoveryRefreshEpoch]);
 
   // Helper to convert Firestore/R2 Reel documents into UI VideoPost objects (supporting Video, Photo & Text posts)
   const mapReelToVideoPost = useCallback(
@@ -2281,7 +2355,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // One-time non-destructive Moments recovery loader (ensures all existing Moments appear immediately on Profile & Moments)
   useEffect(() => {
-    if (firebaseAuthLoading) return;
+    if (firebaseAuthLoading || (firebaseUser?.uid && !firebaseAuthTokenReady)) return;
     let cancelled = false;
     const uidKey = firebaseUser?.uid || 'guest';
 
@@ -2294,7 +2368,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       cancelled = true;
     };
-  }, [firebaseAuthLoading, firebaseUser?.uid, reelsRefreshEpoch, mergeRemoteReelsIntoState]);
+  }, [firebaseAuthLoading, firebaseUser?.uid, firebaseAuthTokenReady, reelsRefreshEpoch, mergeRemoteReelsIntoState]);
 
   // Real-time Firestore Reels & Cloudflare R2 Feed Subscription (active on Moments/Upload/Profile/Admin, disposed on exit)
   const shouldSubscribeReels =
@@ -2304,7 +2378,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     currentScreen === 'profile' ||
     currentScreen === 'admin_dashboard';
   useEffect(() => {
-    if (firebaseAuthLoading || !shouldSubscribeReels) return;
+    if (firebaseAuthLoading || (firebaseUser?.uid && !firebaseAuthTokenReady) || !shouldSubscribeReels) return;
     const uidKey = firebaseUser?.uid || 'guest';
 
     const unsubscribeReels = subscribeToActiveReels((remoteReels: Reel[]) => {
@@ -2316,7 +2390,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       unsubscribeReels();
     };
-  }, [firebaseAuthLoading, firebaseUser?.uid, reelsRefreshEpoch, shouldSubscribeReels, mergeRemoteReelsIntoState]);
+  }, [firebaseAuthLoading, firebaseUser?.uid, firebaseAuthTokenReady, reelsRefreshEpoch, shouldSubscribeReels, mergeRemoteReelsIntoState]);
 
   // =========================================================================
   // GLOBAL & WEEKLY LEADERBOARD (MONTHLY REFRESH + 1-MONTH RETENTION)
@@ -2370,7 +2444,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     pruneExpiredLocalLeaderboardMonths(leaderboardMonthKey, leaderboardPreviousMonthKey);
     setLocalLeaderboardOverrides(loadLocalLeaderboardOverrides(leaderboardMonthKey));
 
-    if (!firebaseUser?.uid || !isEmailVerified) {
+    if (!firebaseUser?.uid || !firebaseAuthTokenReady || !isEmailVerified) {
       setFirestoreLeaderboardEntries([]);
       return;
     }
@@ -2388,6 +2462,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [
     firebaseUser?.uid,
+    firebaseAuthTokenReady,
     isEmailVerified,
     leaderboardMonthKey,
     leaderboardPreviousMonthKey,
@@ -2533,7 +2608,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [superAdminBanners, setSuperAdminBanners] = useState<SuperAdminBannerItem[]>([]);
 
   useEffect(() => {
-    if (firebaseAuthLoading || !firebaseUser?.uid) return;
+    if (firebaseAuthLoading || !firebaseUser?.uid || !firebaseAuthTokenReady) return;
     const unsub = subscribeToBroadAdminConfig((cfg) => {
       setBroadAdminConfig(cfg);
     });
@@ -2599,7 +2674,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubBanners?.();
       unsubLevelSystem?.();
     };
-  }, [firebaseAuthLoading, firebaseUser?.uid]);
+  }, [firebaseAuthLoading, firebaseUser?.uid, firebaseAuthTokenReady]);
 
   // Chat
   const [conversations, setConversations] = useState<Conversation[]>(MOCK_CONVERSATIONS);
@@ -2943,7 +3018,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
     setRawBadgeStats(loadLocalUserBadgeStats(activeBadgeUid));
 
-    if (!firebaseUser?.uid || !isEmailVerified) return;
+    if (!firebaseUser?.uid || !firebaseAuthTokenReady || !isEmailVerified) return;
 
     const unsubBadges = subscribeToUserBadgeStats(firebaseUser.uid, (remote) => {
       hasHydratedRemoteBadgesRef.current = true;
@@ -3003,7 +3078,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => {
       unsubBadges();
     };
-  }, [activeBadgeUid, firebaseUser?.uid, isEmailVerified]);
+  }, [activeBadgeUid, firebaseUser?.uid, firebaseAuthTokenReady, isEmailVerified]);
 
   // 60-second active engagement, Party Room attendance & Live Stream attendance tracker
   useEffect(() => {
@@ -3282,7 +3357,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   // Real-time User Profile, Admin Moderation, Notifications & 60/40 Gift Ledger Subscriptions
   useEffect(() => {
-    if (!firebaseUser?.uid || !isEmailVerified) {
+    if (!firebaseUser?.uid || !firebaseAuthTokenReady || !isEmailVerified) {
       seenNotificationIdsRef.current.clear();
       notificationBootedRef.current = false;
       primaryNotifsRef.current = [];
@@ -3381,11 +3456,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
 
       setCurrentUser((prev) => {
-        const resolvedBlueTick = resolveUserBlueTickVerified(remoteProfile, prev.isVerified);
-        const resolvedGreenTick = resolveUserGreenTickVerified(
-          remoteProfile,
-          Boolean(prev.isAccountVerified || prev.greenTick || isEmailVerified)
-        );
+        const resolvedKycVerified = resolveUserBlueTickVerified(remoteProfile, false);
         const nextCoins =
           !hasInFlightGifts && typeof remoteProfile.coins === 'number'
             ? remoteProfile.coins
@@ -3435,20 +3506,45 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           nextLevelXp,
           vipTier: nextVipTier,
           heldDiamonds: typeof remoteProfile.heldDiamonds === 'number' ? remoteProfile.heldDiamonds : prev.heldDiamonds,
+          totalWithdrawnDiamonds:
+            typeof remoteProfile.totalWithdrawnDiamonds === 'number'
+              ? remoteProfile.totalWithdrawnDiamonds
+              : prev.totalWithdrawnDiamonds,
+          totalWithdrawnPkr:
+            typeof remoteProfile.totalWithdrawnPkr === 'number'
+              ? remoteProfile.totalWithdrawnPkr
+              : prev.totalWithdrawnPkr,
+          savedPaymentMethods: Array.isArray(remoteProfile.savedPaymentMethods)
+            ? remoteProfile.savedPaymentMethods
+            : prev.savedPaymentMethods,
+          blockedUserIds: Array.isArray(remoteProfile.blockedUserIds)
+            ? remoteProfile.blockedUserIds
+            : prev.blockedUserIds,
+          privacySettings: remoteProfile.privacySettings || prev.privacySettings,
+          streamQualityPreference:
+            remoteProfile.streamQualityPreference || prev.streamQualityPreference,
+          appLanguage: remoteProfile.appLanguage || prev.appLanguage,
           notificationPreferences: remoteProfile.notificationPreferences || prev.notificationPreferences,
           equippedBadgeIds: Array.isArray(remoteProfile.equippedBadgeIds)
             ? remoteProfile.equippedBadgeIds
             : prev.equippedBadgeIds,
-          // Sync Blue Tick (Admin Respect Badge) & Green Tick (Auto Account Verification) immediately
-          isVerified: resolvedBlueTick,
-          isAccountVerified: resolvedGreenTick,
-          greenTick: resolvedGreenTick,
+          // Strict KYC-Only Official Verified Badge synchronization
+          isVerified: resolvedKycVerified,
+          isAccountVerified: false,
+          greenTick: false,
+          kycStatus: (remoteProfile.kycStatus || prev.kycStatus || 'not_verified') as User['kycStatus'],
+          kycVerified: resolvedKycVerified,
+          kycBadgeActive: resolvedKycVerified,
+          kycRequestId: remoteProfile.kycRequestId ?? prev.kycRequestId,
+          kycApprovedAt: remoteProfile.kycApprovedAt ?? prev.kycApprovedAt,
+          kycApprovedBy: remoteProfile.kycApprovedBy ?? prev.kycApprovedBy,
+          kycRejectionReason: remoteProfile.kycRejectionReason ?? prev.kycRejectionReason,
           emailOtpVerified:
             typeof remoteProfile.emailOtpVerified === 'boolean'
               ? remoteProfile.emailOtpVerified
               : prev.emailOtpVerified,
-          blueTick: remoteProfile.blueTick,
-          hasBlueTick: remoteProfile.hasBlueTick,
+          blueTick: resolvedKycVerified,
+          hasBlueTick: resolvedKycVerified,
           verificationStatus: remoteProfile.verificationStatus,
           verificationUpdatedAt: remoteProfile.verificationUpdatedAt,
           verificationReason: remoteProfile.verificationReason,
@@ -3614,7 +3710,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       });
     };
-  }, [firebaseUser?.uid, firebaseUser?.email, isEmailVerified, userSyncRefreshEpoch, publishMergedNotifications]);
+  }, [firebaseUser?.uid, firebaseUser?.email, firebaseAuthTokenReady, isEmailVerified, userSyncRefreshEpoch, publishMergedNotifications]);
 
   // Screen-scoped Firestore Listeners: subscribe ONLY when user opens Wallet/Agency/Directory/Admin
   // and cleanly dispose on screen exit to slash idle Firestore document reads & mobile data usage.
@@ -3631,7 +3727,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     currentScreen === 'profile';
 
   useEffect(() => {
-    if (!firebaseUser?.uid || !isEmailVerified || !shouldSubscribeUserDirectory) return;
+    if (!firebaseUser?.uid || !firebaseAuthTokenReady || !isEmailVerified || !shouldSubscribeUserDirectory) return;
     return subscribeToRealUsers(
       (usersList) => {
         setRealUsers(usersList);
@@ -3640,7 +3736,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       undefined,
       { maxUsers: 80, forceRefresh: userSyncRefreshEpoch > 0 }
     );
-  }, [firebaseUser?.uid, isEmailVerified, shouldSubscribeUserDirectory, userSyncRefreshEpoch]);
+  }, [firebaseUser?.uid, firebaseAuthTokenReady, isEmailVerified, shouldSubscribeUserDirectory, userSyncRefreshEpoch]);
 
   const shouldSubscribeFinancialLedgers =
     deviceMode === 'admin' ||
@@ -3653,7 +3749,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     const uid = firebaseUser?.uid;
-    if (!uid || !isEmailVerified || !shouldSubscribeFinancialLedgers) return;
+    if (!uid || !firebaseAuthTokenReady || !isEmailVerified || !shouldSubscribeFinancialLedgers) return;
     const isAdmin = isOfficialAdminEmail(firebaseUser?.email);
 
     const unsubGifts = subscribeToGiftTransactions({ userId: uid, isAdmin }, (remoteGifts) => {
@@ -3681,7 +3777,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const txType = (tx.type || 'recharge') as WalletTransaction['type'];
         const amt = Number(tx.amount) || 0;
         const isWithdrawal = txType === 'withdrawal';
-        const pkrVal = isWithdrawal ? calculateDiamondValuePkr(amt) : undefined;
+        const isWithdrawalRefund = txType === 'withdrawal_refund';
+        const pkrVal =
+          isWithdrawal || isWithdrawalRefund ? calculateDiamondValuePkr(amt) : undefined;
+        const rawStatus = String(tx.status || 'completed').toLowerCase();
+        const normalizedStatus: WalletTransaction['status'] = (
+          ['pending', 'approved', 'processing', 'paid', 'rejected', 'failed', 'cancelled', 'completed'].includes(
+            rawStatus
+          )
+            ? rawStatus
+            : 'completed'
+        ) as WalletTransaction['status'];
         return {
           id: String(tx.id),
           type: txType,
@@ -3695,7 +3801,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           title: String(tx.title || 'Wallet Transaction'),
           date: dateLabel,
           createdAtMs: ms,
-          status: tx.status === 'pending' ? 'pending' : 'completed',
+          status: normalizedStatus,
           heldDiamonds: isWithdrawal ? amt : undefined,
           pkrAmount: pkrVal,
         };
@@ -3726,7 +3832,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       unsubGifts();
       unsubWallet();
     };
-  }, [firebaseUser?.uid, firebaseUser?.email, isEmailVerified, shouldSubscribeFinancialLedgers]);
+  }, [firebaseUser?.uid, firebaseUser?.email, firebaseAuthTokenReady, isEmailVerified, shouldSubscribeFinancialLedgers]);
 
   const shouldSubscribeApprovedAgencies =
     deviceMode === 'admin' ||
@@ -3737,11 +3843,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     currentScreen === 'admin_dashboard';
 
   useEffect(() => {
-    if (!firebaseUser?.uid || !isEmailVerified || !shouldSubscribeApprovedAgencies) return;
+    if (!firebaseUser?.uid || !firebaseAuthTokenReady || !isEmailVerified || !shouldSubscribeApprovedAgencies) return;
     return subscribeToApprovedAgencies((docs) => {
       setApprovedAgencyDocs(docs);
     });
-  }, [firebaseUser?.uid, isEmailVerified, shouldSubscribeApprovedAgencies]);
+  }, [firebaseUser?.uid, firebaseAuthTokenReady, isEmailVerified, shouldSubscribeApprovedAgencies]);
 
   const shouldSubscribeAgencyManagement =
     deviceMode === 'admin' ||
@@ -3752,7 +3858,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
   useEffect(() => {
     const uid = firebaseUser?.uid;
-    if (!uid || !isEmailVerified || !shouldSubscribeAgencyManagement) return;
+    if (!uid || !firebaseAuthTokenReady || !isEmailVerified || !shouldSubscribeAgencyManagement) return;
     const isAdmin = isOfficialAdminEmail(firebaseUser?.email);
     const unsubs: Array<() => void> = [];
 
@@ -3836,7 +3942,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       });
     };
-  }, [firebaseUser?.uid, firebaseUser?.email, isEmailVerified, shouldSubscribeAgencyManagement]);
+  }, [firebaseUser?.uid, firebaseUser?.email, firebaseAuthTokenReady, isEmailVerified, shouldSubscribeAgencyManagement]);
 
   // Real-time Moderation State Transition Enforcement & Restoration Notifications
   useEffect(() => {
@@ -4717,7 +4823,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   useEffect(() => {
     const ownerUid = firebaseUser?.uid;
     const ownedAgencyId = hostAgencyProfile?.agencyId;
-    if (!ownerUid || !ownedAgencyId || !isEmailVerified) return;
+    if (!ownerUid || !ownedAgencyId || !firebaseAuthTokenReady || !isEmailVerified) return;
 
     const unsubReqs = subscribeToAgencyOwnerHostRequests(ownerUid, ownedAgencyId, (rawReqs) => {
       const normalized = rawReqs
@@ -4769,6 +4875,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     };
   }, [
     firebaseUser?.uid,
+    firebaseAuthTokenReady,
     isEmailVerified,
     hostAgencyProfile?.agencyId,
     hostAgencyProfile?.agencyName,
@@ -5409,8 +5516,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       coins: 1000,
       diamonds: 100,
       isVerified: false,
-      isAccountVerified: data.authProvider === 'google',
-      greenTick: data.authProvider === 'google',
+      isAccountVerified: false,
+      greenTick: false,
+      kycStatus: 'not_verified',
+      kycVerified: false,
+      kycBadgeActive: false,
       familyCrew: 'Alpha Champions 👑',
       isHost: false,
     };
@@ -5509,16 +5619,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             email: (fbUser.email || existingProfile.email || '').toLowerCase(),
             avatar: existingProfile.avatar || fbUser.photoURL || CURRENT_USER.avatar,
             isVerified: resolveUserBlueTickVerified(existingProfile, false),
-            isAccountVerified: true,
-            greenTick: true,
+            isAccountVerified: false,
+            greenTick: false,
+            kycStatus: (existingProfile.kycStatus || 'not_verified') as User['kycStatus'],
+            kycVerified: resolveUserBlueTickVerified(existingProfile, false),
+            kycBadgeActive: resolveUserBlueTickVerified(existingProfile, false),
             emailVerified: true,
             hasPassword: hasPass,
             profileCompleted: completed,
           }
         : buildNewUserFromFirebase(fbUser, {
             isVerified: false,
-            isAccountVerified: true,
-            greenTick: true,
+            isAccountVerified: false,
+            greenTick: false,
+            kycStatus: 'not_verified',
+            kycVerified: false,
+            kycBadgeActive: false,
             emailVerified: true,
             hasPassword: hasPass,
             profileCompleted: false,
@@ -5591,8 +5707,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             id: fbUser.uid,
             email: (fbUser.email || remoteProfile.email || cleanEmail).toLowerCase(),
             isVerified: resolveUserBlueTickVerified(remoteProfile, false),
-            isAccountVerified: verified || resolveUserGreenTickVerified(remoteProfile, false),
-            greenTick: verified || resolveUserGreenTickVerified(remoteProfile, false),
+            isAccountVerified: false,
+            greenTick: false,
+            kycStatus: (remoteProfile.kycStatus || 'not_verified') as User['kycStatus'],
+            kycVerified: resolveUserBlueTickVerified(remoteProfile, false),
+            kycBadgeActive: resolveUserBlueTickVerified(remoteProfile, false),
             emailVerified: verified,
             hasPassword: true,
             profileCompleted: completed,
@@ -5600,8 +5719,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : buildNewUserFromFirebase(fbUser, {
             email: cleanEmail,
             isVerified: false,
-            isAccountVerified: verified,
-            greenTick: verified,
+            isAccountVerified: false,
+            greenTick: false,
+            kycStatus: 'not_verified',
+            kycVerified: false,
+            kycBadgeActive: false,
             emailVerified: verified,
             hasPassword: true,
             profileCompleted: false,
@@ -5787,8 +5909,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             id: fbUser.uid,
             email: cleanEmail,
             isVerified: resolveUserBlueTickVerified(existingProfile, false),
-            isAccountVerified: true,
-            greenTick: true,
+            isAccountVerified: false,
+            greenTick: false,
+            kycStatus: (existingProfile.kycStatus || 'not_verified') as User['kycStatus'],
+            kycVerified: resolveUserBlueTickVerified(existingProfile, false),
+            kycBadgeActive: resolveUserBlueTickVerified(existingProfile, false),
             emailVerified: true,
             emailOtpVerified: true,
             emailOtpVerifiedAt: existingProfile.emailOtpVerifiedAt || verifiedAtIso,
@@ -5798,8 +5923,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : buildNewUserFromFirebase(fbUser, {
             email: cleanEmail,
             isVerified: false,
-            isAccountVerified: true,
-            greenTick: true,
+            isAccountVerified: false,
+            greenTick: false,
+            kycStatus: 'not_verified',
+            kycVerified: false,
+            kycBadgeActive: false,
             emailVerified: true,
             emailOtpVerified: true,
             emailOtpVerifiedAt: verifiedAtIso,
@@ -6153,15 +6281,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...remoteProfile,
             id: refreshed.uid,
             isVerified: resolveUserBlueTickVerified(remoteProfile, false),
-            isAccountVerified: true,
-            greenTick: true,
+            isAccountVerified: false,
+            greenTick: false,
+            kycStatus: (remoteProfile.kycStatus || 'not_verified') as User['kycStatus'],
+            kycVerified: resolveUserBlueTickVerified(remoteProfile, false),
+            kycBadgeActive: resolveUserBlueTickVerified(remoteProfile, false),
             emailVerified: true,
             profileCompleted: isProfileRegistrationCompleted(remoteProfile),
           }
         : buildNewUserFromFirebase(refreshed, {
             isVerified: false,
-            isAccountVerified: true,
-            greenTick: true,
+            isAccountVerified: false,
+            greenTick: false,
+            kycStatus: 'not_verified',
+            kycVerified: false,
+            kycBadgeActive: false,
             emailVerified: true,
             profileCompleted: false,
           });
@@ -6288,9 +6422,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       ...(existingLocal || {}),
       id: refreshedFbUser?.uid || baseUser.id,
       email: (refreshedFbUser?.email || remoteProfile?.email || baseUser.email || '').toLowerCase(),
-      isVerified: resolveUserBlueTickVerified(remoteProfile, Boolean(existingLocal?.isVerified)),
-      isAccountVerified: true,
-      greenTick: true,
+      isVerified: resolveUserBlueTickVerified(remoteProfile, false),
+      isAccountVerified: false,
+      greenTick: false,
+      kycStatus: (remoteProfile?.kycStatus || 'not_verified') as User['kycStatus'],
+      kycVerified: resolveUserBlueTickVerified(remoteProfile, false),
+      kycBadgeActive: resolveUserBlueTickVerified(remoteProfile, false),
       emailVerified: true,
       emailOtpVerified: true,
       emailOtpVerifiedAt: verifiedAtIso,
@@ -6362,8 +6499,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             id: fbUser.uid,
             email: (fbUser.email || remoteProfile.email || email).toLowerCase(),
             isVerified: resolveUserBlueTickVerified(remoteProfile, false),
-            isAccountVerified: true,
-            greenTick: true,
+            isAccountVerified: false,
+            greenTick: false,
+            kycStatus: (remoteProfile.kycStatus || 'not_verified') as User['kycStatus'],
+            kycVerified: resolveUserBlueTickVerified(remoteProfile, false),
+            kycBadgeActive: resolveUserBlueTickVerified(remoteProfile, false),
             emailVerified: true,
             emailOtpVerified: true,
             emailOtpVerifiedAt: remoteProfile.emailOtpVerifiedAt || verifiedAtIso,
@@ -6372,8 +6512,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         : buildNewUserFromFirebase(fbUser, {
             email: email.trim().toLowerCase(),
             isVerified: false,
-            isAccountVerified: true,
-            greenTick: true,
+            isAccountVerified: false,
+            greenTick: false,
+            kycStatus: 'not_verified',
+            kycVerified: false,
+            kycBadgeActive: false,
             emailVerified: true,
             emailOtpVerified: true,
             emailOtpVerifiedAt: verifiedAtIso,
@@ -8524,11 +8667,159 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return false;
   };
 
+  // Real-time KYC & Withdrawal subscriptions for the authenticated user
+  useEffect(() => {
+    if (!firebaseUser?.uid || !firebaseAuthTokenReady) {
+      setUserKyc(null);
+      setMyWithdrawals([]);
+      return;
+    }
+    const uid = firebaseUser.uid;
+    const unsubKyc = subscribeToMyKyc(uid, (record) => {
+      setUserKyc(record);
+      if (record) {
+        const isApproved = record.status === 'approved';
+        setCurrentUser((prev) => {
+          if (prev.id !== uid) return prev;
+          const updated: User = {
+            ...prev,
+            kycStatus: record.status,
+            kycVerified: isApproved,
+            kycBadgeActive: isApproved,
+            kycRequestId: record.requestId,
+            kycRejectionReason: record.rejectionReason ?? null,
+            isVerified: isApproved,
+            blueTick: isApproved,
+            hasBlueTick: isApproved,
+            greenTick: false,
+            isAccountVerified: false,
+          };
+          currentUserRef.current = updated;
+          return updated;
+        });
+      }
+    });
+    const unsubWd = subscribeToMyWithdrawals(uid, (items) => {
+      setMyWithdrawals(items);
+    });
+    return () => {
+      unsubKyc();
+      unsubWd();
+    };
+  }, [firebaseUser?.uid, firebaseAuthTokenReady]);
+
+  const openWalletSection = (tab: 'gifting' | 'earnings' | 'withdraw' | 'exchange' | 'history') => {
+    setWalletInitialTab(tab);
+    setCurrentScreen('wallet');
+  };
+
+  const saveUserPaymentMethods = async (methods: SavedPaymentMethod[]) => {
+    setCurrentUser((prev) => {
+      const updated = { ...prev, savedPaymentMethods: methods };
+      currentUserRef.current = updated;
+      try {
+        localStorage.setItem('alphamate_current_user', JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+    if (firebaseUser?.uid) {
+      await syncUserProfileToFirestore(
+        { id: firebaseUser.uid, savedPaymentMethods: methods } as any,
+        { background: true }
+      ).catch(() => {});
+    }
+  };
+
+  const updateUserPrivacySettings = async (settings: UserPrivacySettings) => {
+    setCurrentUser((prev) => {
+      const updated = { ...prev, privacySettings: settings };
+      currentUserRef.current = updated;
+      try {
+        localStorage.setItem('alphamate_current_user', JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+    if (firebaseUser?.uid) {
+      await syncUserProfileToFirestore(
+        { id: firebaseUser.uid, privacySettings: settings } as any,
+        { background: true }
+      ).catch(() => {});
+    }
+  };
+
+  const updateStreamQualityPreference = async (quality: 'auto' | 'low' | 'medium' | 'high') => {
+    try {
+      localStorage.setItem('alphamate_stream_quality', quality);
+    } catch {}
+    setCurrentUser((prev) => {
+      const updated = { ...prev, streamQualityPreference: quality };
+      currentUserRef.current = updated;
+      return updated;
+    });
+    if (firebaseUser?.uid) {
+      await syncUserProfileToFirestore(
+        { id: firebaseUser.uid, streamQualityPreference: quality } as any,
+        { background: true }
+      ).catch(() => {});
+    }
+  };
+
+  const updateAppLanguage = async (lang: string) => {
+    try {
+      localStorage.setItem('alphamate_app_language', lang);
+    } catch {}
+    setCurrentUser((prev) => {
+      const updated = { ...prev, appLanguage: lang };
+      currentUserRef.current = updated;
+      return updated;
+    });
+    if (firebaseUser?.uid) {
+      await syncUserProfileToFirestore(
+        { id: firebaseUser.uid, appLanguage: lang } as any,
+        { background: true }
+      ).catch(() => {});
+    }
+  };
+
+  const blockUserById = async (userId: string) => {
+    const cleanId = String(userId || '').trim();
+    if (!cleanId) return;
+    const next = Array.from(new Set([...(currentUserRef.current.blockedUserIds || []), cleanId]));
+    setCurrentUser((prev) => ({ ...prev, blockedUserIds: next }));
+    if (firebaseUser?.uid) {
+      await syncUserProfileToFirestore(
+        { id: firebaseUser.uid, blockedUserIds: next } as any,
+        { background: true }
+      ).catch(() => {});
+    }
+  };
+
+  const unblockUserById = async (userId: string) => {
+    const cleanId = String(userId || '').trim();
+    const next = (currentUserRef.current.blockedUserIds || []).filter((id) => id !== cleanId);
+    setCurrentUser((prev) => ({ ...prev, blockedUserIds: next }));
+    if (firebaseUser?.uid) {
+      await syncUserProfileToFirestore(
+        { id: firebaseUser.uid, blockedUserIds: next } as any,
+        { background: true }
+      ).catch(() => {});
+    }
+  };
+
   const withdrawDiamonds = (
     diamondsAmount: number,
     method: string,
     accountDetails: { title: string; number: string; bankName?: string }
   ): { success: boolean; message: string } => {
+    // Mandatory KYC verification gate — NO unverified user can ever withdraw funds
+    const effectiveKycStatus = userKyc?.status || currentUserRef.current.kycStatus || 'not_verified';
+    if (effectiveKycStatus !== 'approved') {
+      return {
+        success: false,
+        message: KYC_REQUIRED_WITHDRAWAL_MESSAGE,
+      };
+    }
+
     const cleanDiamonds = Math.floor(Number(diamondsAmount) || 0);
     if (cleanDiamonds < MIN_WITHDRAWAL_DIAMONDS) {
       return {
@@ -8549,7 +8840,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const nextDiamonds = Math.max(0, liveDiamonds - cleanDiamonds);
     const nextHeld = (heldDiamonds || 0) + cleanDiamonds;
 
-    // Hold the diamonds immediately: deduct from available diamonds, add to heldDiamonds
     diamondsRef.current = nextDiamonds;
     setDiamonds(nextDiamonds);
     setHeldDiamonds(nextHeld);
@@ -8567,38 +8857,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return updated;
     });
 
-    const newTx: WalletTransaction = {
-      id: `tx_withdraw_${Date.now()}`,
-      type: 'withdrawal',
-      amount: cleanDiamonds,
-      currency: 'diamonds',
-      walletType: 'earnings',
-      direction: 'debit',
-      title: `Withdrawal via ${method} (${formatPkr(pkrAmount)} · ${cleanDiamonds.toLocaleString()} 💎)`,
-      date: 'Just now',
-      createdAtMs: Date.now(),
-      status: 'pending',
-      heldDiamonds: cleanDiamonds,
-      pkrAmount,
-      accountDetails: {
-        method,
-        title: accountDetails.title,
-        number: accountDetails.number,
-        bankName: accountDetails.bankName,
-      },
-    };
-    setTransactions((prev) => [newTx, ...prev]);
-
-    const withdrawNotif: NotificationItem = {
-      id: `notif_withdraw_${Date.now()}`,
-      type: 'system',
-      title: 'Withdrawal Request Submitted (Pending)',
-      message: `Your withdrawal of ${cleanDiamonds.toLocaleString()} Diamonds (${formatPkr(pkrAmount)}) via ${method} has been submitted for admin approval. Processing time: 12–24 hours.`,
-      timestamp: 'Just now',
-      isRead: false,
-    };
-    setNotifications((prev) => [withdrawNotif, ...prev]);
-
     if (firebaseUser?.uid) {
       withdrawDiamondsFirestore(cleanDiamonds, method, accountDetails)
         .then((res) => {
@@ -8613,7 +8871,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
     return {
       success: true,
-      message: `Withdrawal of ${cleanDiamonds.toLocaleString()} 💎 (${formatPkr(pkrAmount)}) via ${method} submitted! Diamonds are held pending admin review.`,
+      message: `Withdrawal of ${cleanDiamonds.toLocaleString()} 💎 (${formatPkr(pkrAmount)}) via ${method} submitted!`,
     };
   };
 
@@ -8637,20 +8895,89 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     });
   };
 
-  const exchangeDiamondsToCoins = (
+  const syncWalletHoldState = (nextDiamonds: number, nextHeldDiamonds: number) => {
+    const safeDiamonds = Math.max(0, Math.floor(Number(nextDiamonds) || 0));
+    const safeHeld = Math.max(0, Math.floor(Number(nextHeldDiamonds) || 0));
+    diamondsRef.current = safeDiamonds;
+    setDiamonds(safeDiamonds);
+    setHeldDiamonds(safeHeld);
+    setCurrentUser((prev) => {
+      const updated = {
+        ...prev,
+        diamonds: safeDiamonds,
+        heldDiamonds: safeHeld,
+      };
+      currentUserRef.current = updated;
+      try {
+        localStorage.setItem('alphamate_current_user', JSON.stringify(updated));
+      } catch {}
+      return updated;
+    });
+  };
+
+  const exchangeDiamondsToCoins = async (
     diamondsAmount: number
-  ): { success: boolean; message: string } => {
+  ): Promise<{ success: boolean; message: string }> => {
     const cleanAmount = Math.floor(Number(diamondsAmount) || 0);
     if (cleanAmount <= 0) {
       return { success: false, message: 'Please enter a valid amount of diamonds to exchange.' };
     }
-    const liveDiamonds = Math.max(diamondsRef.current, diamonds);
-    if (liveDiamonds < cleanAmount) {
-      return { success: false, message: `Insufficient diamonds balance (${liveDiamonds.toLocaleString()} 💎 available).` };
+
+    // Strictly use available (non-held) balance — never allow exchanging diamonds held for pending withdrawals
+    const availableDiamonds = Math.max(0, Math.min(diamondsRef.current, diamonds));
+    const lockedHeld = Math.max(0, heldDiamonds || 0);
+    if (availableDiamonds < cleanAmount) {
+      if (lockedHeld > 0) {
+        return {
+          success: false,
+          message: `Cannot exchange held withdrawal balance. Available to exchange: ${availableDiamonds.toLocaleString()} 💎 (${lockedHeld.toLocaleString()} 💎 currently on hold for pending withdrawal).`,
+        };
+      }
+      return {
+        success: false,
+        message: `Insufficient diamonds balance (${availableDiamonds.toLocaleString()} 💎 available).`,
+      };
     }
 
     const pkrValue = calculateDiamondValuePkr(cleanAmount);
-    const nextDiamonds = Math.max(0, liveDiamonds - cleanAmount);
+
+    if (firebaseUser?.uid) {
+      try {
+        const res = await exchangeDiamondsToCoinsFirestore(cleanAmount);
+        diamondsRef.current = res.nextDiamonds;
+        coinsRef.current = res.nextCoins;
+        setDiamonds(res.nextDiamonds);
+        setCoins(res.nextCoins);
+        setHeldDiamonds(res.heldDiamonds);
+        setCurrentUser((prev) => {
+          const updated = {
+            ...prev,
+            diamonds: res.nextDiamonds,
+            coins: res.nextCoins,
+            heldDiamonds: res.heldDiamonds,
+          };
+          currentUserRef.current = updated;
+          try {
+            localStorage.setItem('alphamate_current_user', JSON.stringify(updated));
+          } catch {}
+          return updated;
+        });
+
+        return {
+          success: true,
+          message: `Converted ${cleanAmount.toLocaleString()} 💎 into ${cleanAmount.toLocaleString()} Coins (${formatPkr(pkrValue)})!`,
+        };
+      } catch (err: any) {
+        return {
+          success: false,
+          message:
+            err?.message ||
+            'Unable to exchange diamonds right now. Please verify your available non-held balance.',
+        };
+      }
+    }
+
+    const nextDiamonds = Math.max(0, availableDiamonds - cleanAmount);
     const nextCoins = Math.max(0, coinsRef.current + cleanAmount);
     diamondsRef.current = nextDiamonds;
     coinsRef.current = nextCoins;
@@ -8684,19 +9011,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       pkrAmount: pkrValue,
     };
     setTransactions((prev) => [newTx, ...prev]);
-
-    if (firebaseUser?.uid) {
-      exchangeDiamondsToCoinsFirestore(cleanAmount)
-        .then((res) => {
-          diamondsRef.current = res.nextDiamonds;
-          coinsRef.current = res.nextCoins;
-          setDiamonds(res.nextDiamonds);
-          setCoins(res.nextCoins);
-        })
-        .catch((err) => {
-          console.warn('[exchangeDiamondsToCoins] Firestore sync failed:', err);
-        });
-    }
 
     return {
       success: true,
@@ -9061,6 +9375,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         addDiamonds,
         rechargeCoins,
         withdrawDiamonds,
+        syncWalletHoldState,
         exchangeDiamondsToCoins,
         purchaseStoreItem,
         equipFrame,
@@ -9166,6 +9481,17 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         saveAdvancedGift,
         deleteAdvancedGift,
         migrateUnifiedGiftCatalog,
+        userKyc,
+        myWithdrawals,
+        walletInitialTab,
+        setWalletInitialTab,
+        openWalletSection,
+        saveUserPaymentMethods,
+        updateUserPrivacySettings,
+        updateStreamQualityPreference,
+        updateAppLanguage,
+        blockUserById,
+        unblockUserById,
       }}
     >
       {children}

@@ -238,7 +238,7 @@
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
         "userId": { "type": "string", "maxLength": 128 },
-        "type": { "type": "string", "enum": ["recharge", "gift_sent", "gift_received", "withdrawal", "reward", "agency_transfer", "diamond_exchange"] },
+        "type": { "type": "string", "enum": ["recharge", "gift_sent", "gift_received", "withdrawal", "withdrawal_refund", "reward", "agency_transfer", "diamond_exchange"] },
         "direction": { "type": "string", "enum": ["credit", "debit"] },
         "currency": { "type": "string", "enum": ["coins", "diamonds"] },
         "walletType": { "type": "string", "enum": ["gifting", "earnings"] },
@@ -1233,6 +1233,154 @@
         "createdAtMs": { "type": "number" }
       },
       "required": ["id", "operatorUid", "operatorEmail", "usersReset", "badgeStatsReset", "leaderboardsCleared", "agenciesReset", "status", "createdAt", "createdAtMs"]
+    },
+    "UserKyc": {
+      "title": "UserKyc",
+      "description": "User KYC identity verification submission and Super Admin approval status",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "fullLegalName": { "type": "string", "maxLength": 120 },
+        "cnicNumber": { "type": "string", "maxLength": 24 },
+        "maskedCnic": { "type": "string", "maxLength": 24 },
+        "frontDocKey": { "type": "string", "maxLength": 300 },
+        "backDocKey": { "type": "string", "maxLength": 300 },
+        "selfieDocKey": { "type": "string", "maxLength": 300 },
+        "status": { "type": "string", "enum": ["not_verified", "pending", "approved", "rejected", "resubmission_required"] },
+        "submissionCount": { "type": "number" },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "submittedAtMs": { "type": "number" },
+        "reviewedBy": { "type": "string", "maxLength": 128 },
+        "reviewedByEmail": { "type": "string", "maxLength": 128 },
+        "reviewedAt": { "type": "string", "format": "date-time" },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["userId", "requestId", "fullLegalName", "cnicNumber", "maskedCnic", "frontDocKey", "backDocKey", "selfieDocKey", "status", "submittedAt", "submittedAtMs", "updatedAt", "updatedAtMs"]
+    },
+    "KycDocument": {
+      "title": "KycDocument",
+      "description": "Private KYC document metadata referencing non-public server storage",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "docType": { "type": "string", "enum": ["cnic_front", "cnic_back", "selfie"] },
+        "docKey": { "type": "string", "maxLength": 300 },
+        "fileName": { "type": "string", "maxLength": 180 },
+        "mimeType": { "type": "string", "maxLength": 64 },
+        "sizeBytes": { "type": "number" },
+        "uploadedAt": { "type": "string", "format": "date-time" },
+        "uploadedAtMs": { "type": "number" }
+      },
+      "required": ["id", "userId", "requestId", "docType", "docKey", "fileName", "mimeType", "sizeBytes", "uploadedAt", "uploadedAtMs"]
+    },
+    "KycReview": {
+      "title": "KycReview",
+      "description": "Immutable KYC verification status history and Super Admin review audit trail",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["submitted", "approved", "rejected", "resubmission_required", "revoked"] },
+        "previousStatus": { "type": "string", "maxLength": 40 },
+        "newStatus": { "type": "string", "maxLength": 40 },
+        "reason": { "type": "string", "maxLength": 500 },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorEmail": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["user", "super_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "userId", "requestId", "action", "previousStatus", "newStatus", "actorUid", "actorRole", "createdAt", "createdAtMs"]
+    },
+    "WithdrawalRequest": {
+      "title": "WithdrawalRequest",
+      "description": "KYC-gated user withdrawal request with reserved diamond balance and Super Admin payout lifecycle",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "kycStatusAtRequest": { "type": "string", "enum": ["approved"] },
+        "amountDiamonds": { "type": "number" },
+        "amountPkr": { "type": "number" },
+        "ratePkrPerDiamond": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["jazzcash", "easypaisa", "bank_transfer"] },
+        "accountTitle": { "type": "string", "maxLength": 120 },
+        "accountNumber": { "type": "string", "maxLength": 64 },
+        "maskedAccountNumber": { "type": "string", "maxLength": 64 },
+        "bankName": { "type": "string", "maxLength": 120 },
+        "status": { "type": "string", "enum": ["pending", "approved", "rejected", "processing", "paid", "failed", "cancelled"] },
+        "paymentReference": { "type": "string", "maxLength": 160 },
+        "rejectionReason": { "type": "string", "maxLength": 500 },
+        "failureReason": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtMs": { "type": "number" }
+      },
+      "required": ["id", "userId", "kycStatusAtRequest", "amountDiamonds", "amountPkr", "paymentMethod", "accountTitle", "accountNumber", "maskedAccountNumber", "status", "createdAt", "createdAtMs", "updatedAt", "updatedAtMs"]
+    },
+    "WithdrawalPayment": {
+      "title": "WithdrawalPayment",
+      "description": "Immutable payout settlement record created when Super Admin marks a withdrawal as PAID",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "amountDiamonds": { "type": "number" },
+        "amountPkr": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["jazzcash", "easypaisa", "bank_transfer"] },
+        "paymentReference": { "type": "string", "maxLength": 160 },
+        "paidByUid": { "type": "string", "maxLength": 128 },
+        "paidByEmail": { "type": "string", "maxLength": 128 },
+        "paidAt": { "type": "string", "format": "date-time" },
+        "paidAtMs": { "type": "number" }
+      },
+      "required": ["id", "requestId", "userId", "amountDiamonds", "amountPkr", "paymentMethod", "paymentReference", "paidByUid", "paidByEmail", "paidAt", "paidAtMs"]
+    },
+    "WithdrawalAuditLog": {
+      "title": "WithdrawalAuditLog",
+      "description": "Immutable lifecycle audit log for every withdrawal submission, cancellation, approval, rejection, payout, or failure",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "requestId": { "type": "string", "maxLength": 128 },
+        "userId": { "type": "string", "maxLength": 128 },
+        "action": { "type": "string", "enum": ["submitted", "approved", "rejected", "processing", "paid", "failed", "cancelled"] },
+        "previousStatus": { "type": "string", "maxLength": 40 },
+        "newStatus": { "type": "string", "maxLength": 40 },
+        "amountDiamonds": { "type": "number" },
+        "amountPkr": { "type": "number" },
+        "actorUid": { "type": "string", "maxLength": 128 },
+        "actorRole": { "type": "string", "enum": ["user", "super_admin"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "requestId", "userId", "action", "previousStatus", "newStatus", "amountDiamonds", "amountPkr", "actorUid", "actorRole", "createdAt", "createdAtMs"]
+    },
+    "AdminActivityLog": {
+      "title": "AdminActivityLog",
+      "description": "Immutable Super Admin activity log for KYC reviews and withdrawal processing actions",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "maxLength": 128 },
+        "module": { "type": "string", "enum": ["kyc", "withdrawal", "settings", "moderation"] },
+        "action": { "type": "string", "maxLength": 80 },
+        "targetUid": { "type": "string", "maxLength": 128 },
+        "targetRequestId": { "type": "string", "maxLength": 128 },
+        "adminUid": { "type": "string", "maxLength": 128 },
+        "adminEmail": { "type": "string", "maxLength": 128 },
+        "summary": { "type": "string", "maxLength": 500 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "createdAtMs": { "type": "number" }
+      },
+      "required": ["id", "module", "action", "adminUid", "adminEmail", "summary", "createdAt", "createdAtMs"]
     }
   },
   "firestore": {
@@ -1439,6 +1587,34 @@
     "/factoryResetLogs/{logId}": {
       "schema": "FactoryResetLog",
       "description": "Immutable audit log for master-admin Set to Zero resets (restricted strictly to saifkhokhar657@gmail.com)"
+    },
+    "/user_kyc/{userId}": {
+      "schema": "UserKyc",
+      "description": "Per-user KYC verification record and official status"
+    },
+    "/kyc_documents/{docId}": {
+      "schema": "KycDocument",
+      "description": "Private KYC document metadata referencing protected server-side storage"
+    },
+    "/kyc_reviews/{reviewId}": {
+      "schema": "KycReview",
+      "description": "Immutable KYC verification submission and Super Admin review history"
+    },
+    "/withdrawal_requests/{requestId}": {
+      "schema": "WithdrawalRequest",
+      "description": "KYC-restricted withdrawal requests with reserved balance tracking"
+    },
+    "/withdrawal_payments/{paymentId}": {
+      "schema": "WithdrawalPayment",
+      "description": "Immutable payout settlement records created by Super Admin"
+    },
+    "/withdrawal_audit_logs/{logId}": {
+      "schema": "WithdrawalAuditLog",
+      "description": "Immutable audit trail of all withdrawal state transitions"
+    },
+    "/admin_activity_logs/{logId}": {
+      "schema": "AdminActivityLog",
+      "description": "Immutable Super Admin activity log for KYC and withdrawal management"
     }
   }
 }

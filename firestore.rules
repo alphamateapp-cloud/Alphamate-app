@@ -132,7 +132,9 @@ service cloud.firestore {
         'partySuspendedUntil', 'partyExpiresAt', 'partyRestrictionMessage', 'partyRestrictedBy',
         'moderation', 'restrictions', 'warnings', 'latestWarning', 'activeWarning',
         'lastAdminAction', 'adminActions',
-        'isVerified', 'blueTick', 'hasBlueTick', 'verificationStatus',
+        'isVerified', 'blueTick', 'hasBlueTick', 'greenTick', 'isAccountVerified', 'accountVerified', 'verificationStatus',
+        'kycStatus', 'kycVerified', 'kycBadgeActive', 'kycRequestId', 'kycApprovedAt', 'kycApprovedBy', 'kycRejectionReason',
+        'totalWithdrawnDiamonds', 'totalWithdrawnPkr',
         'deviceId', 'deviceFingerprint', 'deviceModel', 'deviceBrand', 'androidVersion', 'appVersion', 'platform', 'ipAddress', 'lastIp', 'lastSeenAt', 'lastSeenAtMs', 'lastLoginAt', 'lastKnownLocation',
         'verificationReason', 'verificationUpdatedAt', 'verificationUpdatedBy',
         'verifiedBy', 'verifiedAt',
@@ -163,6 +165,8 @@ service cloud.firestore {
         'moderation', 'restrictions', 'warnings', 'latestWarning', 'activeWarning',
         'lastAdminAction', 'adminActions',
         'blueTick', 'hasBlueTick', 'verificationStatus',
+        'kycVerified', 'kycBadgeActive', 'kycApprovedAt', 'kycApprovedBy', 'kycRejectionReason',
+        'totalWithdrawnDiamonds', 'totalWithdrawnPkr',
         'deviceId', 'deviceFingerprint', 'deviceModel', 'deviceBrand', 'androidVersion', 'appVersion', 'platform', 'ipAddress', 'lastIp', 'lastSeenAt', 'lastSeenAtMs', 'lastLoginAt', 'lastKnownLocation',
         'verificationReason', 'verificationUpdatedAt', 'verificationUpdatedBy',
         'verifiedBy', 'verifiedAt',
@@ -176,6 +180,9 @@ service cloud.firestore {
     function isClientAllowedUserCreate(data) {
       return !data.keys().hasAny(adminProtectedUserFieldsExceptIsVerified())
         && (!('isVerified' in data) || data.isVerified == false)
+        && (!('greenTick' in data) || data.greenTick == false)
+        && (!('isAccountVerified' in data) || data.isAccountVerified == false)
+        && (!('kycStatus' in data) || data.kycStatus == 'not_verified')
         && (!('accountStatus' in data) || data.accountStatus in ['active', 'deactivated', 'pending_deletion']);
     }
 
@@ -364,7 +371,7 @@ service cloud.firestore {
         ])
         && isNonEmptyString(data.id, 1, 128)
         && data.userId == userId
-        && data.type in ['recharge', 'gift_sent', 'gift_received', 'withdrawal', 'reward', 'agency_transfer', 'diamond_exchange']
+        && data.type in ['recharge', 'gift_sent', 'gift_received', 'withdrawal', 'withdrawal_refund', 'reward', 'agency_transfer', 'diamond_exchange']
         && data.direction in ['credit', 'debit']
         && data.currency in ['coins', 'diamonds']
         && data.walletType in ['gifting', 'earnings']
@@ -387,9 +394,192 @@ service cloud.firestore {
         && (!('quantity' in data) || (data.quantity is number && data.quantity >= 1 && data.quantity <= 9999))
         && (!('referenceId' in data) || (data.referenceId is string && data.referenceId.size() <= 128))
         && isNonEmptyString(data.title, 1, 240)
-        && data.status in ['completed', 'pending', 'rejected']
+        && data.status in ['completed', 'pending', 'approved', 'processing', 'paid', 'rejected', 'failed', 'cancelled']
         && data.createdAt is string && data.createdAt.size() <= 64
         && data.createdAtMs is number;
+    }
+
+    // Cryptographic check that the requesting user has Super Admin-approved KYC
+    function isCallerKycApproved() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/user_kyc/$(request.auth.uid))
+        && get(/databases/$(database)/documents/user_kyc/$(request.auth.uid)).data.status == 'approved';
+    }
+
+    function isValidUserKycSubmit(data, userId) {
+      return data.keys().hasAll([
+          'userId', 'requestId', 'fullLegalName', 'cnicNumber', 'maskedCnic',
+          'frontDocKey', 'backDocKey', 'selfieDocKey', 'status', 'submissionCount',
+          'submittedAt', 'submittedAtMs', 'updatedAt', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'userId', 'requestId', 'username', 'uniqueId', 'displayName', 'avatar', 'email',
+          'fullLegalName', 'cnicNumber', 'maskedCnic', 'dateOfBirth', 'city', 'address', 'phoneNumber',
+          'frontDocKey', 'backDocKey', 'selfieDocKey', 'status', 'submissionCount',
+          'submittedAt', 'submittedAtMs', 'targetReviewHours',
+          'reviewedBy', 'reviewedByEmail', 'reviewedAt', 'reviewedAtMs',
+          'rejectionReason', 'adminNotes', 'updatedAt', 'updatedAtMs'
+        ])
+        && data.userId == userId
+        && isNonEmptyString(data.requestId, 4, 128)
+        && isNonEmptyString(data.fullLegalName, 3, 120)
+        && data.cnicNumber is string && data.cnicNumber.matches('^[0-9]{5}-[0-9]{7}-[0-9]{1}$')
+        && isNonEmptyString(data.maskedCnic, 5, 24)
+        && isNonEmptyString(data.frontDocKey, 5, 300)
+        && isNonEmptyString(data.backDocKey, 5, 300)
+        && isNonEmptyString(data.selfieDocKey, 5, 300)
+        && data.status == 'pending'
+        && data.submissionCount is number && data.submissionCount >= 1 && data.submissionCount <= 50
+        && data.submittedAt is string && data.submittedAt.size() <= 64
+        && data.submittedAtMs is number && data.submittedAtMs > 0
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.updatedAtMs is number && data.updatedAtMs > 0
+        && (!('dateOfBirth' in data) || (data.dateOfBirth is string && data.dateOfBirth.size() <= 32))
+        && (!('city' in data) || (data.city is string && data.city.size() <= 80))
+        && (!('address' in data) || (data.address is string && data.address.size() <= 240))
+        && (!('phoneNumber' in data) || (data.phoneNumber is string && data.phoneNumber.size() <= 32));
+    }
+
+    function isValidKycDocumentRecord(data, docId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'requestId', 'docType', 'docKey', 'fileName', 'mimeType', 'sizeBytes', 'uploadedAt', 'uploadedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'requestId', 'docType', 'docKey', 'fileName', 'mimeType', 'sizeBytes', 'uploadedAt', 'uploadedAtMs'
+        ])
+        && data.id == docId
+        && isNonEmptyString(data.userId, 1, 128)
+        && isNonEmptyString(data.requestId, 4, 128)
+        && data.docType in ['cnic_front', 'cnic_back', 'selfie']
+        && isNonEmptyString(data.docKey, 5, 300)
+        && isNonEmptyString(data.fileName, 3, 180)
+        && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
+        && data.sizeBytes is number && data.sizeBytes >= 1024 && data.sizeBytes <= 8388608
+        && data.uploadedAt is string && data.uploadedAt.size() <= 64
+        && data.uploadedAtMs is number && data.uploadedAtMs > 0;
+    }
+
+    function isValidKycReviewRecord(data, reviewId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'requestId', 'action', 'previousStatus', 'newStatus', 'actorUid', 'actorRole', 'createdAt', 'createdAtMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'requestId', 'action', 'previousStatus', 'newStatus',
+          'reason', 'actorUid', 'actorEmail', 'actorRole', 'createdAt', 'createdAtMs'
+        ])
+        && data.id == reviewId
+        && isNonEmptyString(data.userId, 1, 128)
+        && isNonEmptyString(data.requestId, 4, 128)
+        && data.action in ['submitted', 'approved', 'rejected', 'resubmission_required', 'revoked']
+        && data.previousStatus in ['not_verified', 'pending', 'approved', 'rejected', 'resubmission_required']
+        && data.newStatus in ['not_verified', 'pending', 'approved', 'rejected', 'resubmission_required']
+        && isNonEmptyString(data.actorUid, 1, 128)
+        && data.actorRole in ['user', 'super_admin']
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && (!('actorEmail' in data) || (data.actorEmail is string && data.actorEmail.size() <= 128))
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.createdAtMs is number && data.createdAtMs > 0;
+    }
+
+    function isValidWithdrawalRequestCreate(data, requestId) {
+      return data.keys().hasAll([
+          'id', 'userId', 'kycStatusAtRequest', 'amountDiamonds', 'amountPkr', 'ratePkrPerDiamond',
+          'paymentMethod', 'accountTitle', 'accountNumber', 'maskedAccountNumber', 'status',
+          'createdAt', 'createdAtMs', 'updatedAt', 'updatedAtMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'userId', 'username', 'uniqueId', 'displayName', 'avatar', 'email',
+          'kycStatusAtRequest', 'amountDiamonds', 'amountPkr', 'ratePkrPerDiamond',
+          'paymentMethod', 'accountTitle', 'accountNumber', 'maskedAccountNumber', 'bankName',
+          'status', 'rejectionReason', 'failureReason', 'paymentReference', 'adminNotes',
+          'reviewedBy', 'reviewedByEmail', 'reviewedAt', 'reviewedAtMs',
+          'paidAt', 'paidAtMs', 'cancelledAt', 'cancelledAtMs',
+          'createdAt', 'createdAtMs', 'updatedAt', 'updatedAtMs'
+        ])
+        && data.id == requestId
+        && data.kycStatusAtRequest == 'approved'
+        && data.amountDiamonds is number && data.amountDiamonds >= 400 && data.amountDiamonds <= 2000000
+        && data.amountPkr is number && data.amountPkr >= 1000 && data.amountPkr <= 5000000
+        && data.ratePkrPerDiamond is number && data.ratePkrPerDiamond == 2.5
+        && data.paymentMethod in ['jazzcash', 'easypaisa', 'bank_transfer']
+        && isNonEmptyString(data.accountTitle, 2, 120)
+        && isNonEmptyString(data.accountNumber, 6, 64)
+        && isNonEmptyString(data.maskedAccountNumber, 4, 64)
+        && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 120))
+        && data.status == 'pending'
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.createdAtMs is number && data.createdAtMs > 0
+        && data.updatedAt is string && data.updatedAt.size() <= 64
+        && data.updatedAtMs is number && data.updatedAtMs > 0;
+    }
+
+    function isValidWithdrawalPayment(data, paymentId) {
+      return data.keys().hasAll([
+          'id', 'requestId', 'userId', 'amountDiamonds', 'amountPkr',
+          'paymentMethod', 'accountTitle', 'maskedAccountNumber',
+          'paymentReference', 'paidByUid', 'paidByEmail', 'paidAt', 'paidAtMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'requestId', 'userId', 'username', 'displayName',
+          'amountDiamonds', 'amountPkr', 'paymentMethod', 'accountTitle',
+          'maskedAccountNumber', 'bankName', 'paymentReference',
+          'paidByUid', 'paidByEmail', 'notes', 'paidAt', 'paidAtMs'
+        ])
+        && data.id == paymentId
+        && isNonEmptyString(data.requestId, 4, 128)
+        && isNonEmptyString(data.userId, 1, 128)
+        && data.amountDiamonds is number && data.amountDiamonds >= 400
+        && data.amountPkr is number && data.amountPkr >= 1000
+        && data.paymentMethod in ['jazzcash', 'easypaisa', 'bank_transfer']
+        && isNonEmptyString(data.paymentReference, 3, 160)
+        && isNonEmptyString(data.paidByUid, 1, 128)
+        && isNonEmptyString(data.paidByEmail, 3, 128)
+        && data.paidAt is string && data.paidAt.size() <= 64
+        && data.paidAtMs is number && data.paidAtMs > 0;
+    }
+
+    function isValidWithdrawalAuditLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'requestId', 'userId', 'action', 'previousStatus', 'newStatus',
+          'amountDiamonds', 'amountPkr', 'actorUid', 'actorRole', 'createdAt', 'createdAtMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'requestId', 'userId', 'action', 'previousStatus', 'newStatus',
+          'amountDiamonds', 'amountPkr', 'actorUid', 'actorEmail', 'actorRole',
+          'reason', 'paymentReference', 'createdAt', 'createdAtMs'
+        ])
+        && data.id == logId
+        && isNonEmptyString(data.requestId, 4, 128)
+        && isNonEmptyString(data.userId, 1, 128)
+        && data.action in ['submitted', 'approved', 'rejected', 'processing', 'paid', 'failed', 'cancelled']
+        && isNonEmptyString(data.previousStatus, 1, 40)
+        && data.newStatus in ['pending', 'approved', 'rejected', 'processing', 'paid', 'failed', 'cancelled']
+        && data.amountDiamonds is number && data.amountDiamonds >= 0
+        && data.amountPkr is number && data.amountPkr >= 0
+        && isNonEmptyString(data.actorUid, 1, 128)
+        && data.actorRole in ['user', 'super_admin']
+        && (!('reason' in data) || (data.reason is string && data.reason.size() <= 500))
+        && (!('paymentReference' in data) || (data.paymentReference is string && data.paymentReference.size() <= 160))
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.createdAtMs is number && data.createdAtMs > 0;
+    }
+
+    function isValidAdminActivityLog(data, logId) {
+      return data.keys().hasAll([
+          'id', 'module', 'action', 'adminUid', 'adminEmail', 'summary', 'createdAt', 'createdAtMs'
+        ])
+        && data.keys().hasOnly([
+          'id', 'module', 'action', 'targetUid', 'targetRequestId',
+          'adminUid', 'adminEmail', 'summary', 'reason', 'metadata', 'createdAt', 'createdAtMs'
+        ])
+        && data.id == logId
+        && data.module in ['kyc', 'withdrawal', 'settings', 'moderation']
+        && isNonEmptyString(data.action, 2, 80)
+        && data.adminUid == request.auth.uid
+        && isNonEmptyString(data.adminEmail, 3, 128)
+        && isNonEmptyString(data.summary, 3, 500)
+        && data.createdAt is string && data.createdAt.size() <= 64
+        && data.createdAtMs is number && data.createdAtMs > 0;
     }
 
     function isValidLeaderboardEntry(data, userId, monthKey) {
@@ -569,14 +759,40 @@ service cloud.firestore {
           && request.resource.data.diamonds == 0
           && request.resource.data.level == 0
           && request.resource.data.vipTier == 0
+        )
+        || (
+          // Super Admin KYC Verification status & official KYC-only Verified Badge synchronization
+          isInAppSuperAdmin()
+          && isValidId(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'kycStatus', 'kycVerified', 'kycBadgeActive', 'kycRequestId',
+            'kycApprovedAt', 'kycApprovedBy', 'kycRejectionReason',
+            'isVerified', 'blueTick', 'hasBlueTick', 'greenTick', 'isAccountVerified',
+            'verificationStatus', 'verificationUpdatedAt', 'verificationReason', 'updatedAt'
+          ])
+          && request.resource.data.kycStatus in ['not_verified', 'pending', 'approved', 'rejected', 'resubmission_required']
+          && request.resource.data.kycVerified is bool
+          && request.resource.data.kycBadgeActive is bool
+        )
+        || (
+          // Super Admin Withdrawal financial reconciliation (release/refund heldDiamonds or record paid total)
+          isInAppSuperAdmin()
+          && isValidId(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'diamonds', 'heldDiamonds', 'totalWithdrawnDiamonds', 'totalWithdrawnPkr', 'updatedAt'
+          ])
+          && (!('diamonds' in request.resource.data) || (request.resource.data.diamonds is number && request.resource.data.diamonds >= 0))
+          && (!('heldDiamonds' in request.resource.data) || (request.resource.data.heldDiamonds is number && request.resource.data.heldDiamonds >= 0))
+          && (!('totalWithdrawnDiamonds' in request.resource.data) || (request.resource.data.totalWithdrawnDiamonds is number && request.resource.data.totalWithdrawnDiamonds >= 0))
+          && (!('totalWithdrawnPkr' in request.resource.data) || (request.resource.data.totalWithdrawnPkr is number && request.resource.data.totalWithdrawnPkr >= 0))
         );
       allow read, write: if isAdmin();
       allow delete: if isAdmin();
 
       // Immutable per-user wallet transaction history (Gifting Coins & 60% Gift Earnings)
       match /walletTransactions/{txId} {
-        allow get: if isValidId(userId) && isValidId(txId) && (isOwner(userId) || isOfficialAdmin());
-        allow list: if isOwner(userId) || isOfficialAdmin();
+        allow get: if isValidId(userId) && isValidId(txId) && (isOwner(userId) || isOfficialAdmin() || isInAppSuperAdmin());
+        allow list: if isOwner(userId) || isOfficialAdmin() || isInAppSuperAdmin();
         allow create: if isSignedIn()
           && isValidId(userId)
           && isValidId(txId)
@@ -584,6 +800,7 @@ service cloud.firestore {
           && request.resource.data.id == txId
           && (
             isOfficialAdmin()
+            || isInAppSuperAdmin()
             || isOwner(userId)
             || (
               // Atomic recipient wallet credit from an Official Agency coin transfer
@@ -606,19 +823,24 @@ service cloud.firestore {
               && request.resource.data.amount == getAfter(/databases/$(database)/documents/giftTransactions/$(txId)).data.hostDiamonds
             )
           );
+        allow update: if (isAdmin() || isInAppSuperAdmin())
+          && isValidId(userId)
+          && isValidId(txId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['status', 'title', 'referenceId']);
         allow read, write: if isAdmin();
-        allow update, delete: if isAdmin();
+        allow delete: if isAdmin();
       }
 
-      // Per-user real-time notifications inbox (includes Official Admin Action notifications)
+      // Per-user real-time notifications inbox (includes Official Admin, KYC & Withdrawal individual notifications)
       match /notifications/{notificationId} {
-        allow get: if isValidId(userId) && isValidId(notificationId) && (isOwner(userId) || isOfficialAdmin());
-        allow list: if isOwner(userId) || isOfficialAdmin();
+        allow get: if isValidId(userId) && isValidId(notificationId) && (isOwner(userId) || isOfficialAdmin() || isInAppSuperAdmin());
+        allow list: if isOwner(userId) || isOfficialAdmin() || isInAppSuperAdmin();
         allow create: if isSignedIn()
           && isValidId(userId)
           && isValidId(notificationId)
           && (
             isOfficialAdmin()
+            || isInAppSuperAdmin()
             || (
               request.resource.data.senderId == request.auth.uid
               && request.resource.data.recipientId == userId
@@ -629,6 +851,7 @@ service cloud.firestore {
           && isValidId(notificationId)
           && (
             isOfficialAdmin()
+            || isInAppSuperAdmin()
             || (
               isOwner(userId)
               && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['isRead', 'readAt', 'acknowledged', 'acknowledgedAt'])
@@ -2774,6 +2997,156 @@ service cloud.firestore {
         && request.resource.data.status in ['completed', 'partial_error']
         && request.resource.data.createdAt is string && request.resource.data.createdAt.size() <= 64
         && request.resource.data.createdAtMs is number && request.resource.data.createdAtMs > 0;
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // OFFICIAL KYC VERIFICATION SYSTEM (Private User Docs + Super Admin Review)
+    // =========================================================================
+    match /user_kyc/{userId} {
+      allow get: if isValidId(userId) && (isOwner(userId) || isAdmin() || isInAppSuperAdmin());
+      allow list: if isAdmin() || isInAppSuperAdmin();
+      allow create: if isOwner(userId)
+        && isValidId(userId)
+        && isValidUserKycSubmit(request.resource.data, userId);
+      allow update: if isValidId(userId) && (
+        (
+          // Owner may ONLY resubmit when previously rejected, resubmission_required, or not_verified
+          isOwner(userId)
+          && resource.data.status in ['not_verified', 'rejected', 'resubmission_required']
+          && isValidUserKycSubmit(request.resource.data, userId)
+        )
+        || (
+          // Only Super Admin can approve, reject, request resubmission, or revoke KYC
+          (isAdmin() || isInAppSuperAdmin())
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.status in ['not_verified', 'pending', 'approved', 'rejected', 'resubmission_required']
+          && request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64
+          && request.resource.data.updatedAtMs is number
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /kyc_documents/{docId} {
+      allow get: if isValidId(docId) && (
+        isAdmin() || isInAppSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || isInAppSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(docId)
+        && request.resource.data.userId == request.auth.uid
+        && isValidKycDocumentRecord(request.resource.data, docId);
+      allow update: if isAdmin() || isInAppSuperAdmin();
+      allow delete: if false;
+    }
+
+    match /kyc_reviews/{reviewId} {
+      allow get: if isValidId(reviewId) && (
+        isAdmin() || isInAppSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || isInAppSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(reviewId)
+        && isValidKycReviewRecord(request.resource.data, reviewId)
+        && (
+          isAdmin() || isInAppSuperAdmin()
+          || (
+            request.resource.data.userId == request.auth.uid
+            && request.resource.data.actorUid == request.auth.uid
+            && request.resource.data.actorRole == 'user'
+            && request.resource.data.action == 'submitted'
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    // =========================================================================
+    // MANDATORY KYC-GATED WITHDRAWAL SYSTEM & IMMUTABLE FINANCIAL AUDIT LEDGER
+    // =========================================================================
+    match /withdrawal_requests/{requestId} {
+      allow get: if isValidId(requestId) && (
+        isAdmin() || isInAppSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || isInAppSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(requestId)
+        && request.resource.data.userId == request.auth.uid
+        && isCallerKycApproved()
+        && isValidWithdrawalRequestCreate(request.resource.data, requestId);
+      allow update: if isValidId(requestId) && (
+        (
+          // Owner may ONLY cancel their own PENDING withdrawal request
+          isSignedIn()
+          && resource.data.userId == request.auth.uid
+          && resource.data.status == 'pending'
+          && request.resource.data.status == 'cancelled'
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'status', 'cancelledAt', 'cancelledAtMs', 'updatedAt', 'updatedAtMs'
+          ])
+          && request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64
+          && request.resource.data.updatedAtMs is number
+        )
+        || (
+          // Super Admin lifecycle transitions (approve, reject, processing, paid, failed)
+          (isAdmin() || isInAppSuperAdmin())
+          && request.resource.data.userId == resource.data.userId
+          && request.resource.data.amountDiamonds == resource.data.amountDiamonds
+          && request.resource.data.amountPkr == resource.data.amountPkr
+          && request.resource.data.status in ['pending', 'approved', 'rejected', 'processing', 'paid', 'failed', 'cancelled']
+          && request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64
+          && request.resource.data.updatedAtMs is number
+        )
+      );
+      allow delete: if false;
+    }
+
+    match /withdrawal_payments/{paymentId} {
+      allow get: if isValidId(paymentId) && (
+        isAdmin() || isInAppSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || isInAppSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if (isAdmin() || isInAppSuperAdmin())
+        && isValidId(paymentId)
+        && isValidWithdrawalPayment(request.resource.data, paymentId);
+      allow update, delete: if false;
+    }
+
+    match /withdrawal_audit_logs/{logId} {
+      allow get: if isValidId(logId) && (
+        isAdmin() || isInAppSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid)
+      );
+      allow list: if isAdmin() || isInAppSuperAdmin()
+        || (isSignedIn() && resource.data.userId == request.auth.uid);
+      allow create: if isSignedIn()
+        && isValidId(logId)
+        && isValidWithdrawalAuditLog(request.resource.data, logId)
+        && (
+          isAdmin() || isInAppSuperAdmin()
+          || (
+            request.resource.data.userId == request.auth.uid
+            && request.resource.data.actorUid == request.auth.uid
+            && request.resource.data.actorRole == 'user'
+            && request.resource.data.action in ['submitted', 'cancelled']
+          )
+        );
+      allow update, delete: if false;
+    }
+
+    match /admin_activity_logs/{logId} {
+      allow get, list: if isAdmin() || isInAppSuperAdmin();
+      allow create: if (isAdmin() || isInAppSuperAdmin())
+        && isValidId(logId)
+        && isValidAdminActivityLog(request.resource.data, logId);
       allow update, delete: if false;
     }
   }

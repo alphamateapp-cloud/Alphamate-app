@@ -7555,7 +7555,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                 vipTier: 6,
                 coins: 24000,
                 diamonds: 9800,
-                isVerified: true,
+                isVerified: false,
               },
               seats: [
                 { seatIndex: 0, user: null, isMuted: false, isSpeaking: true, receivedCoins: 500 },

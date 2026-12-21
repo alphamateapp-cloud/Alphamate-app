@@ -8,9 +8,9 @@ import {
   MIN_WITHDRAWAL_DIAMONDS,
   MIN_WITHDRAWAL_PKR,
   MIN_EXCHANGE_DIAMONDS,
-  USD_TO_PKR_REFERENCE_RATE,
   calculateCoinPricePkr,
   calculateDiamondValuePkr,
+  calculateDiamondsFromPkr,
   formatPkr,
 } from '../utils/numberFormat';
 import {
@@ -18,6 +18,15 @@ import {
   subscribeToMyCoinPurchaseOrders,
   type CoinPurchaseOrderRecord,
 } from '../services/firebase';
+import {
+  cancelMyPendingWithdrawal,
+  getWithdrawalStatusMeta,
+  submitWithdrawalRequest,
+  KYC_REQUIRED_WITHDRAWAL_MESSAGE,
+  WITHDRAWAL_METHOD_LABELS,
+} from '../services/withdrawalService';
+import { getKycStatusMeta } from '../services/kycService';
+import type { WithdrawalMethod } from '../types';
 import {
   ArrowLeft,
   Coins,
@@ -45,20 +54,40 @@ export const WalletScreen: React.FC = () => {
     diamonds,
     heldDiamonds,
     transactions,
-    withdrawDiamonds,
+    syncWalletHoldState,
     exchangeDiamondsToCoins,
     navigateBack,
     setCurrentScreen,
     officialCoinSellerProfiles,
     currentUser,
+    userKyc,
+    myWithdrawals,
+    walletInitialTab,
     giftTransactions,
     simulateDemoHostGift,
     refreshScope,
   } = useApp();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
-  const [activeTab, setActiveTab] = useState<'recharge' | 'withdraw' | 'exchange' | 'history'>('recharge');
+  const [activeTab, setActiveTab] = useState<'recharge' | 'withdraw' | 'exchange' | 'history'>(() => {
+    if (walletInitialTab === 'withdraw' || walletInitialTab === 'exchange' || walletInitialTab === 'history') {
+      return walletInitialTab;
+    }
+    return 'recharge';
+  });
   const [historyFilter, setHistoryFilter] = useState<'all' | 'recharge' | 'withdrawal' | 'reward' | 'gift_received'>('all');
+
+  useEffect(() => {
+    if (walletInitialTab === 'withdraw' || walletInitialTab === 'exchange' || walletInitialTab === 'history') {
+      setActiveTab(walletInitialTab);
+    } else if (walletInitialTab === 'gifting' || walletInitialTab === 'earnings') {
+      setActiveTab('recharge');
+    }
+  }, [walletInitialTab]);
+
+  const effectiveKycStatus = userKyc?.status || currentUser.kycStatus || 'not_verified';
+  const isKycApproved = effectiveKycStatus === 'approved';
+  const kycStatusMeta = getKycStatusMeta(effectiveKycStatus);
 
   // PKR Coin Purchase state (Official unified rate: Rs. 2.50 per coin)
   const [selectedPackage, setSelectedPackage] = useState<{
@@ -92,13 +121,14 @@ export const WalletScreen: React.FC = () => {
 
   // Withdrawal state (Unified Rs. 2.50 PKR per Diamond; minimum 400 Diamonds = Rs. 1,000 PKR)
   const [withdrawDiamondsAmount, setWithdrawDiamondsAmount] = useState<number>(MIN_WITHDRAWAL_DIAMONDS);
-  const [withdrawMethod, setWithdrawMethod] = useState<'JazzCash' | 'EasyPaisa' | 'Bank' | 'USDT'>('JazzCash');
+  const [withdrawMethod, setWithdrawMethod] = useState<'JazzCash' | 'EasyPaisa' | 'Bank'>('JazzCash');
   const [accountTitle, setAccountTitle] = useState('');
   const [accountNumber, setAccountNumber] = useState('');
   const [bankName, setBankName] = useState('Meezan Bank Limited');
   const [customBankName, setCustomBankName] = useState('');
   const [branchCity, setBranchCity] = useState('');
   const [isProcessingWithdraw, setIsProcessingWithdraw] = useState(false);
+  const [cancellingWithdrawId, setCancellingWithdrawId] = useState<string | null>(null);
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
   const [withdrawSuccess, setWithdrawSuccess] = useState<string | null>(null);
 
@@ -152,23 +182,32 @@ export const WalletScreen: React.FC = () => {
     'Other / Custom Bank',
   ];
 
-  // Unified Rs. 2.50 PKR valuation across Coins & Diamonds
+  // Active Pending Withdrawals from real Firestore withdrawal_requests
+  const activePendingWithdrawals = myWithdrawals.filter((w) =>
+    ['pending', 'approved', 'processing'].includes(w.status)
+  );
+  const pendingWithdrawalsDiamonds = activePendingWithdrawals.reduce(
+    (sum, w) => sum + Math.max(0, Math.floor(Number(w.amountDiamonds || 0))),
+    0
+  );
+  const effectiveHeldDiamonds = Math.max(
+    Math.max(0, Math.floor(Number(heldDiamonds || 0))),
+    pendingWithdrawalsDiamonds
+  );
+
+  // Unified Rs. 2.50 PKR valuation across Coins & Diamonds (1,000 Diamonds = Rs. 2,500 PKR)
   const coinsPkrValue = calculateCoinPricePkr(coins);
   const diamondsPkrValue = calculateDiamondValuePkr(diamonds);
-  const heldDiamondsPkrValue = calculateDiamondValuePkr(heldDiamonds || 0);
+  const heldDiamondsPkrValue = calculateDiamondValuePkr(effectiveHeldDiamonds);
+  const totalEarningsDiamonds = Math.max(0, diamonds) + effectiveHeldDiamonds;
+  const totalEarningsPkrValue = calculateDiamondValuePkr(totalEarningsDiamonds);
 
   const isEligibleForWithdraw = diamonds >= MIN_WITHDRAWAL_DIAMONDS;
   const safeWithdrawDiamonds = Math.max(0, Math.floor(Number(withdrawDiamondsAmount) || 0));
   const estimatedPkrPayout = calculateDiamondValuePkr(safeWithdrawDiamonds);
-  const estimatedUsdtPayout = (estimatedPkrPayout / USD_TO_PKR_REFERENCE_RATE).toFixed(2);
 
   const safeExchangeAmount = Math.max(0, Math.floor(Number(exchangeAmount) || 0));
   const exchangePkrValue = calculateDiamondValuePkr(safeExchangeAmount);
-
-  // Active Pending Withdrawals
-  const pendingWithdrawals = transactions.filter(
-    (tx) => tx.type === 'withdrawal' && tx.status === 'pending'
-  );
 
   const handleCheckout = () => {
     setPurchaseError(null);
@@ -236,10 +275,15 @@ export const WalletScreen: React.FC = () => {
   const hasApprovedCoinSellers = officialCoinSellerProfiles.length > 0;
 
   // Withdraw Handler (Unified Rs. 2.50 PKR per Diamond)
-  const handleSubmitWithdrawal = (e: React.FormEvent) => {
+  const handleSubmitWithdrawal = async (e: React.FormEvent) => {
     e.preventDefault();
     setWithdrawError(null);
     setWithdrawSuccess(null);
+
+    if (!isKycApproved) {
+      setWithdrawError(KYC_REQUIRED_WITHDRAWAL_MESSAGE);
+      return;
+    }
 
     if (safeWithdrawDiamonds < MIN_WITHDRAWAL_DIAMONDS) {
       setWithdrawError(
@@ -263,43 +307,76 @@ export const WalletScreen: React.FC = () => {
     }
 
     if (!accountNumber.trim()) {
-      setWithdrawError('Please enter your Account Number / IBAN / Wallet Address.');
+      setWithdrawError('Please enter your Account Number / IBAN / Mobile Account.');
       return;
     }
 
+    const mappedMethod: WithdrawalMethod =
+      withdrawMethod === 'EasyPaisa'
+        ? 'easypaisa'
+        : withdrawMethod === 'Bank'
+        ? 'bank_transfer'
+        : 'jazzcash';
+
     const finalBank =
-      withdrawMethod === 'Bank'
+      mappedMethod === 'bank_transfer'
         ? bankName === 'Other / Custom Bank'
           ? customBankName.trim() || 'Custom Bank'
           : bankName
         : undefined;
 
     setIsProcessingWithdraw(true);
-    setTimeout(() => {
-      const res = withdrawDiamonds(safeWithdrawDiamonds, withdrawMethod, {
-        title: accountTitle.trim(),
-        number: accountNumber.trim(),
-        bankName: finalBank ? `${finalBank}${branchCity ? ` (${branchCity.trim()})` : ''}` : undefined,
+    try {
+      const created = await submitWithdrawalRequest({
+        user: currentUser,
+        amountDiamonds: safeWithdrawDiamonds,
+        paymentMethod: mappedMethod,
+        accountTitle: accountTitle.trim(),
+        accountNumber: accountNumber.trim(),
+        bankName: finalBank ? `${finalBank}${branchCity ? ` (${branchCity.trim()})` : ''}` : '',
       });
-
+      // Immediately lock held diamonds in local state so they cannot be exchanged
+      syncWalletHoldState(created.nextDiamonds, created.nextHeldDiamonds);
+      setWithdrawSuccess(
+        `Withdrawal ${created.id} (${safeWithdrawDiamonds.toLocaleString()} 💎 = ${formatPkr(
+          created.amountPkr
+        )}) is now PENDING. ${safeWithdrawDiamonds.toLocaleString()} 💎 are locked on hold until paid or rejected.`
+      );
+      setAccountTitle('');
+      setAccountNumber('');
+      setCustomBankName('');
+      setBranchCity('');
+      showToast(
+        `Withdrawal of ${safeWithdrawDiamonds.toLocaleString()} 💎 (${formatPkr(created.amountPkr)}) placed on hold!`
+      );
+    } catch (err: any) {
+      setWithdrawError(err?.message || 'Unable to submit withdrawal request right now.');
+    } finally {
       setIsProcessingWithdraw(false);
-      if (res.success) {
-        setWithdrawSuccess(res.message);
-        setAccountTitle('');
-        setAccountNumber('');
-        setCustomBankName('');
-        setBranchCity('');
-        showToast(
-          `Withdrawal of ${safeWithdrawDiamonds.toLocaleString()} 💎 (${formatPkr(estimatedPkrPayout)}) submitted!`
-        );
-      } else {
-        setWithdrawError(res.message);
-      }
-    }, 450);
+    }
   };
 
-  // Exchange Diamonds to Coins Handler (1 Diamond = 1 Coin, Rs. 2.50 PKR each)
-  const handleExecuteExchange = () => {
+  const handleCancelPendingFromWallet = async (requestId: string) => {
+    setWithdrawError(null);
+    setWithdrawSuccess(null);
+    setCancellingWithdrawId(requestId);
+    try {
+      const res = await cancelMyPendingWithdrawal(requestId);
+      syncWalletHoldState(res.nextDiamonds, res.nextHeldDiamonds);
+      const msg = `Cancelled request — ${res.refundedDiamonds.toLocaleString()} 💎 (${formatPkr(
+        calculateDiamondValuePkr(res.refundedDiamonds)
+      )}) returned to your Available balance for exchange or withdrawal.`;
+      setWithdrawSuccess(msg);
+      showToast(`${res.refundedDiamonds.toLocaleString()} 💎 released back to Available!`);
+    } catch (err: any) {
+      setWithdrawError(err?.message || 'Unable to cancel this pending withdrawal.');
+    } finally {
+      setCancellingWithdrawId(null);
+    }
+  };
+
+  // Exchange Diamonds to Coins Handler (1 Diamond = 1 Coin, Rs. 2.50 PKR each — Strictly Available Non-Held Balance Only)
+  const handleExecuteExchange = async () => {
     setExchangeFeedback(null);
     if (safeExchangeAmount < MIN_EXCHANGE_DIAMONDS) {
       setExchangeFeedback({
@@ -312,30 +389,42 @@ export const WalletScreen: React.FC = () => {
     }
     if (diamonds < safeExchangeAmount) {
       setExchangeFeedback({
-        message: `Insufficient diamonds balance. Available: ${diamonds.toLocaleString()} 💎.`,
+        message:
+          effectiveHeldDiamonds > 0
+            ? `Cannot exchange locked withdrawal diamonds. Available for exchange: ${diamonds.toLocaleString()} 💎 (${effectiveHeldDiamonds.toLocaleString()} 💎 are currently on hold for pending withdrawal).`
+            : `Insufficient diamonds balance. Available: ${diamonds.toLocaleString()} 💎.`,
         isError: true,
       });
       return;
     }
 
     setIsProcessingExchange(true);
-    setTimeout(() => {
-      const res = exchangeDiamondsToCoins(safeExchangeAmount);
-      setIsProcessingExchange(false);
+    try {
+      const res = await exchangeDiamondsToCoins(safeExchangeAmount);
       if (res.success) {
         setExchangeFeedback({ message: res.message, isError: false });
-        showToast(`Converted ${safeExchangeAmount.toLocaleString()} 💎 → ${safeExchangeAmount.toLocaleString()} Coins!`);
+        showToast(
+          `Converted ${safeExchangeAmount.toLocaleString()} 💎 → ${safeExchangeAmount.toLocaleString()} Coins!`
+        );
       } else {
         setExchangeFeedback({ message: res.message, isError: true });
       }
-    }, 350);
+    } catch (err: any) {
+      setExchangeFeedback({
+        message: err?.message || 'Unable to convert diamonds right now.',
+        isError: true,
+      });
+    } finally {
+      setIsProcessingExchange(false);
+    }
   };
 
   // Filtered transactions
   const filteredTransactions = transactions.filter((tx) => {
     if (historyFilter === 'all') return true;
     if (historyFilter === 'recharge') return tx.type === 'recharge';
-    if (historyFilter === 'withdrawal') return tx.type === 'withdrawal';
+    if (historyFilter === 'withdrawal')
+      return tx.type === 'withdrawal' || tx.type === 'withdrawal_refund';
     if (historyFilter === 'reward') return tx.type === 'reward';
     if (historyFilter === 'gift_received') return tx.type === 'gift_received';
     return true;
@@ -467,19 +556,19 @@ export const WalletScreen: React.FC = () => {
                     {formatGiftNumber(diamonds)}
                   </div>
                   <div className="text-[11px] font-mono tabular-nums text-emerald-400 font-bold mt-0.5 truncate">
-                    ≈ {formatPkr(diamondsPkrValue)}
+                    Available · {formatPkr(diamondsPkrValue)}
                   </div>
 
-                  {(heldDiamonds || 0) > 0 ? (
+                  {effectiveHeldDiamonds > 0 ? (
                     <div className="mt-1 flex items-center gap-1 text-[10px] font-mono tabular-nums text-amber-300 font-semibold truncate">
                       <Lock className="w-3 h-3 shrink-0" />
                       <span className="truncate">
-                        {formatGiftNumber(heldDiamonds)} 💎 ({formatPkr(heldDiamondsPkrValue)}) held
+                        {formatGiftNumber(effectiveHeldDiamonds)} 💎 ({formatPkr(heldDiamondsPkrValue)}) on hold
                       </span>
                     </div>
                   ) : (
                     <p className="text-[10px] text-zinc-400 mt-0.5 truncate">
-                      60% Gift Share · Rs. {DIAMOND_RATE_PKR.toFixed(2)}
+                      1,000 💎 = Rs. 2,500 · Rs. {DIAMOND_RATE_PKR.toFixed(2)}/💎
                     </p>
                   )}
                 </div>
@@ -506,7 +595,8 @@ export const WalletScreen: React.FC = () => {
                     Coin Exchange (1 💎 = 1 Coin)
                   </div>
                   <p className="text-[11px] text-purple-200/90 truncate">
-                    Convert {formatGiftNumber(diamonds)} 💎 ({formatPkr(diamondsPkrValue)}) to Coins
+                    Exchangeable: {formatGiftNumber(diamonds)} 💎 ({formatPkr(diamondsPkrValue)})
+                    {effectiveHeldDiamonds > 0 ? ` · ${formatGiftNumber(effectiveHeldDiamonds)} 💎 locked` : ''}
                   </p>
                 </div>
               </div>
@@ -850,10 +940,56 @@ export const WalletScreen: React.FC = () => {
         )}
 
         {/* =========================================================================
-            TAB 2: WITHDRAW DIAMONDS (UNIFIED Rs. 2.50 PKR PER DIAMOND)
+            TAB 2: WITHDRAW DIAMONDS (MANDATORY KYC GATE + Rs. 2.50 PKR PER DIAMOND)
             ========================================================================= */}
-        {activeTab === 'withdraw' && (
+        {activeTab === 'withdraw' && !isKycApproved && (
+          <div className="p-4 space-y-4">
+            <div className="p-5 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-4">
+              <div className="flex items-start gap-3">
+                <div className="w-10 h-10 rounded-xl bg-amber-500/20 flex items-center justify-center shrink-0">
+                  <Lock className="w-5 h-5 text-amber-400" />
+                </div>
+                <div className="space-y-1.5">
+                  <h3 className="text-sm font-bold text-amber-300">
+                    KYC Verification Required
+                  </h3>
+                  <p className="text-xs text-zinc-200 leading-relaxed">
+                    {KYC_REQUIRED_WITHDRAWAL_MESSAGE}
+                  </p>
+                  <p className="text-[11px] text-zinc-400">
+                    Current KYC Status:{' '}
+                    <span className={`font-semibold ${kycStatusMeta.colorClass}`}>
+                      {kycStatusMeta.label}
+                    </span>
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCurrentScreen('kyc_verification')}
+                className="w-full h-11 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-sm font-bold cursor-pointer"
+              >
+                Complete KYC
+              </button>
+            </div>
+          </div>
+        )}
+
+        {activeTab === 'withdraw' && isKycApproved && (
           <form onSubmit={handleSubmitWithdrawal} className="p-4 space-y-4">
+            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
+              <span className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 shrink-0" />
+                KYC Verified · Withdrawals Unlocked
+              </span>
+              <button
+                type="button"
+                onClick={() => setCurrentScreen('withdrawal')}
+                className="text-[11px] font-bold text-white underline cursor-pointer"
+              >
+                Full History ({myWithdrawals.length})
+              </button>
+            </div>
             {/* Status & Eligibility Card */}
             <div className="p-4 rounded-2xl bg-gradient-to-r from-[#170B28] via-[#100720] to-[#0A0314] border border-[#EC4899]/30 space-y-2.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
@@ -869,7 +1005,7 @@ export const WalletScreen: React.FC = () => {
               <p className="text-[11px] text-zinc-300 leading-relaxed">
                 Your Earnings Diamonds carry the exact same value as Coins:{' '}
                 <strong className="text-white">Rs. {DIAMOND_RATE_PKR.toFixed(2)} PKR per Diamond</strong>. Withdraw
-                directly to JazzCash, EasyPaisa, any Pakistani Bank, or USDT TRC20.
+                directly to JazzCash, EasyPaisa, or any Pakistani Bank Account.
               </p>
 
               <div
@@ -888,30 +1024,83 @@ export const WalletScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* Amount to Withdraw in Diamonds */}
-            <div className="space-y-2">
+            {/* Available vs Held Breakdown Strip */}
+            <div className="grid grid-cols-3 gap-2">
+              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
+                <p className="text-[10px] text-emerald-300 font-semibold">Available</p>
+                <p className="text-xs font-mono tabular-nums font-black text-white mt-0.5">
+                  {diamonds.toLocaleString()} 💎
+                </p>
+                <p className="text-[10px] font-mono tabular-nums text-emerald-400">
+                  {formatPkr(diamondsPkrValue)}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25">
+                <p className="text-[10px] text-amber-300 font-semibold">On Hold</p>
+                <p className="text-xs font-mono tabular-nums font-black text-amber-300 mt-0.5">
+                  {effectiveHeldDiamonds.toLocaleString()} 💎
+                </p>
+                <p className="text-[10px] font-mono tabular-nums text-amber-200/80">
+                  {formatPkr(heldDiamondsPkrValue)}
+                </p>
+              </div>
+              <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10">
+                <p className="text-[10px] text-zinc-400 font-semibold">Total</p>
+                <p className="text-xs font-mono tabular-nums font-black text-white mt-0.5">
+                  {totalEarningsDiamonds.toLocaleString()} 💎
+                </p>
+                <p className="text-[10px] font-mono tabular-nums text-zinc-400">
+                  {formatPkr(totalEarningsPkrValue)}
+                </p>
+              </div>
+            </div>
+
+            {/* Amount to Withdraw (Two-Way Diamonds ↔ PKR Converter at Rs. 2.50 / 💎) */}
+            <div className="space-y-2.5">
               <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-bold text-zinc-200">Diamonds to Withdraw</label>
-                <span className="text-xs font-mono tabular-nums font-bold text-pink-300 whitespace-nowrap">
-                  Available: {diamonds.toLocaleString()} 💎
+                <label className="text-xs font-bold text-zinc-200">Withdrawal Amount (Diamonds ↔ PKR)</label>
+                <span className="text-[11px] font-mono tabular-nums font-bold text-emerald-400 whitespace-nowrap">
+                  1,000 💎 = Rs. 2,500
                 </span>
               </div>
 
-              <div className="relative">
-                <span className="text-sm absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">💎</span>
-                <input
-                  type="number"
-                  min={MIN_WITHDRAWAL_DIAMONDS}
-                  max={Math.max(MIN_WITHDRAWAL_DIAMONDS, diamonds)}
-                  step={10}
-                  value={withdrawDiamondsAmount || ''}
-                  onChange={(e) => setWithdrawDiamondsAmount(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                  placeholder={String(MIN_WITHDRAWAL_DIAMONDS)}
-                  className="w-full h-12 pl-10 pr-28 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-sm font-mono tabular-nums font-bold text-white"
-                />
-                <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-mono tabular-nums font-black text-emerald-400 pointer-events-none">
-                  {formatPkr(estimatedPkrPayout)}
-                </span>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <span className="text-[10px] text-zinc-400 block mb-1">Diamonds (💎)</span>
+                  <div className="relative">
+                    <span className="text-sm absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">💎</span>
+                    <input
+                      type="number"
+                      min={MIN_WITHDRAWAL_DIAMONDS}
+                      max={Math.max(MIN_WITHDRAWAL_DIAMONDS, diamonds)}
+                      step={10}
+                      value={withdrawDiamondsAmount || ''}
+                      onChange={(e) => setWithdrawDiamondsAmount(Math.max(0, parseInt(e.target.value, 10) || 0))}
+                      placeholder={String(MIN_WITHDRAWAL_DIAMONDS)}
+                      className="w-full h-12 pl-9 pr-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-sm font-mono tabular-nums font-bold text-white"
+                    />
+                  </div>
+                </div>
+                <div>
+                  <span className="text-[10px] text-zinc-400 block mb-1">Exact Payout (PKR @ Rs. 2.50 / 💎)</span>
+                  <div className="relative">
+                    <span className="text-xs font-mono font-bold text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
+                      Rs.
+                    </span>
+                    <input
+                      type="number"
+                      min={MIN_WITHDRAWAL_PKR}
+                      step={25}
+                      value={estimatedPkrPayout || ''}
+                      onChange={(e) => {
+                        const rawPkr = Number(e.target.value);
+                        setWithdrawDiamondsAmount(calculateDiamondsFromPkr(rawPkr));
+                      }}
+                      placeholder={String(MIN_WITHDRAWAL_PKR)}
+                      className="w-full h-12 pl-10 pr-3 rounded-xl bg-emerald-500/10 border border-emerald-400/35 focus:border-emerald-400 focus:outline-none text-sm font-mono tabular-nums font-black text-emerald-300"
+                    />
+                  </div>
+                </div>
               </div>
 
               {/* Quick Diamond Presets (Clean responsive grid, zero overflow) */}
@@ -943,7 +1132,7 @@ export const WalletScreen: React.FC = () => {
               </div>
             </div>
 
-            {/* Live Pakistani Rupee (PKR) Payout Breakdown Card */}
+            {/* Live Pakistani Rupee (PKR) Payout & Hold Breakdown Card */}
             <div className="p-4 rounded-2xl bg-[#140A28] border border-amber-400/30 space-y-2.5">
               <div className="flex items-center justify-between gap-2">
                 <span className="text-xs font-bold text-zinc-300">Net Payout (PKR)</span>
@@ -952,41 +1141,29 @@ export const WalletScreen: React.FC = () => {
                 </span>
               </div>
 
-              <div className="grid grid-cols-2 gap-y-1.5 gap-x-3 text-[11px] text-zinc-400 font-mono pt-2 border-t border-white/10">
-                <div className="truncate">
-                  Rate: <strong className="text-white">Rs. {DIAMOND_RATE_PKR.toFixed(2)} / 💎</strong>
-                </div>
-                <div className="text-right truncate">
-                  Hold: <strong className="text-pink-300">{safeWithdrawDiamonds.toLocaleString()} 💎</strong>
-                </div>
-                {withdrawMethod === 'USDT' && (
-                  <>
-                    <div className="truncate">
-                      USDT Est: <strong className="text-emerald-300">≈ ${estimatedUsdtPayout}</strong>
-                    </div>
-                    <div className="text-right truncate">
-                      Ref: <strong className="text-zinc-300">1$ = {USD_TO_PKR_REFERENCE_RATE} PKR</strong>
-                    </div>
-                  </>
-                )}
+              <div className="px-3 py-2 rounded-xl bg-black/40 border border-white/10 flex items-center justify-between text-[11px] font-mono tabular-nums">
+                <span className="text-zinc-300">
+                  {safeWithdrawDiamonds.toLocaleString()} 💎 × Rs. {DIAMOND_RATE_PKR.toFixed(2)}
+                </span>
+                <span className="font-black text-emerald-400">= {formatPkr(estimatedPkrPayout)}</span>
               </div>
 
-              <p className="text-[11px] text-zinc-400 pt-1 leading-relaxed">
-                Upon submission, <strong className="text-zinc-200">{safeWithdrawDiamonds.toLocaleString()} 💎</strong>{' '}
-                are safely held until admin completes your payout (12–24 hours).
+              <p className="text-[11px] text-zinc-400 pt-0.5 leading-relaxed">
+                Upon submission, <strong className="text-amber-300">{safeWithdrawDiamonds.toLocaleString()} 💎</strong>{' '}
+                are placed <strong className="text-white">On Hold</strong> and cannot be exchanged until payout completes.
+                Your remaining available balance remains exchangeable. If rejected or cancelled, held diamonds return automatically.
               </p>
             </div>
 
-            {/* Withdrawal Channel Selector — 2 Columns on Mobile, 4 on Desktop (Zero Overlap/Clip) */}
+            {/* Withdrawal Channel Selector — 3 Supported Channels */}
             <div className="space-y-2">
               <label className="text-xs font-bold text-zinc-200 block">Withdrawal Channel</label>
-              <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="grid grid-cols-3 gap-2">
                 {(
                   [
                     { id: 'JazzCash', label: 'JazzCash' },
                     { id: 'EasyPaisa', label: 'EasyPaisa' },
                     { id: 'Bank', label: 'Bank Account' },
-                    { id: 'USDT', label: 'USDT TRC20' },
                   ] as const
                 ).map((m) => {
                   const isSelected = withdrawMethod === m.id;
@@ -1074,8 +1251,6 @@ export const WalletScreen: React.FC = () => {
                 <label className="text-xs font-semibold text-zinc-300 block mb-1.5">
                   {withdrawMethod === 'Bank'
                     ? 'Account Number / IBAN (PKxx...)'
-                    : withdrawMethod === 'USDT'
-                    ? 'USDT TRC-20 Wallet Address'
                     : `${withdrawMethod} Mobile Number`}
                 </label>
                 <input
@@ -1085,8 +1260,6 @@ export const WalletScreen: React.FC = () => {
                   placeholder={
                     withdrawMethod === 'Bank'
                       ? 'PK36MEZN0000123456789012'
-                      : withdrawMethod === 'USDT'
-                      ? 'T9yD14Nj9j7xAB4dbGeiX9h8...'
                       : '03001234567'
                   }
                   className="w-full h-11 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs font-mono text-white"
@@ -1135,45 +1308,69 @@ export const WalletScreen: React.FC = () => {
               </span>
             </button>
 
-            {/* Pending Cashouts List */}
-            {pendingWithdrawals.length > 0 && (
+            {/* Active On-Hold Withdrawals List (Live from Firestore withdrawal_requests) */}
+            {activePendingWithdrawals.length > 0 && (
               <div className="mt-4 pt-4 border-t border-white/10 space-y-2.5">
                 <div className="flex items-center justify-between gap-2">
                   <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                    <Clock className="w-3.5 h-3.5 shrink-0" />
-                    <span>Pending Withdrawals ({pendingWithdrawals.length})</span>
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Active Held Withdrawals ({activePendingWithdrawals.length})</span>
+                  </span>
+                  <span className="text-[11px] font-mono tabular-nums text-amber-200">
+                    {effectiveHeldDiamonds.toLocaleString()} 💎 ({formatPkr(heldDiamondsPkrValue)})
                   </span>
                 </div>
 
                 <div className="space-y-2">
-                  {pendingWithdrawals.map((tx) => {
-                    const txDiamonds = tx.heldDiamonds || (tx.currency === 'diamonds' ? tx.amount : 0);
-                    const txPkr = tx.pkrAmount ?? calculateDiamondValuePkr(txDiamonds);
+                  {activePendingWithdrawals.map((req) => {
+                    const st = getWithdrawalStatusMeta(req.status);
+                    const reqDiamonds = Math.max(0, Math.floor(Number(req.amountDiamonds || 0)));
+                    const reqPkr = Number(req.amountPkr || calculateDiamondValuePkr(reqDiamonds));
                     return (
                       <div
-                        key={tx.id}
-                        className="p-3 rounded-2xl bg-[#170E28] border border-amber-400/30 flex items-center justify-between gap-3"
+                        key={req.id}
+                        className="p-3 rounded-2xl bg-[#170E28] border border-amber-400/30 space-y-2"
                       >
-                        <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                          <div className="w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
-                            <Clock className="w-4 h-4" />
+                        <div className="flex items-center justify-between gap-3">
+                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                            <div className="w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
+                              <Clock className="w-4 h-4" />
+                            </div>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-bold text-white truncate">
+                                {WITHDRAWAL_METHOD_LABELS[req.paymentMethod] || req.paymentMethod} ·{' '}
+                                {req.maskedAccountNumber}
+                              </div>
+                              <p className="text-[11px] text-amber-200/80 mt-0.5 truncate">
+                                {reqDiamonds.toLocaleString()} 💎 locked on hold · Non-exchangeable
+                              </p>
+                            </div>
                           </div>
-                          <div className="min-w-0 flex-1">
-                            <div className="text-xs font-bold text-white truncate">{tx.title}</div>
-                            <p className="text-[11px] text-zinc-400 mt-0.5 truncate">
-                              {txDiamonds.toLocaleString()} 💎 held · Pending Admin Review
-                            </p>
+
+                          <div className="text-right shrink-0">
+                            <div className="text-xs font-black text-amber-300 font-mono tabular-nums whitespace-nowrap">
+                              {formatPkr(reqPkr)}
+                            </div>
+                            <span
+                              className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold border ${st.bgClass} ${st.borderClass} ${st.colorClass}`}
+                            >
+                              {st.label}
+                            </span>
                           </div>
                         </div>
 
-                        <div className="text-right shrink-0">
-                          <div className="text-xs font-black text-amber-300 font-mono tabular-nums whitespace-nowrap">
-                            {formatPkr(txPkr)}
-                          </div>
-                          <div className="text-[10px] text-zinc-400 font-mono tabular-nums whitespace-nowrap">
-                            {txDiamonds.toLocaleString()} 💎
-                          </div>
-                        </div>
+                        {req.status === 'pending' && (
+                          <button
+                            type="button"
+                            disabled={cancellingWithdrawId === req.id}
+                            onClick={() => handleCancelPendingFromWallet(req.id)}
+                            className="w-full h-9 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-semibold text-zinc-200 cursor-pointer disabled:opacity-50"
+                          >
+                            {cancellingWithdrawId === req.id
+                              ? 'Releasing Hold...'
+                              : 'Cancel Pending Request & Release Hold'}
+                          </button>
+                        )}
                       </div>
                     );
                   })}
@@ -1199,16 +1396,38 @@ export const WalletScreen: React.FC = () => {
                 </span>
               </div>
               <p className="text-xs text-zinc-300 leading-relaxed">
-                Convert your Earnings Diamonds into Gifting Coins instantly at exact <strong>1:1 parity</strong> (Rs.{' '}
-                {COIN_RATE_PKR.toFixed(2)} each). One-way swap — Coins cannot be converted back into Diamonds.
+                Convert your <strong className="text-white">Available (non-held)</strong> Earnings Diamonds into
+                Gifting Coins instantly at exact <strong>1:1 parity</strong> (Rs. {COIN_RATE_PKR.toFixed(2)} each ·
+                1,000 💎 = Rs. 2,500).
               </p>
             </div>
+
+            {effectiveHeldDiamonds > 0 && (
+              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-1.5">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    <span>Held for Pending Withdrawal (Locked)</span>
+                  </span>
+                  <span className="text-xs font-mono tabular-nums font-black text-amber-300">
+                    {effectiveHeldDiamonds.toLocaleString()} 💎 ({formatPkr(heldDiamondsPkrValue)})
+                  </span>
+                </div>
+                <p className="text-[11px] text-zinc-300 leading-relaxed">
+                  Diamonds attached to a pending withdrawal cannot be exchanged. Only your remaining available balance (
+                  <strong className="text-emerald-300">
+                    {diamonds.toLocaleString()} 💎 · {formatPkr(diamondsPkrValue)}
+                  </strong>
+                  ) is exchangeable. If your withdrawal is rejected or cancelled, held diamonds automatically return here.
+                </p>
+              </div>
+            )}
 
             <div className="space-y-2">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-xs font-bold text-zinc-200">Diamonds to Convert</label>
                 <span className="text-xs font-mono tabular-nums font-bold text-pink-300 whitespace-nowrap">
-                  Available: {diamonds.toLocaleString()} 💎
+                  Exchangeable: {diamonds.toLocaleString()} 💎
                 </span>
               </div>
 
@@ -1371,13 +1590,14 @@ export const WalletScreen: React.FC = () => {
                     tx.type === 'recharge' ||
                     tx.type === 'reward' ||
                     tx.type === 'gift_received' ||
-                    tx.type === 'diamond_exchange';
+                    tx.type === 'diamond_exchange' ||
+                    tx.type === 'withdrawal_refund';
                   const displayAmount =
                     tx.currency === 'PKR'
                       ? formatPkr(tx.amount)
                       : tx.currency === 'USD'
                       ? `$${tx.amount.toFixed(2)}`
-                      : tx.type === 'withdrawal'
+                      : tx.type === 'withdrawal' || tx.type === 'withdrawal_refund'
                       ? `${tx.amount.toLocaleString()} 💎`
                       : `${tx.amount.toLocaleString()} ${tx.currency === 'diamonds' ? '💎' : 'Coins'}`;
                   const subPkr =

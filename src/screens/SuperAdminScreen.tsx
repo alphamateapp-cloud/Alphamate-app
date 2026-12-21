@@ -28,11 +28,19 @@ import {
   Cpu,
   Clock,
   RotateCcw,
+  UserCheck,
+  Banknote,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
 import { auth } from '../services/firebase';
 import { subscribeToUnifiedGiftCatalog } from '../services/giftAnimationEngine';
-import type { UnifiedGiftConfig } from '../types';
+import type {
+  UnifiedGiftConfig,
+  UserKycRecord,
+  WithdrawalAuditLogRecord,
+  WithdrawalPaymentRecord,
+  WithdrawalRequestRecord,
+} from '../types';
 import {
   DEFAULT_APP_CONFIG,
   DEFAULT_FEATURE_FLAGS,
@@ -82,9 +90,19 @@ import { RtcEngineManagementPanel } from '../components/admin/RtcEngineManagemen
 import { RtcUsageMinutesModule } from '../components/superadmin/RtcUsageMinutesModule';
 import { FactoryResetModule } from '../components/superadmin/FactoryResetModule';
 import { isFactoryResetMasterEmail } from '../services/factoryResetService';
+import { KycManagementModule } from '../components/superadmin/KycManagementModule';
+import { WithdrawalManagementModule } from '../components/superadmin/WithdrawalManagementModule';
+import { subscribeToAllKycRequests } from '../services/kycService';
+import {
+  subscribeToAllWithdrawals,
+  subscribeToWithdrawalAuditLogs,
+  subscribeToWithdrawalPayments,
+} from '../services/withdrawalService';
 
 type SuperAdminModuleId =
   | 'overview'
+  | 'kyc_management'
+  | 'withdrawal_management'
   | 'gifts'
   | 'gift_categories'
   | 'gift_animations'
@@ -114,6 +132,20 @@ interface ModuleNavItem {
 
 const MODULES: ModuleNavItem[] = [
   { id: 'overview', label: 'Overview', shortLabel: 'Home', desc: 'Control dashboard & live stats', icon: LayoutGrid },
+  {
+    id: 'kyc_management',
+    label: 'KYC Management',
+    shortLabel: 'KYC',
+    desc: 'Review CNIC, approve badges & audit KYC',
+    icon: UserCheck,
+  },
+  {
+    id: 'withdrawal_management',
+    label: 'Withdrawal Management',
+    shortLabel: 'Withdrawals',
+    desc: 'Approve, pay, reject & track PKR payouts',
+    icon: Banknote,
+  },
   { id: 'gifts', label: 'Gifts Management', shortLabel: 'Gifts', desc: 'Add, edit, price & toggle all gifts', icon: GiftIcon },
   { id: 'gift_categories', label: 'Gift Categories', shortLabel: 'Categories', desc: 'Organize gift tray tabs', icon: FolderKanban },
   { id: 'gift_animations', label: 'Gift Animations', shortLabel: 'Animations', desc: 'Tune opacity, volume & duration', icon: Sparkles },
@@ -183,6 +215,10 @@ export const SuperAdminScreen: React.FC = () => {
   const [levelSystemSettings, setLevelSystemSettings] = useState<SuperAdminLevelSystemSettings>(
     DEFAULT_LEVEL_SYSTEM_SETTINGS
   );
+  const [kycRequests, setKycRequests] = useState<UserKycRecord[]>([]);
+  const [withdrawalRequests, setWithdrawalRequests] = useState<WithdrawalRequestRecord[]>([]);
+  const [withdrawalPayments, setWithdrawalPayments] = useState<WithdrawalPaymentRecord[]>([]);
+  const [withdrawalAuditLogs, setWithdrawalAuditLogs] = useState<WithdrawalAuditLogRecord[]>([]);
 
   // Gifts Management filters & modals
   const [giftSearch, setGiftSearch] = useState('');
@@ -272,6 +308,10 @@ export const SuperAdminScreen: React.FC = () => {
           applyRuntimeLevelSystemConfig(cfg);
         }
       ),
+      subscribeToAllKycRequests(setKycRequests),
+      subscribeToAllWithdrawals(setWithdrawalRequests),
+      subscribeToWithdrawalPayments(setWithdrawalPayments),
+      subscribeToWithdrawalAuditLogs(setWithdrawalAuditLogs),
     ];
 
     return () => {
@@ -339,6 +379,21 @@ export const SuperAdminScreen: React.FC = () => {
   const animatedGiftsCount = useMemo(
     () => allGifts.filter((g) => Boolean(g.optimizedFileUrl || g.animationUrl || g.originalFileUrl)).length,
     [allGifts]
+  );
+  const pendingKycCount = useMemo(
+    () => kycRequests.filter((r) => r.status === 'pending').length,
+    [kycRequests]
+  );
+  const pendingWithdrawalsCount = useMemo(
+    () => withdrawalRequests.filter((w) => w.status === 'pending').length,
+    [withdrawalRequests]
+  );
+  const totalPaidWithdrawalsPkr = useMemo(
+    () =>
+      withdrawalRequests
+        .filter((w) => w.status === 'paid')
+        .reduce((sum, w) => sum + Number(w.amountPkr || 0), 0),
+    [withdrawalRequests]
   );
 
   const handleBack = () => {
@@ -447,6 +502,24 @@ export const SuperAdminScreen: React.FC = () => {
               >
                 <Icon className="w-3.5 h-3.5" />
                 {m.shortLabel}
+                {m.id === 'kyc_management' && pendingKycCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                      active ? 'bg-slate-950/25 text-slate-950' : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {pendingKycCount}
+                  </span>
+                )}
+                {m.id === 'withdrawal_management' && pendingWithdrawalsCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                      active ? 'bg-slate-950/25 text-slate-950' : 'bg-emerald-500/20 text-emerald-300'
+                    }`}
+                  >
+                    {pendingWithdrawalsCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -492,6 +565,30 @@ export const SuperAdminScreen: React.FC = () => {
                   {banners.filter((b) => b.isActive).length} active banners
                 </p>
               </div>
+              <button
+                type="button"
+                onClick={() => setActiveModule('kyc_management')}
+                className="bg-[#131822] border border-amber-500/25 rounded-2xl p-3.5 text-left active:scale-[0.98] transition"
+              >
+                <p className="text-xs text-slate-400">KYC Verification</p>
+                <p className="text-2xl font-bold text-amber-400 tabular-nums mt-1">{pendingKycCount}</p>
+                <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+                  pending · {kycRequests.length} total
+                </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModule('withdrawal_management')}
+                className="bg-[#131822] border border-emerald-500/25 rounded-2xl p-3.5 text-left active:scale-[0.98] transition"
+              >
+                <p className="text-xs text-slate-400">Withdrawals</p>
+                <p className="text-2xl font-bold text-emerald-400 tabular-nums mt-1">
+                  {pendingWithdrawalsCount}
+                </p>
+                <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
+                  pending · Rs. {Math.round(totalPaidWithdrawalsPkr).toLocaleString()} paid
+                </p>
+              </button>
             </div>
 
             {/* Quick Action Bar */}
@@ -683,6 +780,19 @@ export const SuperAdminScreen: React.FC = () => {
               )}
             </div>
           </div>
+        )}
+
+        {/* KYC & WITHDRAWAL MANAGEMENT MODULES */}
+        {activeModule === 'kyc_management' && (
+          <KycManagementModule kycRequests={kycRequests} onToast={showToast} />
+        )}
+        {activeModule === 'withdrawal_management' && (
+          <WithdrawalManagementModule
+            withdrawals={withdrawalRequests}
+            payments={withdrawalPayments}
+            auditLogs={withdrawalAuditLogs}
+            onToast={showToast}
+          />
         )}
 
         {/* REMAINING MODULES */}

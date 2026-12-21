@@ -25,6 +25,7 @@ export interface UserProfileSnippet {
   likesCount: number;
   isVerified: boolean;
   isAccountVerified?: boolean;
+  kycStatus?: string;
   isHost: boolean;
   country?: string;
   countryFlag?: string;
@@ -71,10 +72,9 @@ export function toProfileSnippet(user: Partial<User> & { id?: string }): UserPro
     followersCount: Math.max(0, Number(user.followersCount ?? 0)),
     followingCount: Math.max(0, Number(user.followingCount ?? 0)),
     likesCount: Math.max(0, Number(user.likesCount ?? 0)),
-    isVerified: Boolean(user.isVerified),
-    isAccountVerified: Boolean(
-      user.isAccountVerified || user.greenTick || user.emailOtpVerified || user.emailVerified
-    ),
+    isVerified: user.kycStatus === 'approved' && user.kycBadgeActive !== false,
+    isAccountVerified: false,
+    kycStatus: user.kycStatus || 'not_verified',
     isHost: Boolean(user.isHost),
     ...(typeof user.country === 'string' && user.country ? { country: user.country.slice(0, 64) } : {}),
     ...(typeof user.countryFlag === 'string' && user.countryFlag
@@ -119,9 +119,12 @@ export function snippetToUser(snippet: UserProfileSnippet): User {
     vipFrame: snippet.vipFrame,
     coins: 0,
     diamonds: 0,
-    isVerified: snippet.isVerified,
-    isAccountVerified: Boolean(snippet.isAccountVerified),
-    greenTick: Boolean(snippet.isAccountVerified),
+    isVerified: snippet.kycStatus === 'approved',
+    isAccountVerified: false,
+    greenTick: false,
+    kycStatus: (snippet.kycStatus as User['kycStatus']) || 'not_verified',
+    kycVerified: snippet.kycStatus === 'approved',
+    kycBadgeActive: snippet.kycStatus === 'approved',
     isHost: snippet.isHost,
     country: snippet.country,
     countryFlag: snippet.countryFlag,

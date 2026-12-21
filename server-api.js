@@ -11,6 +11,7 @@ import { fileURLToPath } from 'url';
 import agoraTokenPkg from 'agora-token';
 import { registerGiftMediaRoutes } from './server-gift-media.js';
 import { registerSuperAdminRoutes } from './server-super-admin.js';
+import { registerKycAndWithdrawalRoutes } from './server-kyc-withdrawals.js';
 import { registerGeminiRoutes } from './server-gemini.js';
 import { registerMusicRoutes } from './server-music.js';
 import { registerPartyFeatureRoutes } from './server-party-features.js';
@@ -152,7 +153,9 @@ export function createApiApp() {
       req.path.startsWith('/api/rtc/') ||
       req.path.startsWith('/api/account/') ||
       req.path.startsWith('/api/super-admin/') ||
-      req.path.startsWith('/api/admin/')
+      req.path.startsWith('/api/admin/') ||
+      req.path.startsWith('/api/kyc/') ||
+      req.path.startsWith('/api/withdrawals/')
     ) {
       res.setHeader('Cache-Control', 'private, no-store, max-age=0');
     }
@@ -4085,8 +4088,11 @@ export function createApiApp() {
   // Advanced Gift Animation Engine (Admin Upload, FFprobe Analysis, FFmpeg WebM Conversion & Validation)
   registerGiftMediaRoutes(app, { requireFirebaseAuth, requireAdmin });
 
-  // Dedicated In-App Super Admin Panel APIs (strict 2-email RBAC, PNG/WebM/SVG/MP4 media library & validation)
+  // Dedicated In-App Super Admin Panel APIs (strict allowlist RBAC, PNG/WebM/SVG/MP4 media library & validation)
   registerSuperAdminRoutes(app, { requireFirebaseAuth });
+
+  // Private KYC Document Upload/Retrieval, KYC Verification & Withdrawal Gate APIs
+  registerKycAndWithdrawalRoutes(app, { requireFirebaseAuth, fetchFirestoreDocument });
 
   // Server-side Gemini Chatbot & Live/Party Welcome Routes
   registerGeminiRoutes(app);

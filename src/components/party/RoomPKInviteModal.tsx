@@ -46,7 +46,7 @@ const DEFAULT_OPPONENT_CANDIDATES: OpponentRoomCandidate[] = [
       vipTier: 5,
       coins: 15000,
       diamonds: 6000,
-      isVerified: true,
+      isVerified: false,
     },
     seats: [
       { seatIndex: 0, user: null, isMuted: false, isSpeaking: true, receivedCoins: 800 },
@@ -81,7 +81,7 @@ const DEFAULT_OPPONENT_CANDIDATES: OpponentRoomCandidate[] = [
       vipTier: 3,
       coins: 8500,
       diamonds: 3200,
-      isVerified: true,
+      isVerified: false,
     },
     seats: [
       { seatIndex: 0, user: null, isMuted: false, isSpeaking: true, receivedCoins: 600 },
@@ -112,7 +112,7 @@ const DEFAULT_OPPONENT_CANDIDATES: OpponentRoomCandidate[] = [
       vipTier: 6,
       coins: 24000,
       diamonds: 9800,
-      isVerified: true,
+      isVerified: false,
     },
     seats: [
       { seatIndex: 0, user: null, isMuted: false, isSpeaking: true, receivedCoins: 1200 },
@@ -147,7 +147,7 @@ const DEFAULT_OPPONENT_CANDIDATES: OpponentRoomCandidate[] = [
       vipTier: 4,
       coins: 9200,
       diamonds: 3800,
-      isVerified: true,
+      isVerified: false,
     },
     seats: [
       { seatIndex: 0, user: null, isMuted: false, isSpeaking: true, receivedCoins: 400 },

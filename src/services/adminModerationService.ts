@@ -364,68 +364,40 @@ function isRestoredStatusString(val: any): boolean {
 }
 
 /**
- * Resolves the user's Blue Tick verification status cleanly from Firestore user profile fields.
- * Never conflates email verification with Blue Tick verification.
+ * Strict KYC-Only Official Verified Badge resolver.
+ * A user receives the official Alpha Mate Verified Badge ONLY when their KYC verification
+ * has been explicitly approved by Super Admin (`kycStatus === 'approved'`).
+ * Default, registration, email/Google, and legacy/fake verified flags NEVER grant a badge.
  */
-export function resolveUserBlueTickVerified(
-  rawUser: Record<string, any> | null | undefined,
-  fallback = false
+export function resolveUserKycVerified(
+  rawUser: Record<string, any> | null | undefined
 ): boolean {
-  if (!rawUser || typeof rawUser !== 'object') return fallback;
-
-  const modVer = rawUser.moderation?.verification || rawUser.verification || null;
-  if (typeof modVer?.isVerified === 'boolean') return modVer.isVerified;
-  if (typeof modVer?.blueTick === 'boolean') return modVer.blueTick;
-  if (typeof modVer?.enabled === 'boolean') return modVer.enabled;
-
-  if (typeof rawUser.blueTick === 'boolean') return rawUser.blueTick;
-  if (typeof rawUser.hasBlueTick === 'boolean') return rawUser.hasBlueTick;
-
-  const vStatus = firstNonEmptyString(
-    rawUser.verificationStatus,
-    modVer?.status,
-    rawUser.moderation?.verificationStatus
-  )?.toLowerCase();
-  if (vStatus) {
-    if (['verified', 'approved', 'active', 'granted', 'blue_tick', 'enabled'].includes(vStatus)) {
-      return true;
-    }
-    if (['removed', 'revoked', 'unverified', 'rejected', 'disabled', 'none', 'false'].includes(vStatus)) {
-      return false;
-    }
-  }
-
-  if (typeof rawUser.isVerified === 'boolean') return rawUser.isVerified;
-  return fallback;
+  if (!rawUser || typeof rawUser !== 'object') return false;
+  const kycStatus = String(rawUser.kycStatus || '').trim().toLowerCase();
+  if (kycStatus !== 'approved') return false;
+  if (rawUser.kycBadgeActive === false || rawUser.kycVerified === false) return false;
+  return true;
 }
 
 /**
- * Resolves the user's automatic Green Tick (account/email verification) status from Firestore profile fields.
- * Automatically active for any user who has completed email OTP, Firebase email verification, or Google/Apple sign-in.
+ * Resolves the user's Official Verified Badge strictly from Super Admin-approved KYC status.
+ */
+export function resolveUserBlueTickVerified(
+  rawUser: Record<string, any> | null | undefined,
+  _fallback = false
+): boolean {
+  return resolveUserKycVerified(rawUser);
+}
+
+/**
+ * Legacy automatic Green Tick has been removed per KYC-Only Verified Badge policy.
+ * Always returns false — only KYC-approved accounts display an official Verified Badge.
  */
 export function resolveUserGreenTickVerified(
-  rawUser: Record<string, any> | null | undefined,
-  fallback = false
+  _rawUser: Record<string, any> | null | undefined,
+  _fallback = false
 ): boolean {
-  if (!rawUser || typeof rawUser !== 'object') return fallback;
-
-  if (rawUser.greenTick === true) return true;
-  if (rawUser.isAccountVerified === true || rawUser.accountVerified === true) return true;
-  if (rawUser.emailOtpVerified === true || rawUser.emailVerified === true) return true;
-  if (typeof rawUser.emailOtpVerifiedAt === 'string' && rawUser.emailOtpVerifiedAt.trim().length > 0) {
-    return true;
-  }
-
-  const provider = String(rawUser.authProvider || '').trim().toLowerCase();
-  if (provider === 'google' || provider === 'apple') {
-    return true;
-  }
-
-  if (rawUser.greenTick === false || rawUser.isAccountVerified === false) {
-    return false;
-  }
-
-  return fallback;
+  return false;
 }
 
 /**

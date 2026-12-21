@@ -90,10 +90,16 @@ export function calculateDiamondValuePkr(diamonds: number): number {
   return Math.round(safeDiamonds * DIAMOND_RATE_PKR * 100) / 100;
 }
 
+export function calculateDiamondsFromPkr(pkr: number): number {
+  const safePkr = Math.max(0, Number(pkr) || 0);
+  if (!Number.isFinite(safePkr) || safePkr <= 0) return 0;
+  return Math.floor(safePkr / DIAMOND_RATE_PKR);
+}
+
 export function formatPkr(amount: number): string {
-  const safe = Number.isFinite(amount) ? amount : 0;
+  const safe = Number.isFinite(amount) ? Math.round(amount * 100) / 100 : 0;
   const hasDecimals = Math.abs(safe - Math.round(safe)) > 0.001;
-  return `Rs. ${safe.toLocaleString('en-PK', {
+  return `Rs. ${safe.toLocaleString('en-US', {
     minimumFractionDigits: hasDecimals ? 2 : 0,
     maximumFractionDigits: 2,
   })}`;
