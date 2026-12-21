@@ -27,9 +27,13 @@ export interface ResolvedLiveStreamState {
  * - 'solo' when a single host is streaming alone
  */
 export function resolveLiveStreamMode(stream: LiveStream): ResolvedLiveStreamState {
+  if (stream.isCoHostConnected === false && stream.liveMode === 'solo') {
+    return { mode: 'solo', secondHost: null };
+  }
   const candidateSecond = stream.coHost || stream.pkOpponent || null;
   const hasSecondHost = Boolean(
-    candidateSecond &&
+    stream.isCoHostConnected !== false &&
+      candidateSecond &&
       (candidateSecond.id || candidateSecond.displayName) &&
       candidateSecond.id !== stream.host?.id
   );
@@ -226,8 +230,13 @@ export const LiveDiscoveryCard: React.FC<LiveDiscoveryCardProps> = memo(({
     );
     const host2Img = getThumbnailImageUrl(secondHost.avatar, DEFAULT_AVATAR_URL);
 
-    const leftScore = Math.max(0, Number(stream.pkLeftScore) || 0);
-    const rightScore = Math.max(0, Number(stream.pkRightScore) || 0);
+    const isCardHostB =
+      stream.coHostRole === 'hostB' ||
+      Boolean(stream.pkHostBId && stream.host?.id && stream.pkHostBId === stream.host.id);
+    const rawScoreA = Math.max(0, Number(stream.pkLeftScore) || 0);
+    const rawScoreB = Math.max(0, Number(stream.pkRightScore) || 0);
+    const leftScore = isCardHostB ? rawScoreB : rawScoreA;
+    const rightScore = isCardHostB ? rawScoreA : rawScoreB;
     const totalScore = leftScore + rightScore;
     const leftPct = totalScore > 0 ? Math.min(88, Math.max(12, Math.round((leftScore / totalScore) * 100))) : 50;
 
@@ -349,13 +358,19 @@ export const LiveDiscoveryCard: React.FC<LiveDiscoveryCardProps> = memo(({
 
           {/* Bottom Content: Primary Host (Left) + Second Host Identity (Right) */}
           <div className="absolute bottom-2 left-2 right-2 z-20 flex flex-col gap-1.5">
-            {/* Optional live PK score bar ONLY when real scores exist */}
-            {isPk && totalScore > 0 && (
-              <div className="w-full h-1.5 rounded-full bg-indigo-500/80 overflow-hidden flex border border-white/15">
-                <div
-                  className="h-full bg-gradient-to-r from-rose-500 to-pink-400 transition-all duration-300"
-                  style={{ width: `${leftPct}%` }}
-                />
+            {/* Shared live PK score bar & scores when PK is active */}
+            {isPk && (
+              <div className="flex flex-col gap-0.5">
+                <div className="flex items-center justify-between text-[9px] font-black tabular-nums leading-none drop-shadow">
+                  <span className="text-pink-200">{formatCompactCount(leftScore)}</span>
+                  <span className="text-indigo-200">{formatCompactCount(rightScore)}</span>
+                </div>
+                <div className="w-full h-1.5 rounded-full bg-indigo-500/80 overflow-hidden flex border border-white/15">
+                  <div
+                    className="h-full bg-gradient-to-r from-rose-500 to-pink-400 transition-all duration-300"
+                    style={{ width: `${leftPct}%` }}
+                  />
+                </div>
               </div>
             )}
 

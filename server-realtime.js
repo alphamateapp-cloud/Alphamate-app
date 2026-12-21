@@ -291,8 +291,34 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     }
   }
 
+  function buildSoloResetPatch(now) {
+    return {
+      liveMode: 'solo',
+      isCoHostConnected: false,
+      coHost: null,
+      coHostStreamId: null,
+      coHostSessionId: null,
+      coHostRole: null,
+      isPkMatchActive: false,
+      isPK: false,
+      pkStatus: 'idle',
+      pkMatchId: null,
+      pkStartedAtMs: null,
+      pkEndsAtMs: null,
+      pkLeftScore: 0,
+      pkRightScore: 0,
+      pkHostAId: null,
+      pkHostBId: null,
+      pkHostAStreamId: null,
+      pkHostBStreamId: null,
+      coHostUpdatedAtMs: now,
+      lastSeenAtMs: now,
+    };
+  }
+
   function closeLiveStreamImmediately(streamId) {
     clearHostDisconnectTimer(streamId);
+    const existingData = activeLiveStreams.get(streamId)?.data;
     const hadEntry = activeLiveStreams.delete(streamId);
     const roomKey = `live:${streamId}`;
     clearAllRoomDisconnectTimers(roomKey);
@@ -300,6 +326,25 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     rooms.delete(roomKey);
     if (hadEntry) {
       broadcastAll({ type: 'live:remove', streamId });
+    }
+    const partnerStreamId = existingData?.coHostStreamId;
+    if (partnerStreamId && activeLiveStreams.has(partnerStreamId)) {
+      const partnerEntry = activeLiveStreams.get(partnerStreamId);
+      const partnerData = partnerEntry?.data;
+      if (
+        partnerData &&
+        (partnerData.coHostStreamId === streamId ||
+          (existingData?.coHostSessionId &&
+            partnerData.coHostSessionId === existingData.coHostSessionId))
+      ) {
+        const now = Date.now();
+        const cleanedPartner = {
+          ...partnerData,
+          ...buildSoloResetPatch(now),
+        };
+        activeLiveStreams.set(partnerStreamId, { data: cleanedPartner, updatedAtMs: now });
+        broadcastAll({ type: 'live:upsert', stream: cleanedPartner });
+      }
     }
   }
 
@@ -1498,7 +1543,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         const existing = activeLiveStreams.get(stream.id)?.data;
         const hostId = stream.host?.id || existing?.host?.id;
         if (hostId !== uid) return;
-        if (!stream.sfuSessionId || stream.isActive === false) return;
+        if ((!stream.sfuSessionId && !stream.agoraChannelName) || stream.isActive === false) return;
         const now = Date.now();
         const liveViewers = getRoomViewerList(`live:${stream.id}`);
         if (stream.isHostPresent === false) {
@@ -1507,9 +1552,41 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         }
         clearHostDisconnectTimer(stream.id);
         removeOtherLiveStreamsForHost(uid, stream.id);
+
+        const prevCoHostTs = Number(existing?.coHostUpdatedAtMs || 0);
+        const incomingCoHostTs = Number(stream.coHostUpdatedAtMs || 0);
+        const incomingExplicitlySetsCoHost = typeof stream.isCoHostConnected === 'boolean';
+        const preserveExistingCoHost =
+          Boolean(existing?.isCoHostConnected) &&
+          (!incomingExplicitlySetsCoHost ||
+            (prevCoHostTs > 0 && incomingCoHostTs > 0 && incomingCoHostTs < prevCoHostTs));
+
         const normalized = {
           ...(existing || {}),
           ...stream,
+          ...(preserveExistingCoHost
+            ? {
+                liveMode: existing.liveMode,
+                isCoHostConnected: existing.isCoHostConnected,
+                coHost: existing.coHost,
+                coHostStreamId: existing.coHostStreamId,
+                coHostSessionId: existing.coHostSessionId,
+                coHostRole: existing.coHostRole,
+                isPkMatchActive: existing.isPkMatchActive,
+                isPK: existing.isPK,
+                pkStatus: existing.pkStatus,
+                pkMatchId: existing.pkMatchId,
+                pkStartedAtMs: existing.pkStartedAtMs,
+                pkEndsAtMs: existing.pkEndsAtMs,
+                pkLeftScore: existing.pkLeftScore,
+                pkRightScore: existing.pkRightScore,
+                pkHostAId: existing.pkHostAId,
+                pkHostBId: existing.pkHostBId,
+                pkHostAStreamId: existing.pkHostAStreamId,
+                pkHostBStreamId: existing.pkHostBStreamId,
+                coHostUpdatedAtMs: existing.coHostUpdatedAtMs,
+              }
+            : {}),
           isActive: true,
           isHostPresent: true,
           hostLeftAtMs: null,
@@ -1522,6 +1599,97 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           lastHeartbeatMs: now,
           lastSeenAtMs: now,
         };
+
+        // Shared PK / 1v1 Session Single-Source-of-Truth Reconciliation across BOTH connected hosts
+        if (normalized.isCoHostConnected === true && normalized.coHostStreamId) {
+          const partnerId = String(normalized.coHostStreamId);
+          const partnerEntry = activeLiveStreams.get(partnerId);
+          if (partnerEntry?.data && partnerEntry.data.isActive !== false) {
+            const pData = partnerEntry.data;
+            const sharedSessionId = String(
+              normalized.coHostSessionId || pData.coHostSessionId || `cohost_${stream.id}_${partnerId}`
+            );
+            const pkStillRunning = (d) =>
+              Boolean(d?.isPkMatchActive && d?.pkMatchId && (!d?.pkEndsAtMs || Number(d.pkEndsAtMs) > now));
+            const selfPk = pkStillRunning(normalized);
+            const partnerPk = pkStillRunning(pData);
+            const sharedPkActive =
+              incomingExplicitlySetsCoHost && normalized.isPkMatchActive === false && incomingCoHostTs >= Number(pData.coHostUpdatedAtMs || 0)
+                ? false
+                : selfPk || partnerPk;
+            const pkSource = selfPk ? normalized : partnerPk ? pData : normalized;
+            const sameMatch =
+              Boolean(normalized.pkMatchId) && normalized.pkMatchId === pData.pkMatchId;
+            const syncedLeftScore = sharedPkActive
+              ? sameMatch
+                ? Math.max(Number(normalized.pkLeftScore || 0), Number(pData.pkLeftScore || 0))
+                : Number(pkSource.pkLeftScore || 0)
+              : 0;
+            const syncedRightScore = sharedPkActive
+              ? sameMatch
+                ? Math.max(Number(normalized.pkRightScore || 0), Number(pData.pkRightScore || 0))
+                : Number(pkSource.pkRightScore || 0)
+              : 0;
+            const selfRole = normalized.coHostRole === 'hostB' ? 'hostB' : 'hostA';
+            const partnerRole = selfRole === 'hostA' ? 'hostB' : 'hostA';
+            const sharedPkFields = {
+              liveMode: sharedPkActive ? 'pk' : '1v1',
+              isCoHostConnected: true,
+              coHostSessionId: sharedSessionId,
+              isPkMatchActive: sharedPkActive,
+              isPK: sharedPkActive,
+              pkStatus: sharedPkActive ? 'active' : 'connected',
+              pkMatchId: sharedPkActive ? pkSource.pkMatchId || null : null,
+              pkStartedAtMs: sharedPkActive ? pkSource.pkStartedAtMs || null : null,
+              pkEndsAtMs: sharedPkActive ? pkSource.pkEndsAtMs || null : null,
+              pkLeftScore: syncedLeftScore,
+              pkRightScore: syncedRightScore,
+              pkHostAId: sharedPkActive ? pkSource.pkHostAId || null : null,
+              pkHostBId: sharedPkActive ? pkSource.pkHostBId || null : null,
+              pkHostAStreamId: sharedPkActive ? pkSource.pkHostAStreamId || null : null,
+              pkHostBStreamId: sharedPkActive ? pkSource.pkHostBStreamId || null : null,
+              coHostUpdatedAtMs: Math.max(now, prevCoHostTs, incomingCoHostTs, Number(pData.coHostUpdatedAtMs || 0)),
+            };
+
+            Object.assign(normalized, sharedPkFields, {
+              coHostRole: selfRole,
+              coHostStreamId: partnerId,
+              coHost: normalized.coHost?.id ? normalized.coHost : pData.host,
+            });
+
+            const syncedPartner = {
+              ...pData,
+              ...sharedPkFields,
+              coHostRole: partnerRole,
+              coHostStreamId: stream.id,
+              coHost: normalized.host,
+              lastSeenAtMs: Math.max(Number(pData.lastSeenAtMs || 0), now),
+            };
+            activeLiveStreams.set(partnerId, { data: syncedPartner, updatedAtMs: now });
+            broadcastAll({ type: 'live:upsert', stream: syncedPartner });
+          }
+        } else if (
+          stream.isCoHostConnected === false &&
+          existing?.isCoHostConnected === true &&
+          existing?.coHostStreamId
+        ) {
+          const prevPartnerId = String(existing.coHostStreamId);
+          const prevPartnerEntry = activeLiveStreams.get(prevPartnerId);
+          if (
+            prevPartnerEntry?.data &&
+            (prevPartnerEntry.data.coHostStreamId === stream.id ||
+              (existing.coHostSessionId &&
+                prevPartnerEntry.data.coHostSessionId === existing.coHostSessionId))
+          ) {
+            const cleanedPartner = {
+              ...prevPartnerEntry.data,
+              ...buildSoloResetPatch(now),
+            };
+            activeLiveStreams.set(prevPartnerId, { data: cleanedPartner, updatedAtMs: now });
+            broadcastAll({ type: 'live:upsert', stream: cleanedPartner });
+          }
+        }
+
         activeLiveStreams.set(stream.id, { data: normalized, updatedAtMs: now });
         broadcastAll({ type: 'live:upsert', stream: normalized });
         break;

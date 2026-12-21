@@ -424,28 +424,30 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
                 </span>
               </div>
 
-              <button
-                type="button"
-                disabled={availableRecipients.length === 0}
-                onClick={() => callbacksRef.current.onToggleSelectAll?.()}
-                aria-pressed={allRecipientsSelected}
-                className={`px-2.5 py-1 rounded-xl text-[10px] font-extrabold flex items-center gap-1 transition-all cursor-pointer shrink-0 disabled:opacity-40 ${
-                  allRecipientsSelected
-                    ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-sm ring-1 ring-pink-300/60'
-                    : 'bg-white/10 text-zinc-100 hover:bg-white/15 border border-white/15'
-                }`}
-              >
-                <span
-                  className={`w-3.5 h-3.5 rounded-full flex items-center justify-center border ${
+              {Boolean(onToggleSelectAll) && (
+                <button
+                  type="button"
+                  disabled={availableRecipients.length === 0}
+                  onClick={() => callbacksRef.current.onToggleSelectAll?.()}
+                  aria-pressed={allRecipientsSelected}
+                  className={`px-2.5 py-1 rounded-xl text-[10px] font-extrabold flex items-center gap-1 transition-all cursor-pointer shrink-0 disabled:opacity-40 ${
                     allRecipientsSelected
-                      ? 'bg-white text-[#7928CA] border-white'
-                      : 'border-white/50 text-transparent'
+                      ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-sm ring-1 ring-pink-300/60'
+                      : 'bg-white/10 text-zinc-100 hover:bg-white/15 border border-white/15'
                   }`}
                 >
-                  <Check className="w-2.5 h-2.5 stroke-[3]" />
-                </span>
-                <span>{allRecipientsSelected ? `All (${availableRecipients.length})` : 'Select All'}</span>
-              </button>
+                  <span
+                    className={`w-3.5 h-3.5 rounded-full flex items-center justify-center border ${
+                      allRecipientsSelected
+                        ? 'bg-white text-[#7928CA] border-white'
+                        : 'border-white/50 text-transparent'
+                    }`}
+                  >
+                    <Check className="w-2.5 h-2.5 stroke-[3]" />
+                  </span>
+                  <span>{allRecipientsSelected ? `All (${availableRecipients.length})` : 'Select All'}</span>
+                </button>
+              )}
             </div>
 
             {availableRecipients.length === 0 ? (

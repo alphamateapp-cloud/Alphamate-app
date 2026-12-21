@@ -1753,7 +1753,46 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         const removedAt = removedLiveUntil.get(id);
         if (removedAt && now - removedAt < 25_000) return;
         const existing = byId.get(id);
-        const mergedCandidate = existing ? { ...existing, ...raw } : raw;
+        let mergedCandidate: any = raw;
+        if (existing) {
+          const fsCoHostTs = Math.max(
+            Number((existing as any).coHostUpdatedAtMs || 0),
+            existing.updatedAt ? Date.parse(existing.updatedAt) || 0 : 0
+          );
+          const wsCoHostTs = Number((raw as any).coHostUpdatedAtMs || 0);
+          const wsExplicitlyDisconnected =
+            raw.isCoHostConnected === false && (wsCoHostTs === 0 || wsCoHostTs >= fsCoHostTs);
+          const wsHasCoHost = Boolean(raw.isCoHostConnected && raw.coHost?.id);
+          const fsHasCoHost = Boolean(existing.isCoHostConnected && existing.coHost?.id);
+          // Never allow an un-updated Solo WS heartbeat to overwrite an active Firestore 1v1 / PK session!
+          const keepFirestoreCoHost = fsHasCoHost && !wsHasCoHost && !wsExplicitlyDisconnected;
+          mergedCandidate = {
+            ...existing,
+            ...raw,
+            ...(keepFirestoreCoHost
+              ? {
+                  liveMode: existing.liveMode,
+                  isCoHostConnected: existing.isCoHostConnected,
+                  coHost: existing.coHost,
+                  coHostStreamId: existing.coHostStreamId,
+                  coHostSessionId: existing.coHostSessionId,
+                  coHostRole: existing.coHostRole,
+                  isPkMatchActive: existing.isPkMatchActive,
+                  isPK: existing.isPK,
+                  pkStatus: existing.pkStatus,
+                  pkMatchId: existing.pkMatchId,
+                  pkStartedAtMs: existing.pkStartedAtMs,
+                  pkEndsAtMs: existing.pkEndsAtMs,
+                  pkLeftScore: existing.pkLeftScore,
+                  pkRightScore: existing.pkRightScore,
+                  pkHostAId: existing.pkHostAId,
+                  pkHostBId: existing.pkHostBId,
+                  pkHostAStreamId: existing.pkHostAStreamId,
+                  pkHostBStreamId: existing.pkHostBStreamId,
+                }
+              : {}),
+          };
+        }
         const s = normalizeLiveItem(mergedCandidate, now);
         if (!s) {
           byId.delete(id);
@@ -1762,7 +1801,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         byId.set(id, s);
       });
 
-      // Strictly 1 active Solo Live card per host
+      // Strictly 1 active Live card per host
       const byHost = new Map<string, LiveStream>();
       byId.forEach((stream) => {
         const hostId = stream.host.id;
@@ -1776,7 +1815,163 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         }
       });
 
-      const nextStreams = Array.from(byHost.values());
+      // Single-Source-of-Truth Shared PK / 1v1 Session Reconciliation:
+      // Guarantees BOTH connected hosts' Live cards show the EXACT same shared PK / 1v1 session,
+      // partner identity, and PK scores — and neither host ever renders a stale separate Solo card while paired.
+      const streamList = Array.from(byHost.values());
+      const byStreamId = new Map<string, LiveStream>();
+      streamList.forEach((s) => byStreamId.set(s.id, s));
+
+      const isStreamPkLive = (s: LiveStream | undefined): boolean =>
+        Boolean(
+          s &&
+            s.isPkMatchActive === true &&
+            s.pkMatchId &&
+            (!s.pkEndsAtMs || Number(s.pkEndsAtMs) > now)
+        );
+
+      const getCoHostTimestamp = (s: LiveStream): number =>
+        Math.max(
+          Number((s as any).coHostUpdatedAtMs || 0),
+          s.updatedAt ? Date.parse(s.updatedAt) || 0 : 0
+        );
+
+      const resetToCleanSolo = (s: LiveStream): LiveStream => ({
+        ...s,
+        liveMode: 'solo',
+        isCoHostConnected: false,
+        coHost: null,
+        pkOpponent: undefined,
+        coHostStreamId: null,
+        coHostSessionId: null,
+        coHostRole: null,
+        isPkMatchActive: false,
+        isPK: false,
+        pkStatus: 'idle',
+        pkMatchId: null,
+        pkStartedAtMs: null,
+        pkEndsAtMs: null,
+        pkLeftScore: 0,
+        pkRightScore: 0,
+        pkHostAId: null,
+        pkHostBId: null,
+        pkHostAStreamId: null,
+        pkHostBStreamId: null,
+      });
+
+      const reconciledById = new Map<string, LiveStream>(byStreamId);
+      const processedPairs = new Set<string>();
+
+      for (const streamA of streamList) {
+        const currentA = reconciledById.get(streamA.id) || streamA;
+        if (!currentA.isCoHostConnected || !currentA.coHostStreamId) continue;
+
+        const partnerId = String(currentA.coHostStreamId);
+        if (partnerId === currentA.id) continue;
+
+        const pairKey = [currentA.id, partnerId].sort().join('::');
+        if (processedPairs.has(pairKey)) continue;
+
+        const currentB = reconciledById.get(partnerId);
+        if (!currentB) {
+          // Partner stream was explicitly removed -> restore clean Solo card
+          if (removedLiveUntil.has(partnerId)) {
+            reconciledById.set(currentA.id, resetToCleanSolo(currentA));
+          }
+          continue;
+        }
+
+        // If partner explicitly ended coHost MORE recently than currentA updated, do not resurrect stale pairing
+        const aTs = getCoHostTimestamp(currentA);
+        const bTs = getCoHostTimestamp(currentB);
+        if (
+          currentB.isCoHostConnected === false &&
+          currentB.liveMode === 'solo' &&
+          bTs > aTs + 2500
+        ) {
+          reconciledById.set(currentA.id, resetToCleanSolo(currentA));
+          processedPairs.add(pairKey);
+          continue;
+        }
+
+        processedPairs.add(pairKey);
+
+        const sharedSessionId = String(
+          currentA.coHostSessionId || currentB.coHostSessionId || `cohost_${pairKey}`
+        );
+        const aPkLive = isStreamPkLive(currentA);
+        const bPkLive = isStreamPkLive(currentB);
+        const pkActive = aPkLive || bPkLive;
+        const pkSource = aPkLive && bPkLive
+          ? aTs >= bTs
+            ? currentA
+            : currentB
+          : aPkLive
+          ? currentA
+          : bPkLive
+          ? currentB
+          : currentA;
+
+        const sameMatch = Boolean(currentA.pkMatchId && currentA.pkMatchId === currentB.pkMatchId);
+        const sharedLeftScore = pkActive
+          ? sameMatch
+            ? Math.max(Number(currentA.pkLeftScore || 0), Number(currentB.pkLeftScore || 0))
+            : Math.max(0, Number(pkSource.pkLeftScore || 0))
+          : 0;
+        const sharedRightScore = pkActive
+          ? sameMatch
+            ? Math.max(Number(currentA.pkRightScore || 0), Number(currentB.pkRightScore || 0))
+            : Math.max(0, Number(pkSource.pkRightScore || 0))
+          : 0;
+
+        const roleA: 'hostA' | 'hostB' =
+          currentA.coHostRole === 'hostB' ||
+          (pkSource.pkHostBId && pkSource.pkHostBId === currentA.host.id)
+            ? 'hostB'
+            : 'hostA';
+        const roleB: 'hostA' | 'hostB' = roleA === 'hostA' ? 'hostB' : 'hostA';
+
+        const sharedFields: Partial<LiveStream> = {
+          liveMode: pkActive ? 'pk' : '1v1',
+          isCoHostConnected: true,
+          coHostSessionId: sharedSessionId,
+          isPkMatchActive: pkActive,
+          isPK: pkActive,
+          pkStatus: pkActive ? 'active' : 'connected',
+          pkMatchId: pkActive ? pkSource.pkMatchId || null : null,
+          pkStartedAtMs: pkActive ? pkSource.pkStartedAtMs || null : null,
+          pkEndsAtMs: pkActive ? pkSource.pkEndsAtMs || null : null,
+          pkLeftScore: sharedLeftScore,
+          pkRightScore: sharedRightScore,
+          pkHostAId: pkActive ? pkSource.pkHostAId || (roleA === 'hostA' ? currentA.host.id : currentB.host.id) : null,
+          pkHostBId: pkActive ? pkSource.pkHostBId || (roleB === 'hostB' ? currentB.host.id : currentA.host.id) : null,
+          pkHostAStreamId: pkActive ? pkSource.pkHostAStreamId || (roleA === 'hostA' ? currentA.id : currentB.id) : null,
+          pkHostBStreamId: pkActive ? pkSource.pkHostBStreamId || (roleB === 'hostB' ? currentB.id : currentA.id) : null,
+        };
+
+        reconciledById.set(currentA.id, {
+          ...currentA,
+          ...sharedFields,
+          coHostRole: roleA,
+          coHostStreamId: currentB.id,
+          coHost: currentB.host,
+          pkOpponent: currentB.host,
+        });
+        reconciledById.set(currentB.id, {
+          ...currentB,
+          ...sharedFields,
+          coHostRole: roleB,
+          coHostStreamId: currentA.id,
+          coHost: currentA.host,
+          pkOpponent: currentA.host,
+        });
+      }
+
+      // Ensure non-connected streams are strictly clean Solo Live cards
+      const nextStreams = Array.from(reconciledById.values()).map((s) =>
+        s.isCoHostConnected && s.coHost?.id && s.coHostStreamId ? s : resetToCleanSolo(s)
+      );
+
       setLiveStreams(nextStreams);
       setActiveStream((currentActive) => {
         if (!currentActive) return null;
