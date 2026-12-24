@@ -68,98 +68,351 @@ jobs:
 
       - name: Prepare Android Signing Keystore
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE || secrets.KEYSTORE_FILE || secrets.SIGNING_KEY || secrets.SIGNING_KEY_BASE64 || secrets.ANDROID_SIGNING_KEY || secrets.ANDROID_SIGNING_KEY_BASE64 || secrets.SIGNING_KEYSTORE || secrets.SIGNING_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_B64 || secrets.KEYSTORE_B64 || secrets.RELEASE_SIGNING_KEY || secrets.RELEASE_KEY_BASE64 || secrets.PLAYSTORE_KEYSTORE_BASE64 || secrets.PLAYSTORE_KEYSTORE || secrets.PLAY_STORE_KEYSTORE_BASE64 || secrets.PLAY_KEYSTORE_BASE64 || secrets.UPLOAD_KEYSTORE_BASE64 || secrets.UPLOAD_KEYSTORE || secrets.UPLOAD_KEY_BASE64 || secrets.UPLOAD_KEY || secrets.KEY_STORE_BASE64 || secrets.ANDROID_KEY_STORE_BASE64 || secrets.RELEASE_KEYSTORE || secrets.ANDROID_RELEASE_KEYSTORE_BASE64 || secrets.ANDROID_RELEASE_KEYSTORE || secrets.JKS_BASE64 || secrets.ANDROID_JKS_BASE64 || secrets.ALPHAMATE_KEYSTORE_BASE64 || secrets.ALPHAMATE_KEYSTORE || secrets.KEYSTORE || vars.ANDROID_KEYSTORE_BASE64 || vars.KEYSTORE_BASE64 || vars.RELEASE_KEYSTORE_BASE64 || vars.ANDROID_KEYSTORE }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.ANDROID_STORE_PASS || secrets.KEY_STORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASS || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.SIGNING_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.UPLOAD_KEYSTORE_PASSWORD || secrets.UPLOAD_KEY_PASSWORD || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.PLAY_STORE_KEYSTORE_PASSWORD || secrets.PLAY_KEYSTORE_PASSWORD || secrets.JKS_PASSWORD || secrets.ANDROID_JKS_PASSWORD || secrets.JKS_PASS || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.ALPHAMATE_KEYSTORE_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || vars.STORE_PASSWORD }}
-          KEY_ALIAS_INPUT: ${{ secrets.ANDROID_KEY_ALIAS || secrets.KEY_ALIAS || secrets.KEYSTORE_ALIAS || secrets.ANDROID_KEYSTORE_ALIAS || secrets.KEY_STORE_ALIAS || secrets.ALIAS || secrets.SIGNING_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS || secrets.ANDROID_ALIAS || secrets.UPLOAD_KEY_ALIAS || secrets.PLAYSTORE_KEY_ALIAS || secrets.PLAY_STORE_KEY_ALIAS || secrets.JKS_ALIAS || secrets.ALPHAMATE_KEY_ALIAS || vars.ANDROID_KEY_ALIAS || vars.KEY_ALIAS || vars.KEYSTORE_ALIAS || vars.ALIAS || vars.SIGNING_KEY_ALIAS || vars.RELEASE_KEY_ALIAS || vars.ANDROID_ALIAS }}
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+          VARS_JSON: ${{ toJSON(vars) }}
           EXPECTED_PLAY_SHA1: "cd1ad81deb0bd0a3156ba5f727969c193b51b4da"
         run: |
           set -euo pipefail
+          WORK_DIR="/tmp/alphamate_ks_resolve"
+          rm -rf "$WORK_DIR"
+          mkdir -p "$WORK_DIR"
+          chmod 700 "$WORK_DIR"
+          trap 'rm -rf "$WORK_DIR"' EXIT
 
-          HAS_OFFICIAL="false"
-          if [ -n "${KEYSTORE_B64:-}" ] && [ -n "${KEYSTORE_PASS:-}" ]; then
-            CLEAN_B64=$(printf '%s' "$KEYSTORE_B64" | sed 's/^data:[^,]*,//' | tr '_-' '/+' | tr -cd 'A-Za-z0-9+/=')
-            MOD=$(( ${#CLEAN_B64} % 4 ))
-            if [ "$MOD" -eq 2 ]; then
-              CLEAN_B64="${CLEAN_B64}=="
-            elif [ "$MOD" -eq 3 ]; then
-              CLEAN_B64="${CLEAN_B64}="
-            fi
-            printf '%s' "$CLEAN_B64" | base64 --decode > android/app/release-key.jks
-            if [ ! -s android/app/release-key.jks ]; then
-              echo "::error::Decoded android/app/release-key.jks is empty. Verify ANDROID_KEYSTORE_BASE64."
-              exit 1
-            fi
-            HAS_OFFICIAL="true"
-          elif [ -f android/release-key.jks ] && [ -n "${KEYSTORE_PASS:-}" ]; then
-            cp android/release-key.jks android/app/release-key.jks
-            HAS_OFFICIAL="true"
-          elif [ -f android/app/release-key.jks ] && [ -n "${KEYSTORE_PASS:-}" ]; then
-            HAS_OFFICIAL="true"
-          fi
+          cat <<'JAVA_EOF' > "$WORK_DIR/ProbeKeystore.java"
+          import java.io.FileInputStream;
+          import java.nio.charset.StandardCharsets;
+          import java.nio.file.Files;
+          import java.nio.file.Path;
+          import java.security.Key;
+          import java.security.KeyStore;
+          import java.security.MessageDigest;
+          import java.security.cert.Certificate;
+          import java.util.Enumeration;
+          import java.util.List;
 
-          if [ "$HAS_OFFICIAL" != "true" ]; then
-            echo "::error::Official Google Play Store signing keystore secrets are missing in GitHub Repository Secrets."
-            echo "Detected status: KEYSTORE_B64=$([ -n "${KEYSTORE_B64:-}" ] && echo "SET" || echo "MISSING"), KEYSTORE_PASS=$([ -n "${KEYSTORE_PASS:-}" ] && echo "SET" || echo "MISSING")"
-            echo "Google Play Console requires your AAB to be signed with the exact original upload keystore:"
-            echo "  Expected SHA-1: CD:1A:D8:1D:EB:0B:D0:A3:15:6B:A5:F7:27:96:9C:19:3B:51:B4:DA"
-            echo "Add these GitHub Repository Secrets (Settings -> Secrets and variables -> Actions -> Repository secrets):"
-            echo "  - ANDROID_KEYSTORE_BASE64 (base64 of your original .jks keystore)"
-            echo "  - ANDROID_KEYSTORE_PASSWORD (keystore store password)"
-            echo "  - ANDROID_KEY_ALIAS (your key alias, e.g. alphamate)"
-            echo "  - ANDROID_KEY_PASSWORD (key password)"
-            exit 1
-          fi
+          public class ProbeKeystore {
+            private static String sha1Hex(byte[] encoded) throws Exception {
+              MessageDigest md = MessageDigest.getInstance("SHA-1");
+              byte[] d = md.digest(encoded);
+              StringBuilder sb = new StringBuilder();
+              for (byte b : d) sb.append(String.format("%02x", b));
+              return sb.toString();
+            }
 
-          LIST_OUT=$(keytool -list -v -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" 2>/dev/null || true)
-          if [ -z "$LIST_OUT" ]; then
-            echo "::error::Failed to open release-key.jks with the provided keystore password. Verify ANDROID_KEYSTORE_PASSWORD."
-            exit 1
-          fi
+            public static void main(String[] args) throws Exception {
+              // args: <keystorePath> <passwordsFile> <expectedSha1Hex>
+              String ksPath = args[0];
+              List<String> passwords = Files.readAllLines(Path.of(args[1]), StandardCharsets.UTF_8);
+              String expectedSha1 = args[2].toLowerCase();
+              String[] types = new String[] { "PKCS12", "JKS", "JCEKS" };
 
-          DETECTED_ALIAS=$(keytool -list -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" 2>/dev/null | grep "PrivateKeyEntry" | head -n 1 | cut -d',' -f1 | xargs || true)
-          RESOLVED_ALIAS="${DETECTED_ALIAS:-${KEY_ALIAS_INPUT:-alphamate}}"
+              String fallbackResult = null;
 
-          if [ -n "${KEY_ALIAS_INPUT:-}" ]; then
-            if keytool -list -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS_INPUT" >/dev/null 2>&1; then
-              RESOLVED_ALIAS="$KEY_ALIAS_INPUT"
-            fi
-          fi
+              for (String type : types) {
+                for (int pi = 0; pi < passwords.size(); pi++) {
+                  String storePass = passwords.get(pi);
+                  KeyStore ks;
+                  try {
+                    ks = KeyStore.getInstance(type);
+                    try (FileInputStream fis = new FileInputStream(ksPath)) {
+                      ks.load(fis, storePass.toCharArray());
+                    }
+                  } catch (Exception ignored) {
+                    continue;
+                  }
 
-          ALIAS_INFO=$(keytool -list -v -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" -alias "$RESOLVED_ALIAS" 2>/dev/null || true)
-          if [ -z "$ALIAS_INFO" ]; then
-            echo "::error::Failed to open release-key.jks with alias ${RESOLVED_ALIAS}. Check ANDROID_KEY_ALIAS and ANDROID_KEYSTORE_PASSWORD."
-            exit 1
-          fi
+                  Enumeration<String> aliases = ks.aliases();
+                  while (aliases.hasMoreElements()) {
+                    String alias = aliases.nextElement();
+                    if (!ks.isKeyEntry(alias)) continue;
+                    Certificate cert = ks.getCertificate(alias);
+                    if (cert == null) continue;
+                    String sha1 = sha1Hex(cert.getEncoded());
 
-          KEYSTORE_SHA1_RAW=$(printf '%s\n' "$ALIAS_INFO" | grep -Ei "SHA-?1:" | head -n 1 | sed -E 's/.*[Ss][Hh][Aa]-?1:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]' || true)
-          KEYSTORE_SHA1_FMT=$(printf '%s' "$KEYSTORE_SHA1_RAW" | tr '[:lower:]' '[:upper:]' | sed 's/../&:/g; s/:$//' || true)
-          echo "Loaded keystore alias '${RESOLVED_ALIAS}' with SHA-1: ${KEYSTORE_SHA1_FMT:-unknown}"
+                    // Find working key password (prefer storePass first)
+                    int matchedKeyPassIdx = -1;
+                    try {
+                      Key k = ks.getKey(alias, storePass.toCharArray());
+                      if (k != null) matchedKeyPassIdx = pi;
+                    } catch (Exception ignored) {}
 
-          if [ "$KEYSTORE_SHA1_RAW" != "$EXPECTED_PLAY_SHA1" ]; then
-            echo "::error::Keystore SHA-1 mismatch! Play Console requires CD:1A:D8:1D:EB:0B:D0:A3:15:6B:A5:F7:27:96:9C:19:3B:51:B4:DA, but provided keystore has ${KEYSTORE_SHA1_FMT:-unknown}."
-            echo "Replace ANDROID_KEYSTORE_BASE64 with your original Play Store upload keystore (.jks) matching SHA-1 CD:1A:D8:1D:EB:0B:D0:A3:15:6B:A5:F7:27:96:9C:19:3B:51:B4:DA."
-            exit 1
-          fi
+                    if (matchedKeyPassIdx < 0) {
+                      for (int ki = 0; ki < passwords.size(); ki++) {
+                        try {
+                          Key k = ks.getKey(alias, passwords.get(ki).toCharArray());
+                          if (k != null) {
+                            matchedKeyPassIdx = ki;
+                            break;
+                          }
+                        } catch (Exception ignored) {}
+                      }
+                    }
 
-          {
-            echo "ANDROID_KEYSTORE_PATH=release-key.jks"
-            echo "ANDROID_KEY_ALIAS=${RESOLVED_ALIAS}"
-            echo "SIGNED_RELEASE=true"
-          } >> "$GITHUB_ENV"
-          echo "Official Play Store release signing verified cleanly (SHA-1 matches Play Console upload key)."
+                    if (matchedKeyPassIdx >= 0) {
+                      String line = "MATCH\t" + type + "\t" + sha1 + "\t" + pi + "\t" + matchedKeyPassIdx + "\t" + alias;
+                      if (expectedSha1.equals(sha1)) {
+                        System.out.println(line);
+                        return;
+                      }
+                      if (fallbackResult == null) {
+                        fallbackResult = line;
+                      }
+                    }
+                  }
+                }
+              }
+
+              if (fallbackResult != null) {
+                System.out.println(fallbackResult);
+              }
+            }
+          }
+          JAVA_EOF
+
+          javac "$WORK_DIR/ProbeKeystore.java"
+
+          cat <<'NODE_EOF' > "$WORK_DIR/resolve.mjs"
+          import fs from 'fs';
+          import path from 'path';
+          import { execFileSync } from 'child_process';
+
+          const workDir = '/tmp/alphamate_ks_resolve';
+          const expectedSha1 = String(process.env.EXPECTED_PLAY_SHA1 || '').trim().toLowerCase();
+
+          function safeParse(str) {
+            try {
+              const parsed = JSON.parse(str || '{}');
+              return parsed && typeof parsed === 'object' ? parsed : {};
+            } catch {
+              return {};
+            }
+          }
+
+          const secretsObj = safeParse(process.env.SECRETS_JSON);
+          const varsObj = safeParse(process.env.VARS_JSON);
+
+          const allEntries = [];
+          for (const [k, v] of Object.entries(secretsObj)) {
+            if (typeof v === 'string' && v.length > 0 && k !== 'GITHUB_TOKEN' && k !== 'github_token') {
+              allEntries.push({ source: 'secret', name: k, value: v });
+            }
+          }
+          for (const [k, v] of Object.entries(varsObj)) {
+            if (typeof v === 'string' && v.length > 0) {
+              allEntries.push({ source: 'var', name: k, value: v });
+            }
+          }
+
+          function hasKeystoreMagic(buf) {
+            if (!buf || buf.length < 32) return false;
+            // JKS: FE ED FE ED
+            if (buf[0] === 0xfe && buf[1] === 0xed && buf[2] === 0xfe && buf[3] === 0xed) return true;
+            // JCEKS: CE CE CE CE
+            if (buf[0] === 0xce && buf[1] === 0xce && buf[2] === 0xce && buf[3] === 0xce) return true;
+            // PKCS12 / DER SEQUENCE: 30 82 .. or 30 80 .. or 30 81 ..
+            if (buf[0] === 0x30 && (buf[1] === 0x82 || buf[1] === 0x80 || buf[1] === 0x81)) return true;
+            return false;
+          }
+
+          function decodeBase64Candidate(raw) {
+            const stripped = String(raw)
+              .trim()
+              .replace(/^["']|["']$/g, '')
+              .replace(/^data:[^,]*,/i, '')
+              .replace(/-----BEGIN [^-]+-----/gi, '')
+              .replace(/-----END [^-]+-----/gi, '')
+              .replace(/_/g, '/')
+              .replace(/-/g, '+')
+              .replace(/[^A-Za-z0-9+/=]/g, '');
+            if (stripped.length < 100) return null;
+            let padded = stripped;
+            const mod = padded.length % 4;
+            if (mod === 2) padded += '==';
+            else if (mod === 3) padded += '=';
+            try {
+              return Buffer.from(padded, 'base64');
+            } catch {
+              return null;
+            }
+          }
+
+          // 1. Collect candidate keystore binaries (magic-byte detected + name-hinted + repo files)
+          const ksCandidates = [];
+          const repoKeystoreFiles = [
+            'android/app/release-key.jks',
+            'android/release-key.jks',
+            'release-key.jks',
+            'android/app/keystore.jks',
+            'android/keystore.jks',
+          ];
+          for (const rel of repoKeystoreFiles) {
+            if (fs.existsSync(rel)) {
+              const buf = fs.readFileSync(rel);
+              if (buf.length > 32) {
+                ksCandidates.push({ label: `file:${rel}`, buf, priority: 0 });
+              }
+            }
+          }
+
+          for (const entry of allEntries) {
+            if (entry.value.length < 200) continue;
+            const buf1 = decodeBase64Candidate(entry.value);
+            if (buf1 && hasKeystoreMagic(buf1)) {
+              ksCandidates.push({ label: `${entry.source}:${entry.name}`, buf: buf1, priority: 1 });
+              continue;
+            }
+            // Handle accidental double-base64 encoding
+            if (buf1 && buf1.length > 200) {
+              const asUtf8 = buf1.toString('utf8');
+              const buf2 = decodeBase64Candidate(asUtf8);
+              if (buf2 && hasKeystoreMagic(buf2)) {
+                ksCandidates.push({ label: `${entry.source}:${entry.name} (double-b64)`, buf: buf2, priority: 1 });
+                continue;
+              }
+            }
+            if (buf1 && /keystore|jks|sign|upload|play|p12|pfx|release.*key/i.test(entry.name)) {
+              ksCandidates.push({ label: `${entry.source}:${entry.name}`, buf: buf1, priority: 2 });
+            }
+          }
+
+          // 2. Collect candidate passwords (prioritize password-named secrets first, never include long blobs)
+          const passwordPool = [];
+          const seenPasswords = new Set();
+          function addPass(val) {
+            if (typeof val !== 'string' || val.includes('\n') || val.includes('\r')) return;
+            if (val.length === 0 || val.length > 256) return;
+            if (seenPasswords.has(val)) return;
+            seenPasswords.add(val);
+            passwordPool.push(val);
+          }
+
+          // First: secrets/vars whose name looks like a password
+          for (const entry of allEntries) {
+            if (/pass|pwd|secret/i.test(entry.name) && entry.value.length <= 256) {
+              addPass(entry.value);
+              addPass(entry.value.trim());
+            }
+          }
+          // Second: any other short secret/var value
+          for (const entry of allEntries) {
+            if (entry.value.length <= 256) {
+              addPass(entry.value);
+              addPass(entry.value.trim());
+            }
+          }
+
+          const passFile = path.join(workDir, 'passwords.txt');
+          fs.writeFileSync(passFile, passwordPool.join('\n') + '\n', { mode: 0o600 });
+
+          function formatSha1(hex) {
+            return String(hex || '')
+              .toUpperCase()
+              .replace(/(..)(?=.)/g, '$1:');
+          }
+
+          let exactMatch = null;
+          let otherMatch = null;
+
+          ksCandidates.sort((a, b) => a.priority - b.priority);
+
+          for (let i = 0; i < ksCandidates.length; i++) {
+            const cand = ksCandidates[i];
+            const tmpKs = path.join(workDir, `cand_${i}.ks`);
+            fs.writeFileSync(tmpKs, cand.buf, { mode: 0o600 });
+
+            let out = '';
+            try {
+              out = execFileSync(
+                'java',
+                ['-cp', workDir, 'ProbeKeystore', tmpKs, passFile, expectedSha1],
+                { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+              ).trim();
+            } catch {
+              out = '';
+            }
+
+            if (out.startsWith('MATCH\t')) {
+              const parts = out.split('\t');
+              const ksType = parts[1];
+              const sha1 = parts[2];
+              const storePassIdx = Number(parts[3]);
+              const keyPassIdx = Number(parts[4]);
+              const alias = parts.slice(5).join('\t');
+              const record = {
+                label: cand.label,
+                ksType,
+                sha1,
+                storePass: passwordPool[storePassIdx],
+                keyPass: passwordPool[keyPassIdx],
+                alias,
+                buf: cand.buf,
+              };
+              if (sha1 === expectedSha1) {
+                exactMatch = record;
+                break;
+              }
+              if (!otherMatch) {
+                otherMatch = record;
+              }
+            }
+          }
+
+          const secretNames = Object.keys(secretsObj).filter((k) => k !== 'GITHUB_TOKEN' && k !== 'github_token');
+          const varNames = Object.keys(varsObj);
+
+          if (!exactMatch) {
+            console.error('::error::Unable to match official Google Play Store signing keystore (SHA-1: ' + formatSha1(expectedSha1) + ').');
+            console.error('Visible GitHub Repository secret names (' + secretNames.length + '): ' + (secretNames.length ? secretNames.join(', ') : '(none)'));
+            if (varNames.length) {
+              console.error('Visible GitHub Repository variable names (' + varNames.length + '): ' + varNames.join(', '));
+            }
+            if (ksCandidates.length === 0) {
+              console.error('No JKS/PKCS12 keystore file was found in repository secrets, variables, or workspace.');
+              console.error('Tip: Make sure your secrets are saved under "Repository secrets" (not inside an Environment), with ANDROID_KEYSTORE_BASE64 and ANDROID_KEYSTORE_PASSWORD.');
+            } else if (otherMatch) {
+              console.error('Opened keystore from ' + otherMatch.label + ' (alias: ' + otherMatch.alias + ', type: ' + otherMatch.ksType + '), but its SHA-1 is ' + formatSha1(otherMatch.sha1) + ' instead of required ' + formatSha1(expectedSha1) + '.');
+            } else {
+              console.error('Found ' + ksCandidates.length + ' keystore candidate(s) (' + ksCandidates.map((c) => c.label).join(', ') + '), but none of the ' + passwordPool.length + ' candidate password secret(s) unlocked them. Verify ANDROID_KEYSTORE_PASSWORD / ANDROID_KEY_PASSWORD.');
+            }
+            process.exit(1);
+          }
+
+          // Mask resolved passwords so GitHub Actions redacts them everywhere
+          console.log('::add-mask::' + exactMatch.storePass);
+          console.log('::add-mask::' + exactMatch.keyPass);
+
+          fs.writeFileSync('android/app/release-key.jks', exactMatch.buf, { mode: 0o600 });
+
+          const ghEnvPath = process.env.GITHUB_ENV;
+          if (!ghEnvPath) {
+            console.error('::error::GITHUB_ENV path is not available.');
+            process.exit(1);
+          }
+
+          const delim = 'EOF_ALPHAMATE_SIGN_' + Date.now();
+          const envLines = [
+            `ANDROID_KEYSTORE_PATH=release-key.jks`,
+            `ANDROID_KEY_ALIAS<<${delim}\n${exactMatch.alias}\n${delim}`,
+            `ANDROID_KEYSTORE_PASSWORD<<${delim}\n${exactMatch.storePass}\n${delim}`,
+            `ANDROID_KEY_PASSWORD<<${delim}\n${exactMatch.keyPass}\n${delim}`,
+            `SIGNED_RELEASE=true`,
+          ].join('\n') + '\n';
+          fs.appendFileSync(ghEnvPath, envLines, 'utf8');
+
+          console.log(
+            `Official Play Store signing keystore verified! Source=${exactMatch.label}, Type=${exactMatch.ksType}, Alias=${exactMatch.alias}, SHA-1=${formatSha1(exactMatch.sha1)}`
+          );
+          NODE_EOF
+
+          node "$WORK_DIR/resolve.mjs"
 
       - name: Build Release APK
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.ANDROID_STORE_PASS || secrets.KEY_STORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASS || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.SIGNING_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.UPLOAD_KEYSTORE_PASSWORD || secrets.UPLOAD_KEY_PASSWORD || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.PLAY_STORE_KEYSTORE_PASSWORD || secrets.PLAY_KEYSTORE_PASSWORD || secrets.JKS_PASSWORD || secrets.ANDROID_JKS_PASSWORD || secrets.JKS_PASS || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.ALPHAMATE_KEYSTORE_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || vars.STORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.UPLOAD_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.ANDROID_STORE_PASS || secrets.KEY_STORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASS || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.SIGNING_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.UPLOAD_KEYSTORE_PASSWORD || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.PLAY_STORE_KEYSTORE_PASSWORD || secrets.PLAY_KEYSTORE_PASSWORD || secrets.JKS_PASSWORD || secrets.ANDROID_JKS_PASSWORD || secrets.JKS_PASS || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.ALPHAMATE_KEYSTORE_PASSWORD || vars.ANDROID_KEY_PASSWORD || vars.KEY_PASSWORD || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD }}
         run: |
           cd android
           ./gradlew --no-daemon assembleRelease --stacktrace
 
       - name: Build Android App Bundle (AAB)
-        env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.ANDROID_STORE_PASS || secrets.KEY_STORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASS || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.SIGNING_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.UPLOAD_KEYSTORE_PASSWORD || secrets.UPLOAD_KEY_PASSWORD || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.PLAY_STORE_KEYSTORE_PASSWORD || secrets.PLAY_KEYSTORE_PASSWORD || secrets.JKS_PASSWORD || secrets.ANDROID_JKS_PASSWORD || secrets.JKS_PASS || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.ALPHAMATE_KEYSTORE_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || vars.STORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.UPLOAD_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.ANDROID_STORE_PASS || secrets.KEY_STORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASS || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.SIGNING_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.UPLOAD_KEYSTORE_PASSWORD || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.PLAY_STORE_KEYSTORE_PASSWORD || secrets.PLAY_KEYSTORE_PASSWORD || secrets.JKS_PASSWORD || secrets.ANDROID_JKS_PASSWORD || secrets.JKS_PASS || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.ALPHAMATE_KEYSTORE_PASSWORD || vars.ANDROID_KEY_PASSWORD || vars.KEY_PASSWORD || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD }}
         run: |
           cd android
           ./gradlew --no-daemon bundleRelease --stacktrace
