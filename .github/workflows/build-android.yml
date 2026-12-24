@@ -68,9 +68,10 @@ jobs:
 
       - name: Prepare Android Signing Keystore
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE || secrets.KEYSTORE_FILE || secrets.SIGNING_KEY || secrets.SIGNING_KEY_BASE64 || secrets.ANDROID_SIGNING_KEY || secrets.ANDROID_SIGNING_KEY_BASE64 || secrets.SIGNING_KEYSTORE || secrets.SIGNING_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_B64 || secrets.KEYSTORE_B64 || secrets.RELEASE_SIGNING_KEY || secrets.RELEASE_KEY_BASE64 || secrets.PLAYSTORE_KEYSTORE_BASE64 || secrets.PLAYSTORE_KEYSTORE || secrets.UPLOAD_KEYSTORE_BASE64 || secrets.UPLOAD_KEYSTORE || secrets.JKS_BASE64 || secrets.ANDROID_JKS_BASE64 || secrets.KEYSTORE || vars.ANDROID_KEYSTORE_BASE64 || vars.KEYSTORE_BASE64 || vars.RELEASE_KEYSTORE_BASE64 || vars.ANDROID_KEYSTORE }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.JKS_PASSWORD || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || vars.STORE_PASSWORD }}
-          KEY_ALIAS_INPUT: ${{ secrets.ANDROID_KEY_ALIAS || secrets.KEY_ALIAS || secrets.KEYSTORE_ALIAS || secrets.ALIAS || secrets.SIGNING_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS || secrets.ANDROID_ALIAS || vars.ANDROID_KEY_ALIAS || vars.KEY_ALIAS || vars.KEYSTORE_ALIAS || vars.ALIAS || vars.SIGNING_KEY_ALIAS || vars.RELEASE_KEY_ALIAS || vars.ANDROID_ALIAS }}
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE || secrets.KEYSTORE_FILE || secrets.SIGNING_KEY || secrets.SIGNING_KEY_BASE64 || secrets.ANDROID_SIGNING_KEY || secrets.ANDROID_SIGNING_KEY_BASE64 || secrets.SIGNING_KEYSTORE || secrets.SIGNING_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_B64 || secrets.KEYSTORE_B64 || secrets.RELEASE_SIGNING_KEY || secrets.RELEASE_KEY_BASE64 || secrets.PLAYSTORE_KEYSTORE_BASE64 || secrets.PLAYSTORE_KEYSTORE || secrets.PLAY_STORE_KEYSTORE_BASE64 || secrets.PLAY_KEYSTORE_BASE64 || secrets.UPLOAD_KEYSTORE_BASE64 || secrets.UPLOAD_KEYSTORE || secrets.UPLOAD_KEY_BASE64 || secrets.UPLOAD_KEY || secrets.KEY_STORE_BASE64 || secrets.ANDROID_KEY_STORE_BASE64 || secrets.RELEASE_KEYSTORE || secrets.ANDROID_RELEASE_KEYSTORE_BASE64 || secrets.ANDROID_RELEASE_KEYSTORE || secrets.JKS_BASE64 || secrets.ANDROID_JKS_BASE64 || secrets.ALPHAMATE_KEYSTORE_BASE64 || secrets.ALPHAMATE_KEYSTORE || secrets.KEYSTORE || vars.ANDROID_KEYSTORE_BASE64 || vars.KEYSTORE_BASE64 || vars.RELEASE_KEYSTORE_BASE64 || vars.ANDROID_KEYSTORE }}
+          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.ANDROID_STORE_PASS || secrets.KEY_STORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASS || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.SIGNING_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.UPLOAD_KEYSTORE_PASSWORD || secrets.UPLOAD_KEY_PASSWORD || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.PLAY_STORE_KEYSTORE_PASSWORD || secrets.PLAY_KEYSTORE_PASSWORD || secrets.JKS_PASSWORD || secrets.ANDROID_JKS_PASSWORD || secrets.JKS_PASS || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.ALPHAMATE_KEYSTORE_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || vars.STORE_PASSWORD }}
+          KEY_ALIAS_INPUT: ${{ secrets.ANDROID_KEY_ALIAS || secrets.KEY_ALIAS || secrets.KEYSTORE_ALIAS || secrets.ANDROID_KEYSTORE_ALIAS || secrets.KEY_STORE_ALIAS || secrets.ALIAS || secrets.SIGNING_KEY_ALIAS || secrets.RELEASE_KEY_ALIAS || secrets.ANDROID_ALIAS || secrets.UPLOAD_KEY_ALIAS || secrets.PLAYSTORE_KEY_ALIAS || secrets.PLAY_STORE_KEY_ALIAS || secrets.JKS_ALIAS || secrets.ALPHAMATE_KEY_ALIAS || vars.ANDROID_KEY_ALIAS || vars.KEY_ALIAS || vars.KEYSTORE_ALIAS || vars.ALIAS || vars.SIGNING_KEY_ALIAS || vars.RELEASE_KEY_ALIAS || vars.ANDROID_ALIAS }}
+          EXPECTED_PLAY_SHA1: "cd1ad81deb0bd0a3156ba5f727969c193b51b4da"
         run: |
           set -euo pipefail
 
@@ -96,66 +97,69 @@ jobs:
             HAS_OFFICIAL="true"
           fi
 
-          if [ "$HAS_OFFICIAL" = "true" ]; then
-            LIST_OUT=$(keytool -list -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" 2>/dev/null || true)
-            DETECTED_ALIAS=$(printf '%s\n' "$LIST_OUT" | grep "PrivateKeyEntry" | head -n 1 | cut -d',' -f1 | xargs || true)
-            RESOLVED_ALIAS="${DETECTED_ALIAS:-${KEY_ALIAS_INPUT:-alphamate}}"
-
-            if [ -n "${KEY_ALIAS_INPUT:-}" ]; then
-              if keytool -list -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS_INPUT" >/dev/null 2>&1; then
-                RESOLVED_ALIAS="$KEY_ALIAS_INPUT"
-              fi
-            fi
-
-            if ! keytool -list -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" -alias "$RESOLVED_ALIAS" >/dev/null 2>&1; then
-              echo "::error::Failed to open release-key.jks with alias ${RESOLVED_ALIAS}. Check keystore password and alias secrets."
-              exit 1
-            fi
-
-            {
-              echo "ANDROID_KEYSTORE_PATH=release-key.jks"
-              echo "ANDROID_KEY_ALIAS=${RESOLVED_ALIAS}"
-              echo "SIGNED_RELEASE=true"
-              echo "PREVIEW_SIGNED=false"
-            } >> "$GITHUB_ENV"
-            echo "Official Play Store release signing configured cleanly with alias: ${RESOLVED_ALIAS}"
-          else
-            echo "No repository release keystore secret matched; generating clean signing keystore for Release APK and AAB."
-            PREVIEW_PASS="AlphaMatePreviewKey2026!"
-            PREVIEW_ALIAS="alphamate-preview"
-            rm -f android/app/release-key.jks
-            keytool -genkeypair -v \
-              -keystore android/app/release-key.jks \
-              -storetype PKCS12 \
-              -keyalg RSA \
-              -keysize 2048 \
-              -validity 365 \
-              -alias "$PREVIEW_ALIAS" \
-              -storepass "$PREVIEW_PASS" \
-              -keypass "$PREVIEW_PASS" \
-              -dname "CN=Alpha Mate Live Party, OU=Mobile, O=Alpha Mate, L=Dubai, ST=Dubai, C=AE"
-
-            {
-              echo "ANDROID_KEYSTORE_PATH=release-key.jks"
-              echo "ANDROID_KEY_ALIAS=${PREVIEW_ALIAS}"
-              echo "PREVIEW_KEYSTORE_PASSWORD=${PREVIEW_PASS}"
-              echo "SIGNED_RELEASE=false"
-              echo "PREVIEW_SIGNED=true"
-            } >> "$GITHUB_ENV"
+          if [ "$HAS_OFFICIAL" != "true" ]; then
+            echo "::error::Official Google Play Store signing keystore secrets are missing in GitHub Repository Secrets."
+            echo "Detected status: KEYSTORE_B64=$([ -n "${KEYSTORE_B64:-}" ] && echo "SET" || echo "MISSING"), KEYSTORE_PASS=$([ -n "${KEYSTORE_PASS:-}" ] && echo "SET" || echo "MISSING")"
+            echo "Google Play Console requires your AAB to be signed with the exact original upload keystore:"
+            echo "  Expected SHA-1: CD:1A:D8:1D:EB:0B:D0:A3:15:6B:A5:F7:27:96:9C:19:3B:51:B4:DA"
+            echo "Add these GitHub Repository Secrets (Settings -> Secrets and variables -> Actions -> Repository secrets):"
+            echo "  - ANDROID_KEYSTORE_BASE64 (base64 of your original .jks keystore)"
+            echo "  - ANDROID_KEYSTORE_PASSWORD (keystore store password)"
+            echo "  - ANDROID_KEY_ALIAS (your key alias, e.g. alphamate)"
+            echo "  - ANDROID_KEY_PASSWORD (key password)"
+            exit 1
           fi
+
+          LIST_OUT=$(keytool -list -v -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" 2>/dev/null || true)
+          if [ -z "$LIST_OUT" ]; then
+            echo "::error::Failed to open release-key.jks with the provided keystore password. Verify ANDROID_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+
+          DETECTED_ALIAS=$(keytool -list -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" 2>/dev/null | grep "PrivateKeyEntry" | head -n 1 | cut -d',' -f1 | xargs || true)
+          RESOLVED_ALIAS="${DETECTED_ALIAS:-${KEY_ALIAS_INPUT:-alphamate}}"
+
+          if [ -n "${KEY_ALIAS_INPUT:-}" ]; then
+            if keytool -list -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" -alias "$KEY_ALIAS_INPUT" >/dev/null 2>&1; then
+              RESOLVED_ALIAS="$KEY_ALIAS_INPUT"
+            fi
+          fi
+
+          ALIAS_INFO=$(keytool -list -v -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" -alias "$RESOLVED_ALIAS" 2>/dev/null || true)
+          if [ -z "$ALIAS_INFO" ]; then
+            echo "::error::Failed to open release-key.jks with alias ${RESOLVED_ALIAS}. Check ANDROID_KEY_ALIAS and ANDROID_KEYSTORE_PASSWORD."
+            exit 1
+          fi
+
+          KEYSTORE_SHA1_RAW=$(printf '%s\n' "$ALIAS_INFO" | grep -Ei "SHA-?1:" | head -n 1 | sed -E 's/.*[Ss][Hh][Aa]-?1:[[:space:]]*//' | tr -d '[:space:]:' | tr '[:upper:]' '[:lower:]' || true)
+          KEYSTORE_SHA1_FMT=$(printf '%s' "$KEYSTORE_SHA1_RAW" | tr '[:lower:]' '[:upper:]' | sed 's/../&:/g; s/:$//' || true)
+          echo "Loaded keystore alias '${RESOLVED_ALIAS}' with SHA-1: ${KEYSTORE_SHA1_FMT:-unknown}"
+
+          if [ "$KEYSTORE_SHA1_RAW" != "$EXPECTED_PLAY_SHA1" ]; then
+            echo "::error::Keystore SHA-1 mismatch! Play Console requires CD:1A:D8:1D:EB:0B:D0:A3:15:6B:A5:F7:27:96:9C:19:3B:51:B4:DA, but provided keystore has ${KEYSTORE_SHA1_FMT:-unknown}."
+            echo "Replace ANDROID_KEYSTORE_BASE64 with your original Play Store upload keystore (.jks) matching SHA-1 CD:1A:D8:1D:EB:0B:D0:A3:15:6B:A5:F7:27:96:9C:19:3B:51:B4:DA."
+            exit 1
+          fi
+
+          {
+            echo "ANDROID_KEYSTORE_PATH=release-key.jks"
+            echo "ANDROID_KEY_ALIAS=${RESOLVED_ALIAS}"
+            echo "SIGNED_RELEASE=true"
+          } >> "$GITHUB_ENV"
+          echo "Official Play Store release signing verified cleanly (SHA-1 matches Play Console upload key)."
 
       - name: Build Release APK
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.JKS_PASSWORD || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || vars.STORE_PASSWORD || env.PREVIEW_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.JKS_PASSWORD || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.PLAYSTORE_KEYSTORE_PASSWORD || vars.ANDROID_KEY_PASSWORD || vars.KEY_PASSWORD || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || env.PREVIEW_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.ANDROID_STORE_PASS || secrets.KEY_STORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASS || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.SIGNING_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.UPLOAD_KEYSTORE_PASSWORD || secrets.UPLOAD_KEY_PASSWORD || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.PLAY_STORE_KEYSTORE_PASSWORD || secrets.PLAY_KEYSTORE_PASSWORD || secrets.JKS_PASSWORD || secrets.ANDROID_JKS_PASSWORD || secrets.JKS_PASS || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.ALPHAMATE_KEYSTORE_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || vars.STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.UPLOAD_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.ANDROID_STORE_PASS || secrets.KEY_STORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASS || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.SIGNING_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.UPLOAD_KEYSTORE_PASSWORD || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.PLAY_STORE_KEYSTORE_PASSWORD || secrets.PLAY_KEYSTORE_PASSWORD || secrets.JKS_PASSWORD || secrets.ANDROID_JKS_PASSWORD || secrets.JKS_PASS || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.ALPHAMATE_KEYSTORE_PASSWORD || vars.ANDROID_KEY_PASSWORD || vars.KEY_PASSWORD || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD }}
         run: |
           cd android
           ./gradlew --no-daemon assembleRelease --stacktrace
 
       - name: Build Android App Bundle (AAB)
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.JKS_PASSWORD || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || vars.STORE_PASSWORD || env.PREVIEW_KEYSTORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.JKS_PASSWORD || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.PLAYSTORE_KEYSTORE_PASSWORD || vars.ANDROID_KEY_PASSWORD || vars.KEY_PASSWORD || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || env.PREVIEW_KEYSTORE_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.ANDROID_STORE_PASS || secrets.KEY_STORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASS || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.SIGNING_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.UPLOAD_KEYSTORE_PASSWORD || secrets.UPLOAD_KEY_PASSWORD || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.PLAY_STORE_KEYSTORE_PASSWORD || secrets.PLAY_KEYSTORE_PASSWORD || secrets.JKS_PASSWORD || secrets.ANDROID_JKS_PASSWORD || secrets.JKS_PASS || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.ALPHAMATE_KEYSTORE_PASSWORD || secrets.SIGNING_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD || vars.STORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.KEY_PASS || secrets.SIGNING_KEY_PASSWORD || secrets.RELEASE_KEY_PASSWORD || secrets.UPLOAD_KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD || secrets.KEY_STORE_PASSWORD || secrets.KEYSTORE_PASS || secrets.ANDROID_KEYSTORE_PASS || secrets.ANDROID_STORE_PASS || secrets.KEY_STORE_PASS || secrets.RELEASE_KEYSTORE_PASSWORD || secrets.RELEASE_KEYSTORE_PASS || secrets.RELEASE_STORE_PASSWORD || secrets.SIGNING_STORE_PASSWORD || secrets.SIGNING_KEYSTORE_PASSWORD || secrets.SIGNING_PASSWORD || secrets.ANDROID_STORE_PASSWORD || secrets.UPLOAD_KEYSTORE_PASSWORD || secrets.PLAYSTORE_KEYSTORE_PASSWORD || secrets.PLAY_STORE_KEYSTORE_PASSWORD || secrets.PLAY_KEYSTORE_PASSWORD || secrets.JKS_PASSWORD || secrets.ANDROID_JKS_PASSWORD || secrets.JKS_PASS || secrets.KS_PASSWORD || secrets.STORE_PASS || secrets.ALPHAMATE_KEYSTORE_PASSWORD || vars.ANDROID_KEY_PASSWORD || vars.KEY_PASSWORD || vars.ANDROID_KEYSTORE_PASSWORD || vars.KEYSTORE_PASSWORD }}
         run: |
           cd android
           ./gradlew --no-daemon bundleRelease --stacktrace
@@ -258,6 +262,13 @@ jobs:
               System.out.println("AAB verified cleanly: " + verifiedEntries + " signed entries");
               System.out.println("AAB Signer DN: " + signerCert.getSubjectX500Principal().getName());
               System.out.println("AAB Signer SHA-1: " + sb);
+              String actualHex = sb.toString().replace(":", "").toLowerCase();
+              String expectedHex = "cd1ad81deb0bd0a3156ba5f727969c193b51b4da";
+              if (!expectedHex.equals(actualHex)) {
+                throw new SecurityException(
+                  "AAB Signer SHA-1 (" + sb.toString().toUpperCase() + ") does not match Play Console upload key (CD:1A:D8:1D:EB:0B:D0:A3:15:6B:A5:F7:27:96:9C:19:3B:51:B4:DA)"
+                );
+              }
             }
           }
           EOF
