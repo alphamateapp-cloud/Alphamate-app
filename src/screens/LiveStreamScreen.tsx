@@ -8096,10 +8096,6 @@ export const LiveStreamScreen: React.FC = () => {
           setGiftRecipientUser(null);
         }}
         onRecharge={() => setCurrentScreen('wallet')}
-        onOpenLuckyDraw={() => {
-          setShowGiftDrawer(false);
-          setShowLuckyDrawModal(true);
-        }}
       />
 
       {/* Share Broadcast Modal */}

@@ -1103,7 +1103,13 @@ class RealtimeSfuStreamingEngine {
     sessionId: string,
     pc: RTCPeerConnection,
     remoteTracks: Array<{ publisherSessionId: string; trackName: string; peerId?: string }>,
-    context?: { contextType: 'live' | 'party'; contextId: string; speakerPeerIds?: string[] },
+    context?: {
+      contextType?: 'live' | 'party';
+      contextId?: string;
+      speakerPeerIds?: string[];
+      parentStreamId?: string;
+      guestStreamId?: string;
+    },
     onAssignedMids?: (assigned: Array<{ mid: string; trackName: string; publisherSessionId: string; peerId?: string }>) => void
   ): Promise<Array<{ mid: string; trackName: string; publisherSessionId: string }>> {
     return this.enqueueSessionOp(sessionId, async () => {
@@ -2112,7 +2118,12 @@ class RealtimeSfuStreamingEngine {
           publisherSessionId: hostSfuSessionId,
           trackName: t.trackName,
         })),
-        { contextType: 'live', contextId: streamId }
+        isGuestStream
+          ? {
+              ...(existing.parentStreamId ? { parentStreamId: existing.parentStreamId } : {}),
+              guestStreamId: streamId,
+            }
+          : { contextType: 'live', contextId: streamId }
       );
 
       await Promise.all([
@@ -2993,6 +3004,7 @@ class RealtimeSfuStreamingEngine {
     };
 
     try {
+      const isGuestStream = Boolean(options.parentStreamId || streamId.startsWith('lg_'));
       const assigned = await this.subscribeTracksOnSession(
         viewerSessionId,
         pc,
@@ -3000,7 +3012,12 @@ class RealtimeSfuStreamingEngine {
           publisherSessionId: hostSfuSessionId,
           trackName: t.trackName,
         })),
-        { contextType: 'live', contextId: streamId }
+        isGuestStream
+          ? {
+              ...(options.parentStreamId ? { parentStreamId: options.parentStreamId } : {}),
+              guestStreamId: streamId,
+            }
+          : { contextType: 'live', contextId: streamId }
       );
 
       await Promise.all([

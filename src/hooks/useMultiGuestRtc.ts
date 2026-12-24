@@ -141,8 +141,9 @@ export function useMultiGuestRtc(params: {
       const hasSfu = Boolean(guest.sfuSessionId && guest.publishedTracks && guest.publishedTracks.length > 0);
       if (!hasAgora && !hasSfu) return;
 
-      const trackSig = (guest.publishedTracks || [])
+      const trackSig = [...(guest.publishedTracks || [])]
         .map((t) => `${t.kind}:${t.trackName}`)
+        .sort()
         .join(',');
       const effectiveAgoraKey = guest.sfuSessionId || (guest.agoraChannelName ? `agora:${guest.agoraChannelName}` : '');
       const sessionKey = hasAgora
@@ -319,6 +320,11 @@ export function useMultiGuestRtc(params: {
           }
           if (typeof window !== 'undefined') {
             window.dispatchEvent(new CustomEvent('alphamate-unlock-live-audio'));
+            window.setTimeout(() => {
+              if (!entry.cancelled && activeSubsRef.current.get(userId) === entry) {
+                window.dispatchEvent(new CustomEvent('alphamate-unlock-live-audio'));
+              }
+            }, 600);
           }
         })
         .catch((err) => {

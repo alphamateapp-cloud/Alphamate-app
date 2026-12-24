@@ -876,8 +876,37 @@ export function createApiApp() {
     const remoteTracks = tracks.filter((t) => t.location === 'remote');
     if (!remoteTracks.length) return { ok: true };
 
+    const uid = req.firebaseUser.uid;
+    const idToken = req.firebaseIdToken;
     const contextType = req.body?.contextType;
     const contextId = req.body?.contextId;
+    const rawParentStreamId =
+      typeof req.body?.parentStreamId === 'string' ? req.body.parentStreamId.trim() : '';
+    const rawGuestStreamId =
+      typeof req.body?.guestStreamId === 'string' ? req.body.guestStreamId.trim() : '';
+    const isGuestTrackContext = Boolean(
+      rawGuestStreamId.startsWith('lg_') ||
+        (contextType === 'live' && typeof contextId === 'string' && contextId.startsWith('lg_'))
+    );
+
+    if (isGuestTrackContext) {
+      if (rawParentStreamId) {
+        if (!isValidResourceId(rawParentStreamId)) {
+          return { ok: false, status: 400, error: 'Invalid parent live stream ID.' };
+        }
+        const parentDoc = await getCachedOrFreshLiveStreamDoc(rawParentStreamId, idToken, false);
+        if (!parentDoc || parentDoc.isActive === false) {
+          return { ok: false, status: 404, error: 'Parent live stream is not active or no longer exists.' };
+        }
+        const blocked = Array.isArray(parentDoc.blockedUserIds) ? parentDoc.blockedUserIds : [];
+        const kicked = Array.isArray(parentDoc.kickedUserIds) ? parentDoc.kickedUserIds : [];
+        if (blocked.includes(uid) || kicked.includes(uid)) {
+          return { ok: false, status: 403, error: 'Access to this live stream is restricted.' };
+        }
+      }
+      return { ok: true };
+    }
+
     if (!contextType || !contextId) {
       return { ok: true };
     }
@@ -885,9 +914,6 @@ export function createApiApp() {
     if (!isValidResourceId(contextId)) {
       return { ok: false, status: 400, error: 'Invalid room or stream contextId.' };
     }
-
-    const uid = req.firebaseUser.uid;
-    const idToken = req.firebaseIdToken;
 
     if (contextType === 'live') {
       const streamDoc = await getCachedOrFreshLiveStreamDoc(contextId, idToken, false);

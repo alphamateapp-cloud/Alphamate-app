@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, Crown, Flame, Gift as GiftIcon, Layers, ListOrdered, Sparkles, Users, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Crown, Flame, Gift as GiftIcon, Layers, ListOrdered, Users, X } from 'lucide-react';
 import { Gift } from '../../types';
 import { GiftCacheBadge, GiftCacheBar, GiftIconImage } from './GiftBoxMedia';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
@@ -122,7 +122,6 @@ interface FastGiftDrawerProps {
   onSend: (options?: FastGiftSendOptions) => void;
   onClose: () => void;
   onRecharge: () => void;
-  onOpenLuckyDraw?: () => void;
 }
 
 const LIVE_QUANTITIES = [1, 5, 10, 66, 99, 188, 520] as const;
@@ -154,7 +153,6 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
   onSend,
   onClose,
   onRecharge,
-  onOpenLuckyDraw,
 }) => {
   const [cacheSnapshot, setCacheSnapshot] = useState(() => getGiftMediaCacheSnapshot());
   const [priceSortOrder, setPriceSortOrder] = useState<'default' | 'desc' | 'asc'>('desc');
@@ -189,7 +187,6 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
     onSend,
     onClose,
     onRecharge,
-    onOpenLuckyDraw,
     onChangePlaybackMode,
     onToggleRecipient,
     onToggleSelectAll,
@@ -200,7 +197,6 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
     onSend,
     onClose,
     onRecharge,
-    onOpenLuckyDraw,
     onChangePlaybackMode,
     onToggleRecipient,
     onToggleSelectAll,
@@ -381,16 +377,6 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
                   💰 {coins.toLocaleString()}
                 </span>
               </div>
-            )}
-            {mode === 'live' && onOpenLuckyDraw && (
-              <button
-                type="button"
-                onClick={() => callbacksRef.current.onOpenLuckyDraw?.()}
-                className="px-2 py-1 rounded-full bg-gradient-to-r from-amber-400 to-[#EC4899] text-black font-black text-[10px] cursor-pointer flex items-center gap-1"
-              >
-                <Sparkles className="w-3 h-3 text-amber-950" />
-                <span>Lucky</span>
-              </button>
             )}
             <button
               type="button"
