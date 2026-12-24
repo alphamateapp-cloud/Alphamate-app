@@ -27,8 +27,32 @@ import { sanitizeAvatarString } from '../utils/imageCompressor';
 
 export const MIN_LEADERBOARD_USERS = 108;
 export const TIME_POINTS_PER_MINUTE = 25;
-const STORAGE_PREFIX = 'alphamate_leaderboard_v1_';
+/**
+ * Authoritative Overall Ranking Reset Epoch.
+ * Bumping LEADERBOARD_RESET_VERSION starts all Global, Party, Live, and Level rankings
+ * cleanly from 0 across every device and Firestore namespace without touching user wallets/profiles.
+ */
+export const LEADERBOARD_RESET_VERSION = 1;
+export const LEADERBOARD_RESET_MIN_MONTH = '2026-12';
+export const LEADERBOARD_RESET_EPOCH_MS = Date.UTC(2026, 11, 24, 5, 0, 0);
+const LEGACY_STORAGE_PREFIX = 'alphamate_leaderboard_v1_';
+const STORAGE_PREFIX = `alphamate_leaderboard_v2_r${LEADERBOARD_RESET_VERSION}_`;
 const VALID_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function stripLeaderboardResetSuffix(monthKey: string): string {
+  return String(monthKey || '').replace(/-r\d+$/, '');
+}
+
+export function toLeaderboardStorageMonthKey(monthKey: string): string {
+  const base = stripLeaderboardResetSuffix(monthKey);
+  if (!base || LEADERBOARD_RESET_VERSION <= 0) return base;
+  return `${base}-r${LEADERBOARD_RESET_VERSION}`;
+}
+
+export function isPreResetLeaderboardMonth(monthKey: string): boolean {
+  const base = stripLeaderboardResetSuffix(monthKey);
+  return Boolean(base && base < LEADERBOARD_RESET_MIN_MONTH);
+}
 
 // =========================================================================
 // CYCLE & TIME HELPERS (MONTHLY REFRESH + WEEKLY ROLLOVER)
@@ -136,7 +160,7 @@ export function getCountdownUntilHourReset(now: Date = new Date()): {
 }
 
 export function formatMonthLabel(monthKey: string): string {
-  const [yStr, mStr] = monthKey.split('-');
+  const [yStr, mStr] = stripLeaderboardResetSuffix(monthKey).split('-');
   const y = Number(yStr);
   const m = Number(mStr);
   if (!y || !m) return monthKey;
@@ -256,12 +280,18 @@ export function pruneExpiredLocalLeaderboardMonths(activeMonthKey: string, previ
   try {
     const keepKeys = new Set([
       `${STORAGE_PREFIX}${activeMonthKey}`,
-      `${STORAGE_PREFIX}${previousMonthKey}`,
+      ...(isPreResetLeaderboardMonth(previousMonthKey)
+        ? []
+        : [`${STORAGE_PREFIX}${previousMonthKey}`]),
     ]);
     const keysToRemove: string[] = [];
     for (let i = 0; i < localStorage.length; i += 1) {
       const k = localStorage.key(i);
-      if (k && k.startsWith(STORAGE_PREFIX) && !keepKeys.has(k)) {
+      if (
+        k &&
+        (k.startsWith(LEGACY_STORAGE_PREFIX) ||
+          (k.startsWith('alphamate_leaderboard_') && !keepKeys.has(k)))
+      ) {
         keysToRemove.push(k);
       }
     }
@@ -296,80 +326,12 @@ export function saveLocalLeaderboardOverrides(
 }
 
 export function generateMonthlyBaseRoster(
-  monthKey: string,
-  weekKey: string,
-  count: number = MIN_LEADERBOARD_USERS
+  _monthKey: string,
+  _weekKey: string,
+  _count: number = MIN_LEADERBOARD_USERS
 ): LeaderboardEntry[] {
-  const rng = createSeededRng(hashString(`alpha_mate_lb_${monthKey}`));
-  const entries: LeaderboardEntry[] = [];
-  const nowIso = new Date().toISOString();
-  const nowMs = Date.now();
-
-  for (let idx = 0; idx < count; idx += 1) {
-    const fn = FIRST_NAMES[(idx + Math.floor(rng() * FIRST_NAMES.length)) % FIRST_NAMES.length];
-    const ln = LAST_NAMES[(idx * 3 + Math.floor(rng() * LAST_NAMES.length)) % LAST_NAMES.length];
-    const displayName = `${fn} ${ln}`;
-    const handleSuffix = 10 + ((idx * 7 + Math.floor(rng() * 89)) % 89);
-    const username = `${fn.toLowerCase()}_${ln.toLowerCase()}${handleSuffix}`;
-    const uid = `lb_member_${monthKey}_${String(idx + 1).padStart(3, '0')}`;
-    const uniqueNum = 110000 + ((hashString(`${monthKey}_${idx}`) % 880000));
-    const uniqueId = `AM_${uniqueNum}`;
-
-    // Exponential decay + organic jitter so #1..#108 feel natural & competitive every month
-    const tierFactor = Math.pow(1 - idx / (count + 8), 2.35);
-    const giftCoins = Math.max(
-      120,
-      Math.round(tierFactor * 92000 + rng() * 1400 + (idx < 10 ? (10 - idx) * 2800 : 0))
-    );
-    const receivedDiamonds = Math.round(giftCoins * 0.6);
-    const giftsCount = Math.max(1, Math.round(giftCoins / (160 + rng() * 240)));
-
-    // Time spent ranges roughly from ~1h up to ~110h over a month
-    const timeSpentMinutes = Math.max(
-      35,
-      Math.round(tierFactor * 5400 + rng() * 480 + (idx % 7) * 25)
-    );
-
-    // Weekly share (~22%-40% of monthly totals so weekly and monthly rankings diverge slightly)
-    const weeklyRatioGifts = 0.2 + rng() * 0.25;
-    const weeklyRatioTime = 0.22 + rng() * 0.28;
-    const weeklyGiftCoins = Math.max(40, Math.round(giftCoins * weeklyRatioGifts));
-    const weeklyDiamonds = Math.round(weeklyGiftCoins * 0.6);
-    const weeklyGiftsCount = Math.max(1, Math.round(giftsCount * weeklyRatioGifts));
-    const weeklyTimeSpentMinutes = Math.max(15, Math.round(timeSpentMinutes * weeklyRatioTime));
-
-    const level = Math.min(99, Math.max(4, Math.round(8 + tierFactor * 64 + rng() * 10)));
-    const vipTier = idx < 3 ? Math.min(12, 8 + Math.floor(rng() * 4)) : idx < 20 ? Math.min(9, 2 + Math.floor(rng() * 6)) : idx % 4 === 0 ? 1 : 0;
-
-    entries.push({
-      uid,
-      uniqueId,
-      displayName,
-      username,
-      avatar: '',
-      countryFlag: REGION_FLAGS[(idx + Math.floor(rng() * 5)) % REGION_FLAGS.length],
-      level,
-      vipTier,
-      monthKey,
-      weekKey,
-      receivedGiftCoins: giftCoins,
-      receivedDiamonds,
-      giftsCount,
-      timeSpentMinutes,
-      score: computeLeaderboardScore(giftCoins, timeSpentMinutes),
-      weeklyGiftCoins,
-      weeklyDiamonds,
-      weeklyGiftsCount,
-      weeklyTimeSpentMinutes,
-      weeklyScore: computeLeaderboardScore(weeklyGiftCoins, weeklyTimeSpentMinutes),
-      isLive: idx < 12 && idx % 3 === 0,
-      isRealUser: false,
-      updatedAt: nowIso,
-      updatedAtMs: nowMs - idx * 60000,
-    });
-  }
-
-  return entries;
+  // Zero mock leaderboard entries — all rankings start cleanly at 0 and reflect real post-reset gifting only.
+  return [];
 }
 
 // =========================================================================
@@ -642,13 +604,14 @@ export function subscribeToMonthlyLeaderboard(
   onUpdate: (entries: LeaderboardEntry[]) => void,
   limitCount: number = 100
 ): () => void {
-  if (!auth.currentUser?.uid) {
+  if (!auth.currentUser?.uid || isPreResetLeaderboardMonth(monthKey)) {
     onUpdate([]);
     return () => {};
   }
   const safeLimit = Math.min(100, Math.max(10, Math.floor(limitCount)));
-  const path = `leaderboardMonths/${monthKey}/entries`;
-  const entriesCol = collection(db, 'leaderboardMonths', monthKey, 'entries');
+  const storageMonthKey = toLeaderboardStorageMonthKey(monthKey);
+  const path = `leaderboardMonths/${storageMonthKey}/entries`;
+  const entriesCol = collection(db, 'leaderboardMonths', storageMonthKey, 'entries');
 
   const hostsQuery = query(entriesCol, orderBy('receivedGiftCoins', 'desc'), limit(safeLimit));
   const giftersQuery = query(entriesCol, orderBy('sentGiftCoins', 'desc'), limit(safeLimit));
@@ -706,11 +669,12 @@ export async function fetchMonthlyLeaderboardOnce(
   monthKey: string,
   limitCount: number = 100
 ): Promise<LeaderboardEntry[]> {
-  if (!auth.currentUser?.uid) return [];
+  if (!auth.currentUser?.uid || isPreResetLeaderboardMonth(monthKey)) return [];
   const safeLimit = Math.min(100, Math.max(10, Math.floor(limitCount)));
-  const path = `leaderboardMonths/${monthKey}/entries`;
+  const storageMonthKey = toLeaderboardStorageMonthKey(monthKey);
+  const path = `leaderboardMonths/${storageMonthKey}/entries`;
   try {
-    const entriesCol = collection(db, 'leaderboardMonths', monthKey, 'entries');
+    const entriesCol = collection(db, 'leaderboardMonths', storageMonthKey, 'entries');
     const [hostsSnap, giftersSnap] = await Promise.all([
       getDocs(query(entriesCol, orderBy('receivedGiftCoins', 'desc'), limit(safeLimit))),
       getDocs(query(entriesCol, orderBy('sentGiftCoins', 'desc'), limit(safeLimit))),
@@ -755,7 +719,7 @@ export async function recordLeaderboardGiftReceived(params: {
 
   const giftCoins = Math.max(1, Math.round(Number(params.giftCoins) || 0));
   const hostDiamonds = Math.max(0, Math.round(Number(params.hostDiamonds) || 0));
-  const monthKey = getCurrentMonthKey();
+  const monthKey = toLeaderboardStorageMonthKey(getCurrentMonthKey());
   const weekKey = getCurrentWeekKey();
   const dayKey = getCurrentDayKey();
   const hourKey = getCurrentHourKey();
@@ -873,7 +837,7 @@ export async function recordLeaderboardGiftSent(params: {
   if (!senderId || !VALID_ID_RE.test(senderId)) return;
 
   const giftCoins = Math.max(1, Math.round(Number(params.giftCoins) || 0));
-  const monthKey = getCurrentMonthKey();
+  const monthKey = toLeaderboardStorageMonthKey(getCurrentMonthKey());
   const weekKey = getCurrentWeekKey();
   const dayKey = getCurrentDayKey();
   const hourKey = getCurrentHourKey();
@@ -964,7 +928,7 @@ export async function syncUserTimeSpentToLeaderboard(
   if (!uid || !VALID_ID_RE.test(uid) || isFirestoreQuotaExceeded()) return;
 
   const addMins = Math.max(0, Math.round(Number(deltaMinutes) || 0));
-  const monthKey = getCurrentMonthKey();
+  const monthKey = toLeaderboardStorageMonthKey(getCurrentMonthKey());
   const weekKey = getCurrentWeekKey();
   const nowMs = Date.now();
   const nowIso = new Date(nowMs).toISOString();
@@ -1120,42 +1084,47 @@ export function buildMergedLeaderboardList(options: {
     profileByUid.set(resolvedMyUid, currentUser);
   }
 
-  // Deduplicate authoritative Firestore entries by UID
+  // Deduplicate authoritative Firestore entries by UID (ignore pre-reset entries)
   const byUid = new Map<string, LeaderboardEntry>();
-  for (const fsItem of firestoreEntries || []) {
-    if (!fsItem?.uid || fsItem.uid.startsWith('lb_member_')) continue;
-    const prev = byUid.get(fsItem.uid);
-    if (!prev || (fsItem.updatedAtMs || 0) >= (prev.updatedAtMs || 0)) {
-      const profile = profileByUid.get(fsItem.uid);
-      byUid.set(fsItem.uid, {
-        ...fsItem,
-        displayName:
-          (profile?.displayName && profile.displayName.trim()) ||
-          fsItem.displayName ||
-          'Alpha User',
-        username:
-          (profile?.username && profile.username.trim()) ||
-          fsItem.username ||
-          'alpha',
-        uniqueId: profile?.uniqueId || fsItem.uniqueId || `AM_${fsItem.uid.slice(0, 6).toUpperCase()}`,
-        avatar: sanitizeAvatarString(profile?.avatar || fsItem.avatar || ''),
-        countryFlag: profile?.countryFlag || fsItem.countryFlag || '🇵🇰',
-        level:
-          typeof profile?.level === 'number'
-            ? Math.max(0, profile.level)
-            : Math.max(0, Number(fsItem.level || 0)),
-        vipTier:
-          typeof profile?.vipTier === 'number'
-            ? Math.max(0, profile.vipTier)
-            : Math.max(0, Number(fsItem.vipTier || 0)),
-        equippedBadgeIds:
-          Array.isArray(profile?.equippedBadgeIds) && profile.equippedBadgeIds.length > 0
-            ? profile.equippedBadgeIds.slice(0, 3)
-            : Array.isArray(fsItem.equippedBadgeIds)
-              ? fsItem.equippedBadgeIds.slice(0, 3)
-              : [],
-        isRealUser: true,
-      });
+  if (!isPreResetLeaderboardMonth(monthKey)) {
+    for (const fsItem of firestoreEntries || []) {
+      if (!fsItem?.uid || fsItem.uid.startsWith('lb_member_')) continue;
+      if (Number(fsItem.updatedAtMs || 0) > 0 && Number(fsItem.updatedAtMs || 0) < LEADERBOARD_RESET_EPOCH_MS) {
+        continue;
+      }
+      const prev = byUid.get(fsItem.uid);
+      if (!prev || (fsItem.updatedAtMs || 0) >= (prev.updatedAtMs || 0)) {
+        const profile = profileByUid.get(fsItem.uid);
+        byUid.set(fsItem.uid, {
+          ...fsItem,
+          displayName:
+            (profile?.displayName && profile.displayName.trim()) ||
+            fsItem.displayName ||
+            'Alpha User',
+          username:
+            (profile?.username && profile.username.trim()) ||
+            fsItem.username ||
+            'alpha',
+          uniqueId: profile?.uniqueId || fsItem.uniqueId || `AM_${fsItem.uid.slice(0, 6).toUpperCase()}`,
+          avatar: sanitizeAvatarString(profile?.avatar || fsItem.avatar || ''),
+          countryFlag: profile?.countryFlag || fsItem.countryFlag || '🇵🇰',
+          level:
+            typeof profile?.level === 'number'
+              ? Math.max(0, profile.level)
+              : Math.max(0, Number(fsItem.level || 0)),
+          vipTier:
+            typeof profile?.vipTier === 'number'
+              ? Math.max(0, profile.vipTier)
+              : Math.max(0, Number(fsItem.vipTier || 0)),
+          equippedBadgeIds:
+            Array.isArray(profile?.equippedBadgeIds) && profile.equippedBadgeIds.length > 0
+              ? profile.equippedBadgeIds.slice(0, 3)
+              : Array.isArray(fsItem.equippedBadgeIds)
+                ? fsItem.equippedBadgeIds.slice(0, 3)
+                : [],
+          isRealUser: true,
+        });
+      }
     }
   }
 

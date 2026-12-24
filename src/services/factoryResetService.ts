@@ -14,6 +14,7 @@ import {
   type QuerySnapshot,
 } from 'firebase/firestore';
 import { auth, db } from './firebase';
+import { toLeaderboardStorageMonthKey } from './leaderboardService';
 
 /**
  * STRICT SINGLE-OPERATOR MASTER ACCESS ALLOWLIST FOR "SET TO ZERO" FACTORY RESET.
@@ -274,12 +275,16 @@ export async function executeAppSetToZero(
   // --------------------------------------------------------------------------
   const localNow = new Date();
   const localMonthKey = `${localNow.getFullYear()}-${String(localNow.getMonth() + 1).padStart(2, '0')}`;
+  const baseMonthKeys = [
+    getMonthKeyForOffset(0),
+    getMonthKeyForOffset(-1),
+    getMonthKeyForOffset(-2),
+    localMonthKey,
+  ];
   const monthKeysToClear = Array.from(
     new Set([
-      getMonthKeyForOffset(0),
-      getMonthKeyForOffset(-1),
-      getMonthKeyForOffset(-2),
-      localMonthKey,
+      ...baseMonthKeys,
+      ...baseMonthKeys.map((k) => toLeaderboardStorageMonthKey(k)),
     ])
   );
   for (const monthKey of monthKeysToClear) {

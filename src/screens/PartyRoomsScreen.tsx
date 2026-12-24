@@ -63,6 +63,7 @@ import { clearPartyRoomCommentHistory, sendPartyRoomMessage, subscribeToPartyRoo
 import { enterPartyPictureInPicture, setPartyPictureInPictureEnabled } from '../services/partyPictureInPicture';
 import { realtimeSocket, RealtimeViewerProfile } from '../services/realtimeSocket';
 import { partyRoomDataService } from '../services/partyRoomDataService';
+import { LEADERBOARD_RESET_EPOCH_MS } from '../services/leaderboardService';
 import { partyBackgroundLifecycle } from '../services/partyBackgroundLifecycle';
 import { partyMusicPlayer } from '../services/partyMusicPlayer';
 import {
@@ -1361,6 +1362,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     };
 
     (firestoreLeaderboardEntries || []).forEach((e) => {
+      if (Number(e.updatedAtMs || 0) > 0 && Number(e.updatedAtMs || 0) < LEADERBOARD_RESET_EPOCH_MS) {
+        return;
+      }
       mergeLb(
         e.uid,
         {
@@ -1382,6 +1386,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     });
 
     Object.values(localLeaderboardOverrides || {}).forEach((e) => {
+      if (Number(e.updatedAtMs || 0) > 0 && Number(e.updatedAtMs || 0) < LEADERBOARD_RESET_EPOCH_MS) {
+        return;
+      }
       mergeLb(
         e.uid,
         {
@@ -1402,11 +1409,14 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       );
     });
 
-    // Include giftTransactions totals so real recent gifts always surface
+    // Include ONLY post-reset giftTransactions so historical pre-reset gifts stay at 0
     const txSentMap = new Map<string, { coins: number; count: number }>();
     const txReceivedMap = new Map<string, { coins: number; count: number }>();
     (giftTransactions || []).forEach((tx) => {
+      const txMs = Number(tx.createdAtMs || 0);
+      if (txMs < LEADERBOARD_RESET_EPOCH_MS) return;
       const coinsAmt = Number(tx.totalCoins || 0);
+      if (coinsAmt <= 0) return;
       if (tx.senderId) {
         const prev = txSentMap.get(tx.senderId) || { coins: 0, count: 0 };
         txSentMap.set(tx.senderId, { coins: prev.coins + coinsAmt, count: prev.count + (tx.quantity || 1) });
@@ -1427,7 +1437,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     (partyRooms || []).forEach((room) => {
       if (!room.host?.id) return;
       const prev = hostRoomMap.get(room.host.id);
-      const roomCoins = Number(room.totalGiftCoins || 0);
+      const updatedMs = Number((room as any).updatedAtMs || Date.parse(String((room as any).updatedAt || '')) || 0);
+      const roomCoins = updatedMs >= LEADERBOARD_RESET_EPOCH_MS ? Number(room.totalGiftCoins || 0) : 0;
       if (!prev || roomCoins >= prev.roomCoins) {
         hostRoomMap.set(room.host.id, {
           roomTitle: room.title || 'Live Party Room',
@@ -1437,11 +1448,16 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       }
     });
     if (activePartyRoom?.host?.id) {
+      const activeUpdatedMs = Number(
+        (activePartyRoom as any).updatedAtMs || Date.parse(String((activePartyRoom as any).updatedAt || '')) || 0
+      );
+      const activeRoomCoins =
+        activeUpdatedMs >= LEADERBOARD_RESET_EPOCH_MS ? Number(activePartyRoom.totalGiftCoins || 0) : 0;
       hostRoomMap.set(activePartyRoom.host.id, {
         roomTitle: activePartyRoom.title || 'Live Party Room',
         roomId: activePartyRoom.id,
         roomCoins: Math.max(
-          Number(activePartyRoom.totalGiftCoins || 0),
+          activeRoomCoins,
           hostRoomMap.get(activePartyRoom.host.id)?.roomCoins || 0
         ),
       });
@@ -1449,7 +1465,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
     const allUsers = Array.from(userById.values());
 
-    // 1. Top Ranking — ALL eligible real users ranked by combined activity (received + gifted + diamonds + level)
+    // 1. Top Ranking — real users with post-reset gifting activity ONLY (starts cleanly at 0)
     const overall: PartyLeaderboardEntry[] = allUsers
       .map((u) => {
         const lb = lbById.get(u.id);
@@ -1460,14 +1476,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         const received = Math.max(
           lb?.receivedCoins || 0,
           txR?.coins || 0,
-          roomMeta?.roomCoins || 0,
-          Number(u.diamonds || 0)
+          roomMeta?.roomCoins || 0
         );
         const gifted = Math.max(
           lb?.sentCoins || 0,
           sess?.totalCoins || 0,
-          txS?.coins || 0,
-          Number(u.totalCoinsSpent || 0)
+          txS?.coins || 0
         );
         const totalScore = received + gifted;
         return {
@@ -1481,6 +1495,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             : `Lv.${u.level || 0} • @${u.username || 'alpha'}`,
         };
       })
+      .filter((entry) => entry.totalCoins > 0)
       .sort(
         (a, b) =>
           b.totalCoins - a.totalCoins ||
@@ -1488,7 +1503,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           (b.user.followersCount || 0) - (a.user.followersCount || 0)
       );
 
-    // 2. Host Ranking — ALL real hosts (active room hosts + users with received earnings/diamonds + all real hosts)
+    // 2. Host Ranking — real hosts with post-reset received gifts ONLY (starts cleanly at 0)
     const hosts: PartyLeaderboardEntry[] = allUsers
       .map((u) => {
         const lb = lbById.get(u.id);
@@ -1497,8 +1512,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         const earned = Math.max(
           roomMeta?.roomCoins || 0,
           lb?.receivedCoins || 0,
-          txR?.coins || 0,
-          Number(u.diamonds || 0)
+          txR?.coins || 0
         );
         return {
           user: u,
@@ -1507,12 +1521,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           roomId: roomMeta?.roomId,
           badge: roomMeta
             ? `🔴 LIVE • ${roomMeta.roomTitle}`
-            : earned > 0
-            ? `${earned.toLocaleString()} Host Earnings`
-            : `Lv.${u.level || 0} Creator`,
+            : `${earned.toLocaleString()} Host Earnings`,
           _isLiveHost: Boolean(roomMeta),
         };
       })
+      .filter((entry) => entry.totalCoins > 0)
       .sort(
         (a, b) =>
           b.totalCoins - a.totalCoins ||
@@ -1521,7 +1534,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       )
       .map(({ _isLiveHost: _ignored, ...entry }) => entry);
 
-    // 3. Gifter Ranking — ALL real gifters (session givers + leaderboard sent coins + transaction spenders + realUsers)
+    // 3. Gifter Ranking — real gifters with post-reset sent gifts ONLY (starts cleanly at 0)
     const gifters: PartyLeaderboardEntry[] = allUsers
       .map((u) => {
         const lb = lbById.get(u.id);
@@ -1530,8 +1543,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         const gifted = Math.max(
           sess?.totalCoins || 0,
           lb?.sentCoins || 0,
-          txS?.coins || 0,
-          Number(u.totalCoinsSpent || 0)
+          txS?.coins || 0
         );
         const giftCount = Math.max(sess?.giftCount || 0, lb?.sentGiftsCount || 0, txS?.count || 0);
         return {
@@ -1541,11 +1553,10 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           badge:
             sess && sess.totalCoins > 0
               ? `Room Gifter • ${sess.totalCoins.toLocaleString()} coins`
-              : giftCount > 0
-              ? `${giftCount} gifts sent`
-              : `Lv.${u.level || 0} Supporter`,
+              : `${giftCount} gifts sent`,
         };
       })
+      .filter((entry) => entry.totalCoins > 0)
       .sort(
         (a, b) =>
           b.totalCoins - a.totalCoins ||
@@ -5278,10 +5289,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           });
         }
 
-        // Reconstruct accurate session leaderboard from persisted session gift messages
+        // Reconstruct accurate session leaderboard from post-reset persisted session gift messages
         const giverMap = new Map<string, PartyLeaderboardEntry>();
         messages.forEach((message: any) => {
           if (message.type !== 'gift') return;
+          const msgMs = Number(message.createdAtMs || 0);
+          if (msgMs > 0 && msgMs < LEADERBOARD_RESET_EPOCH_MS) return;
           const giftCoins = Math.max(0, Number(message.giftCoins) || 0);
           if (giftCoins <= 0) return;
           const sid = String(message.sender?.id || message.senderId || message.sender?.displayName || '').trim();

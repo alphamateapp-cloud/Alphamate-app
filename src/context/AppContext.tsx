@@ -2444,12 +2444,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setPreviousMonthLeaderboardEntries(entries);
   };
 
-  // Subscribe to real-time Top 100 global rankings across Home, Party, Live, Modal & Admin
+  // Subscribe to real-time Top 100 global rankings across Home, Party, Live, Levels, Modal & Admin
   const shouldSubscribeLeaderboard =
     showLeaderboardModal ||
     currentScreen === 'home' ||
     currentScreen === 'party_room' ||
     currentScreen === 'live_stream' ||
+    currentScreen === 'levels' ||
     deviceMode === 'admin' ||
     currentScreen === 'admin_dashboard';
   useEffect(() => {
@@ -2560,7 +2561,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     activeStreamIdRef.current = activeStream?.id || null;
   }, [activeStream?.id]);
   const [activePKBattle, setActivePKBattle] = useState<LiveStream | null>(null);
-  const [pkScores, setPkScores] = useState<{ left: number; right: number }>({ left: 3420, right: 2890 });
+  const [pkScores, setPkScores] = useState<{ left: number; right: number }>({ left: 0, right: 0 });
   const [activeGiftBanner, setActiveGiftBanner] = useState<{
     id: string;
     gift: Gift;

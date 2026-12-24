@@ -189,19 +189,86 @@ jobs:
             exit 1
           fi
           unzip -tqq android/app/build/outputs/bundle/release/app-release.aab
-          AAB_VERIFY=$(jarsigner -verify -verbose -certs android/app/build/outputs/bundle/release/app-release.aab 2>&1)
-          echo "$AAB_VERIFY"
-          if ! echo "$AAB_VERIFY" | grep -q "jar verified."; then
-            echo "::error::app-release.aab signature verification failed."
-            exit 1
-          fi
+
+          cat <<'EOF' > /tmp/VerifyAab.java
+          import java.io.InputStream;
+          import java.security.MessageDigest;
+          import java.security.cert.Certificate;
+          import java.security.cert.X509Certificate;
+          import java.util.Enumeration;
+          import java.util.jar.JarEntry;
+          import java.util.jar.JarFile;
+
+          public class VerifyAab {
+            public static void main(String[] args) throws Exception {
+              if (args.length < 1) {
+                throw new IllegalArgumentException("Usage: VerifyAab <path-to-aab>");
+              }
+              byte[] buf = new byte[65536];
+              int verifiedEntries = 0;
+              boolean hasBundleConfig = false;
+              boolean hasBaseManifest = false;
+              X509Certificate signerCert = null;
+
+              try (JarFile jf = new JarFile(args[0], true)) {
+                if (jf.getManifest() == null) {
+                  throw new SecurityException("AAB is missing META-INF/MANIFEST.MF");
+                }
+                Enumeration<JarEntry> entries = jf.entries();
+                while (entries.hasMoreElements()) {
+                  JarEntry entry = entries.nextElement();
+                  String name = entry.getName();
+                  if (entry.isDirectory()) continue;
+                  if ("BundleConfig.pb".equals(name)) hasBundleConfig = true;
+                  if ("base/manifest/AndroidManifest.xml".equals(name)) hasBaseManifest = true;
+
+                  try (InputStream is = jf.getInputStream(entry)) {
+                    while (is.read(buf) != -1) {
+                      // Drain stream to enforce full JarVerifier digest & signature verification
+                    }
+                  }
+
+                  if (name.startsWith("META-INF/")) continue;
+                  Certificate[] certs = entry.getCertificates();
+                  if (certs == null || certs.length == 0) {
+                    throw new SecurityException("Unsigned entry in AAB: " + name);
+                  }
+                  if (signerCert == null && certs[0] instanceof X509Certificate) {
+                    signerCert = (X509Certificate) certs[0];
+                  }
+                  verifiedEntries++;
+                }
+              }
+
+              if (!hasBundleConfig || !hasBaseManifest) {
+                throw new IllegalStateException("AAB is missing BundleConfig.pb or base/manifest/AndroidManifest.xml");
+              }
+              if (verifiedEntries == 0 || signerCert == null) {
+                throw new SecurityException("AAB has no verified signed entries");
+              }
+
+              MessageDigest sha1 = MessageDigest.getInstance("SHA-1");
+              byte[] digest = sha1.digest(signerCert.getEncoded());
+              StringBuilder sb = new StringBuilder();
+              for (int i = 0; i < digest.length; i++) {
+                if (i > 0) sb.append(':');
+                sb.append(String.format("%02x", digest[i]));
+              }
+              System.out.println("AAB verified cleanly: " + verifiedEntries + " signed entries");
+              System.out.println("AAB Signer DN: " + signerCert.getSubjectX500Principal().getName());
+              System.out.println("AAB Signer SHA-1: " + sb);
+            }
+          }
+          EOF
+          java /tmp/VerifyAab.java android/app/build/outputs/bundle/release/app-release.aab
+          rm -f /tmp/VerifyAab.java
 
           rm -rf dist-release-aab
           mkdir -p dist-release-aab
           cp android/app/build/outputs/bundle/release/app-release.aab dist-release-aab/alphamate-release.aab
           ls -lh dist-release-aab/alphamate-release.aab
 
-          RAW_SHA1=$(printf '%s\n' "$CERT_OUT" | grep -i "Signer #1 certificate SHA-1 digest:" | head -n 1 | awk -F': ' '{print $2}' | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)
+          RAW_SHA1=$(printf '%s\n' "$CERT_OUT" | grep -i "certificate SHA-1 digest:" | head -n 1 | awk -F': ' '{print $NF}' | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)
           FMT_SHA1=$(printf '%s' "$RAW_SHA1" | sed 's/../&:/g; s/:$//' || true)
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             {

@@ -1,4 +1,4 @@
-import React, { useState, useRef, useEffect } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useApp } from '../context/AppContext';
 import { PullToRefresh } from '../components/common/PullToRefresh';
 import { VIP_TIER_CONFIGS, VipAvatarFrame } from '../components/brand/VipAvatarFrame';
@@ -17,6 +17,11 @@ import {
   subscribeLevelConfigChanges,
 } from '../data/levelData';
 import {
+  buildMergedLeaderboardList,
+  getCurrentDayKey,
+  getCurrentHourKey,
+} from '../services/leaderboardService';
+import {
   ArrowLeft,
   Crown,
   Sparkles,
@@ -28,12 +33,24 @@ import {
   Coins,
   ArrowUpRight,
   LayoutGrid,
+  Trophy,
   X,
 } from 'lucide-react';
 import { LevelBadgeIcon } from '../components/brand/LevelBadgeIcon';
 
 export const LevelSystemScreen: React.FC = () => {
-  const { currentUser, navigateBack, setCurrentScreen, updateUserProfile, refreshScope } = useApp();
+  const {
+    currentUser,
+    firebaseUser,
+    realUsers,
+    firestoreLeaderboardEntries,
+    leaderboardMonthKey,
+    leaderboardWeekKey,
+    navigateBack,
+    setCurrentScreen,
+    updateUserProfile,
+    refreshScope,
+  } = useApp();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const [selectedTab, setSelectedTab] = useState<'levels' | 'vips' | 'tiers' | 'leaderboard'>('levels');
@@ -91,13 +108,52 @@ export const LevelSystemScreen: React.FC = () => {
 
   const maxLevelCoins = getLevelConfig(MAX_LEVEL).totalCumulativeCoins;
 
-  const leaderboardUsers = [
-    { rank: 1, name: 'Luna Star 🌙', level: 50, vipTier: 12, coins: formatCoinsCompact(maxLevelCoins), tier: 'Legend' },
-    { rank: 2, name: 'DJ Kairo 🔥', level: 44, vipTier: 11, coins: formatCoinsCompact(getLevelConfig(44).totalCumulativeCoins), tier: 'Master' },
-    { rank: 3, name: 'QueenBee 👑', level: 36, vipTier: 9, coins: formatCoinsCompact(getLevelConfig(36).totalCumulativeCoins), tier: 'Platinum' },
-    { rank: 4, name: `${currentUser.displayName} (You)`, level: levelStats.level, vipTier: currentUser.vipTier, coins: formatCoinsCompact(levelStats.effectiveCoinsSpent), tier: currentLvlConfig.tier },
-    { rank: 5, name: 'Electro Dance 💃', level: 20, vipTier: 5, coins: formatCoinsCompact(getLevelConfig(20).totalCumulativeCoins), tier: 'Gold' },
-  ];
+  const myUid = firebaseUser?.uid || currentUser.id;
+  const { ranked: realRankedGifters, myRank: myLeaderboardRank, myEntry: myLeaderboardEntry } = useMemo(() => {
+    const scope =
+      activeLeaderboard === 'Daily'
+        ? 'daily'
+        : activeLeaderboard === 'Weekly'
+        ? 'weekly'
+        : 'global';
+    return buildMergedLeaderboardList({
+      firestoreEntries: firestoreLeaderboardEntries,
+      currentUser,
+      activeUid: myUid,
+      allRealUsers: realUsers,
+      monthKey: leaderboardMonthKey,
+      currentWeekKey: leaderboardWeekKey,
+      currentDayKey: getCurrentDayKey(),
+      currentHourKey: getCurrentHourKey(),
+      scope,
+      role: 'gifters',
+      metric: 'gifts',
+      isCurrentMonth: true,
+    });
+  }, [
+    activeLeaderboard,
+    firestoreLeaderboardEntries,
+    currentUser,
+    myUid,
+    realUsers,
+    leaderboardMonthKey,
+    leaderboardWeekKey,
+  ]);
+
+  const leaderboardUsers = useMemo(
+    () =>
+      realRankedGifters.map((entry) => ({
+        uid: entry.uid,
+        rank: entry.rank,
+        name: entry.uid === myUid ? `${entry.displayName} (You)` : entry.displayName,
+        isMe: entry.uid === myUid,
+        level: entry.level,
+        vipTier: entry.vipTier,
+        coins: formatCoinsCompact(entry.displayGiftsCoins),
+        tier: getLevelConfig(entry.level).tier,
+      })),
+    [realRankedGifters, myUid]
+  );
 
   return (
     <div
@@ -625,48 +681,62 @@ export const LevelSystemScreen: React.FC = () => {
           </div>
 
           <div className="space-y-2.5">
-            {leaderboardUsers.map((u) => (
-              <div
-                key={u.rank}
-                className={`p-3 rounded-2xl border flex items-center justify-between ${
-                  u.rank === 1
-                    ? 'bg-gradient-to-r from-amber-950/40 via-[#1F103A] to-[#120824] border-amber-500/40 shadow-md'
-                    : u.rank === 4
-                    ? 'bg-[#2A1450]/40 border-[#A855F7]/40'
-                    : 'bg-[#140C26] border-white/5'
-                }`}
-              >
-                <div className="flex items-center gap-3">
-                  <span
-                    className={`w-6 text-center font-black text-sm ${
-                      u.rank === 1
-                        ? 'text-amber-400'
-                        : u.rank === 2
-                        ? 'text-zinc-300'
-                        : u.rank === 3
-                        ? 'text-amber-600'
-                        : 'text-zinc-500'
-                    }`}
-                  >
-                    #{u.rank}
-                  </span>
-                  <LevelBadgeIcon level={u.level} size="sm" />
-                  <div>
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-xs font-bold text-white">{u.name}</span>
-                      <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[8px] font-black border border-amber-500/30">
-                        Lv.{u.level}
-                      </span>
-                    </div>
-                    <span className="text-[10px] text-[#C084FC] font-semibold">VIP {u.vipTier} • {u.tier}</span>
-                  </div>
+            {leaderboardUsers.length === 0 ? (
+              <div className="py-10 px-4 rounded-2xl bg-[#140C26] border border-white/10 text-center space-y-2">
+                <Trophy className="w-8 h-8 text-amber-400/70 mx-auto" />
+                <p className="text-xs font-bold text-white">No rankings yet</p>
+                <p className="text-[11px] text-zinc-400">
+                  Overall rankings are at 0. Send gifts in Live or Party to claim Rank #1!
+                </p>
+                <div className="pt-2 text-[11px] font-bold text-amber-300 tabular-nums">
+                  Your Rank: {myLeaderboardRank ? `#${myLeaderboardRank}` : 'Unranked'} ·{' '}
+                  {formatCoinsCompact(myLeaderboardEntry?.displayGiftsCoins || 0)} 💰
                 </div>
-
-                <span className="font-mono font-bold text-xs text-amber-300 tabular-nums">
-                  {u.coins} 💰
-                </span>
               </div>
-            ))}
+            ) : (
+              leaderboardUsers.map((u) => (
+                <div
+                  key={u.uid}
+                  className={`p-3 rounded-2xl border flex items-center justify-between ${
+                    u.rank === 1
+                      ? 'bg-gradient-to-r from-amber-950/40 via-[#1F103A] to-[#120824] border-amber-500/40 shadow-md'
+                      : u.isMe
+                      ? 'bg-[#2A1450]/40 border-[#A855F7]/40'
+                      : 'bg-[#140C26] border-white/5'
+                  }`}
+                >
+                  <div className="flex items-center gap-3">
+                    <span
+                      className={`w-6 text-center font-black text-sm ${
+                        u.rank === 1
+                          ? 'text-amber-400'
+                          : u.rank === 2
+                          ? 'text-zinc-300'
+                          : u.rank === 3
+                          ? 'text-amber-600'
+                          : 'text-zinc-500'
+                      }`}
+                    >
+                      #{u.rank}
+                    </span>
+                    <LevelBadgeIcon level={u.level} size="sm" />
+                    <div>
+                      <div className="flex items-center gap-1.5">
+                        <span className="text-xs font-bold text-white">{u.name}</span>
+                        <span className="px-1.5 py-0.2 rounded bg-amber-500/20 text-amber-300 text-[8px] font-black border border-amber-500/30">
+                          Lv.{u.level}
+                        </span>
+                      </div>
+                      <span className="text-[10px] text-[#C084FC] font-semibold">VIP {u.vipTier} • {u.tier}</span>
+                    </div>
+                  </div>
+
+                  <span className="font-mono font-bold text-xs text-amber-300 tabular-nums">
+                    {u.coins} 💰
+                  </span>
+                </div>
+              ))
+            )}
           </div>
         </div>
       )}
