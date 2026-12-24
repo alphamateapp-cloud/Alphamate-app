@@ -10,6 +10,8 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleSnapshotListenerError, OperationType } from './firebase';
 import {
+  GIFT_CATALOG_RESET_VERSION,
+  isGiftAllowedAfterCatalogReset,
   clearAllFirestoreGiftsForAdmin,
   saveUnifiedGiftToFirestore,
   deleteUnifiedGiftFromFirestore,
@@ -837,6 +839,7 @@ export function mergeAllManageableGifts(firestoreGifts: UnifiedGiftConfig[]): Un
   const byId = new Map<string, UnifiedGiftConfig>();
 
   for (const fg of firestoreGifts) {
+    if (!isGiftAllowedAfterCatalogReset(fg)) continue;
     byId.set(fg.id, fg);
   }
 
@@ -888,6 +891,7 @@ export async function saveSuperAdminGift(config: UnifiedGiftConfig): Promise<Uni
     displayOrder: Math.max(0, Math.round(Number(config.displayOrder ?? config.priority ?? 50))),
     enableSound: (config.volume ?? 100) > 0 && config.enableSound !== false,
     createdBy: auth.currentUser?.email || config.createdBy || 'super_admin',
+    catalogResetVersion: GIFT_CATALOG_RESET_VERSION,
   });
 
   await Promise.all([

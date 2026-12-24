@@ -21,6 +21,7 @@ import type {
   UnifiedGiftConfig,
 } from '../../types';
 import {
+  GIFT_CATALOG_RESET_VERSION,
   UNIFIED_GIFT_SCHEMA_VERSION,
   unifiedGiftToGift,
 } from '../../services/giftAnimationEngine';
@@ -91,6 +92,7 @@ const DEFAULT_NEW_GIFT = (defaultCategory: string): UnifiedGiftConfig => {
     createdAtMs: now,
     updatedAt: iso,
     updatedAtMs: now,
+    catalogResetVersion: GIFT_CATALOG_RESET_VERSION,
   };
 };
 

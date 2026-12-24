@@ -624,6 +624,8 @@ export interface AdvancedGiftConfig {
   updatedAt: string;
   updatedAtMs?: number;
   createdBy?: string;
+  /** Monotonic catalog reset epoch (>= 2 required after v1.5.5 zero-gift reset) */
+  catalogResetVersion?: number;
   /** Client-only telemetry: where this record was hydrated from before v2 unification */
   sourceCollection?: 'gifts' | 'advancedGifts' | 'giftCatalog' | 'default';
   /** Client-only flag: true if record lacks v2 unified schema or required index fields */

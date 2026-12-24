@@ -2406,14 +2406,17 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'schemaVersion', 'giftKind', 'name', 'description', 'category',
           'coins', 'costInCoins', 'price', 'tier', 'icon', 'thumbnailUrl',
-          'previewImageUrl', 'iconUrl', 'imageUrl', 'format', 'animationFormat', 'animationType',
-          'originalFileUrl', 'optimizedFileUrl', 'animationUrl', 'videoUrl',
-          'webmUrl', 'svgaUrl', 'displayMode', 'transparencyStatus', 'opacity',
-          'durationMs', 'loop', 'playbackSpeed', 'position', 'scale', 'priority',
-          'order', 'enableParticles', 'enableSound', 'edgeFeather', 'blendMode',
+          'previewImageUrl', 'iconUrl', 'imageUrl', 'thumbnailAssetId', 'format',
+          'animationFormat', 'animationType', 'originalFileUrl', 'optimizedFileUrl',
+          'animationUrl', 'animationAssetId', 'videoUrl', 'webmUrl', 'svgaUrl',
+          'soundUrl', 'soundAssetId', 'displayMode', 'transparencyStatus', 'opacity',
+          'volume', 'durationMs', 'loop', 'playbackSpeed', 'position', 'scale',
+          'priority', 'displayOrder', 'order', 'enableParticles', 'enableSound',
+          'edgeFeather', 'blendMode', 'chromaKeyEnabled', 'chromaKeyAutoDetect',
+          'chromaKeyColor', 'chromaKeySimilarity', 'chromaKeySmoothness', 'chromaKeySpill',
           'status', 'isActive', 'show', 'conversionStatus', 'conversionMessage',
           'analysis', 'isTestGift', 'createdAt', 'createdAtMs', 'updatedAt',
-          'updatedAtMs', 'createdBy'
+          'updatedAtMs', 'createdBy', 'catalogResetVersion'
         ])
         && data.id == giftId
         && data.schemaVersion is number && data.schemaVersion >= 1 && data.schemaVersion <= 10
@@ -2468,7 +2471,8 @@ service cloud.firestore {
         && data.createdAtMs is number
         && data.updatedAt is string && data.updatedAt.size() <= 64
         && data.updatedAtMs is number
-        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128));
+        && (!('createdBy' in data) || (data.createdBy is string && data.createdBy.size() <= 128))
+        && (!('catalogResetVersion' in data) || (data.catalogResetVersion is number && data.catalogResetVersion >= 0 && data.catalogResetVersion <= 1000));
     }
 
     // Canonical Unified Gift Catalog (/gifts/{giftId}) — stores BOTH static and animated gifts.
@@ -2479,7 +2483,7 @@ service cloud.firestore {
 
     match /gift_catalog_meta/{metaId} {
       allow read, write: if isAdmin() || isInAppSuperAdmin();
-      allow get: if isSignedIn() && metaId == 'default_seed';
+      allow get: if isSignedIn() && metaId in ['default_seed', 'reset_v154', 'reset_v155_zero'];
       allow list: if false;
     }
 

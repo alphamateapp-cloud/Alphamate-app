@@ -1083,15 +1083,7 @@ const prefetchedImageUrls = new Set<string>();
  */
 const CRITICAL_SHOWCASE_ANIMATION_TYPES = new Set(['car', 'rocket', 'dragon', 'crown']);
 
-const BUNDLED_CRITICAL_GIFT_MEDIA: ReadonlyArray<{ id: string; url: string }> = [
-  { id: 'sample_alpha_crown', url: '/assets/gifts/sample_alpha_crown.svg' },
-  { id: 'gift_5651', url: '/assets/gifts/gift_5651.webm' },
-  { id: 'gift_5651_thumb', url: '/assets/gifts/gift_5651.png' },
-  { id: 'gift_6331', url: '/assets/gifts/gift_6331.webm' },
-  { id: 'gift_6331_thumb', url: '/assets/gifts/gift_6331.png' },
-  { id: 'gift_6370', url: '/assets/gifts/gift_6370.webm' },
-  { id: 'gift_6370_thumb', url: '/assets/gifts/gift_6370.png' },
-];
+const BUNDLED_CRITICAL_GIFT_MEDIA: ReadonlyArray<{ id: string; url: string }> = [];
 
 function prefetchAndDecodeImage(url: string): Promise<void> {
   if (typeof window === 'undefined' || !url || prefetchedImageUrls.has(url)) {
@@ -1299,9 +1291,18 @@ export async function clearGiftMediaCache(): Promise<void> {
   retryAttemptsByUrl.clear();
   pendingRetryGifts.clear();
   sizeByUrl.clear();
+  prefetchedImageUrls.clear();
   if (typeof window !== 'undefined') {
     try {
       window.localStorage.removeItem(GIFT_VERSION_STORAGE_KEY);
+    } catch {
+      // ignore
+    }
+  }
+
+  if (typeof caches !== 'undefined') {
+    try {
+      await caches.delete(GIFT_CACHE_STORAGE_NAME);
     } catch {
       // ignore
     }

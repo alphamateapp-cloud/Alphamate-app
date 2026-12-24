@@ -975,7 +975,8 @@
         "updatedAtMs": { "type": "number" },
         "volume": { "type": "number" },
         "displayOrder": { "type": "number" },
-        "createdBy": { "type": "string", "maxLength": 128 }
+        "createdBy": { "type": "string", "maxLength": 128 },
+        "catalogResetVersion": { "type": "number" }
       },
       "required": [
         "id",
