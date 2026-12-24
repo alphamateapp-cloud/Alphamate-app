@@ -36,17 +36,15 @@
 -keep class com.alphamate.liveparty.*Plugin { *; }
 -keep class com.alphamate.liveparty.*Plugin$* { *; }
 
-# Firebase Core, Auth, Messaging, Google Sign-In & Credential Manager (AGP 9.0 R8 full-mode safe)
--keep class com.google.firebase.FirebaseApp { *; }
--keep class com.google.firebase.FirebaseOptions { *; }
--keep class com.google.firebase.auth.** { *; }
--keep class com.google.firebase.messaging.** { *; }
--keep class com.google.android.libraries.identity.googleid.** { *; }
--keep class androidx.credentials.** { *; }
--keep class com.google.android.gms.auth.api.signin.** { *; }
+# Firebase & Credential Manager ship their own official consumer ProGuard rules inside each AAR.
+# Only keep top-level entrypoints explicitly referenced via reflection so R8 can fully shrink,
+# optimize, and obfuscate unused library code (>50% Play Console optimization target).
+-keep class com.google.firebase.FirebaseApp { public static *; }
+-keep class com.google.firebase.FirebaseOptions { public *; }
 
-# Agora Voice SDK JNI Bindings (must not be obfuscated or stripped for C++ native callbacks)
--keep class io.agora.** { *; }
+# Agora Voice SDK JNI Bindings (native C++ callbacks require exact JNI method signatures)
+-keep class io.agora.rtc2.** { *; }
+-keep class io.agora.base.** { *; }
 -keep class * extends io.agora.rtc2.IRtcEngineEventHandler { *; }
 -dontwarn io.agora.**
 
