@@ -792,7 +792,7 @@ export async function recordLeaderboardGiftReceived(params: {
 
         tx.update(entryRef, {
           displayName: String(params.recipientName || d.displayName || 'Alpha Host').slice(0, 128),
-          avatar: sanitizeAvatarString(params.recipientAvatar || d.avatar || '').slice(0, 2048),
+          avatar: sanitizeAvatarString(params.recipientAvatar || d.avatar || ''),
           weekKey,
           dayKey,
           hourKey,
@@ -819,7 +819,7 @@ export async function recordLeaderboardGiftReceived(params: {
           uniqueId: `AM_${recipientId.slice(0, 6).toUpperCase()}`,
           displayName: String(params.recipientName || 'Alpha Host').slice(0, 128),
           username: 'alpha_host',
-          avatar: sanitizeAvatarString(params.recipientAvatar || '').slice(0, 2048),
+          avatar: sanitizeAvatarString(params.recipientAvatar || ''),
           countryFlag: '🇵🇰',
           level: 0,
           vipTier: 0,
@@ -892,7 +892,7 @@ export async function recordLeaderboardGiftSent(params: {
         const isSameHour = d.hourKey === hourKey;
         tx.update(entryRef, {
           displayName: String(params.senderName || d.displayName || 'Alpha Gifter').slice(0, 128),
-          avatar: sanitizeAvatarString(params.senderAvatar || d.avatar || '').slice(0, 2048),
+          avatar: sanitizeAvatarString(params.senderAvatar || d.avatar || ''),
           weekKey,
           dayKey,
           hourKey,
@@ -913,7 +913,7 @@ export async function recordLeaderboardGiftSent(params: {
           uniqueId: `AM_${senderId.slice(0, 6).toUpperCase()}`,
           displayName: String(params.senderName || 'Alpha Gifter').slice(0, 128),
           username: 'alpha_gifter',
-          avatar: sanitizeAvatarString(params.senderAvatar || '').slice(0, 2048),
+          avatar: sanitizeAvatarString(params.senderAvatar || ''),
           countryFlag: '🇵🇰',
           level: 0,
           vipTier: 0,
@@ -994,7 +994,7 @@ export async function syncUserTimeSpentToLeaderboard(
           uniqueId: String(user.uniqueId || d.uniqueId || 'AM_000001').slice(0, 64),
           displayName: String(user.displayName || d.displayName || 'Alpha User').slice(0, 128),
           username: String(user.username || d.username || 'alpha').slice(0, 64),
-          avatar: sanitizeAvatarString(user.avatar || d.avatar || '').slice(0, 2048),
+          avatar: sanitizeAvatarString(user.avatar || d.avatar || ''),
           countryFlag: String(user.countryFlag || d.countryFlag || '🇵🇰').slice(0, 16),
           level: Math.max(1, Number(user.level || d.level || 1)),
           vipTier: Math.max(0, Number(user.vipTier || d.vipTier || 0)),
@@ -1026,7 +1026,7 @@ export async function syncUserTimeSpentToLeaderboard(
           uniqueId: String(user.uniqueId || 'AM_000001').slice(0, 64),
           displayName: String(user.displayName || 'Alpha User').slice(0, 128),
           username: String(user.username || 'alpha').slice(0, 64),
-          avatar: sanitizeAvatarString(user.avatar || '').slice(0, 2048),
+          avatar: sanitizeAvatarString(user.avatar || ''),
           countryFlag: String(user.countryFlag || '🇵🇰').slice(0, 16),
           level: Math.max(1, Number(user.level || 1)),
           vipTier: Math.max(0, Number(user.vipTier || 0)),

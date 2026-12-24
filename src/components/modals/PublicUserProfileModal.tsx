@@ -35,7 +35,7 @@ import {
 } from '../../services/adminModerationService';
 import { VerificationTicksInfoModal } from '../badges/VerificationTicks';
 import { VerificationBadge } from '../badges/VerificationBadge';
-import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
+import { DEFAULT_AVATAR_URL, handleAvatarImgError, safeImageSrc } from '../../utils/imageHd';
 import { LinkedBioText } from '../../utils/bioLinkHelper';
 
 export const PublicUserProfileModal: React.FC = () => {
@@ -52,9 +52,10 @@ export const PublicUserProfileModal: React.FC = () => {
 
   const [followBusy, setFollowBusy] = useState(false);
   const [copiedId, setCopiedId] = useState(false);
-  const [counts, setCounts] = useState<{ followersCount: number; followingCount: number }>({
+  const [counts, setCounts] = useState<{ followersCount: number; followingCount: number; friendsCount: number }>({
     followersCount: 0,
     followingCount: 0,
+    friendsCount: 0,
   });
   const [creatorReels, setCreatorReels] = useState<Reel[]>([]);
   const [badgeIds, setBadgeIds] = useState<UserBadgeId[]>([]);
@@ -79,6 +80,7 @@ export const PublicUserProfileModal: React.FC = () => {
     setCounts({
       followersCount: Number(viewingPublicUser.followersCount ?? 0),
       followingCount: Number(viewingPublicUser.followingCount ?? 0),
+      friendsCount: 0,
     });
 
     // Hydrate immediately from Service Worker Cache Storage for instant load & offline viewing
@@ -92,6 +94,7 @@ export const PublicUserProfileModal: React.FC = () => {
         setCounts((prev) => ({
           followersCount: prev.followersCount || snippet.followersCount,
           followingCount: prev.followingCount || snippet.followingCount,
+          friendsCount: prev.friendsCount,
         }));
       })
       .catch(() => {});
@@ -105,6 +108,7 @@ export const PublicUserProfileModal: React.FC = () => {
           setCounts({
             followersCount: res.followersCount,
             followingCount: res.followingCount,
+            friendsCount: res.friendsCount,
           });
         }
       })
@@ -228,6 +232,9 @@ export const PublicUserProfileModal: React.FC = () => {
       setCounts((prev) => ({
         ...prev,
         followersCount: Math.max(0, prev.followersCount + (next ? 1 : -1)),
+        friendsCount: followsMe
+          ? Math.max(0, prev.friendsCount + (next ? 1 : -1))
+          : prev.friendsCount,
       }));
     } finally {
       setFollowBusy(false);
@@ -276,8 +283,9 @@ export const PublicUserProfileModal: React.FC = () => {
             <div className="relative shrink-0 mb-1.5">
               <img
                 src={safeImageSrc(profileUser.avatar, DEFAULT_AVATAR_URL)}
-                alt={profileUser.displayName}
+                alt=""
                 referrerPolicy="no-referrer"
+                onError={(e) => handleAvatarImgError(e)}
                 className="w-20 h-20 rounded-full object-cover border-4 border-[#110A22] shadow-xl bg-[#1A1033]"
               />
               {profileUser.countryFlag && (
@@ -301,7 +309,9 @@ export const PublicUserProfileModal: React.FC = () => {
                   disabled={followBusy}
                   onClick={handleToggleFollow}
                   className={`min-h-[40px] px-4 rounded-xl text-xs font-black flex items-center gap-1.5 transition-all cursor-pointer active:scale-95 disabled:opacity-60 ${
-                    isFollowing
+                    isFollowing && followsMe
+                      ? 'bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/45 text-emerald-300'
+                      : isFollowing
                       ? 'bg-white/10 hover:bg-white/15 border border-white/15 text-zinc-200'
                       : followsMe
                       ? 'bg-gradient-to-r from-emerald-500 to-cyan-500 text-white shadow-lg shadow-emerald-500/25'
@@ -370,34 +380,40 @@ export const PublicUserProfileModal: React.FC = () => {
           </div>
 
           {/* Level / VIP & Real-Time Engagement Stats */}
-          <div className="mt-4 grid grid-cols-3 gap-2">
-            <div className="p-2.5 rounded-2xl bg-[#180E30] border border-white/10 text-center">
+          <div className="mt-4 grid grid-cols-4 gap-1.5">
+            <div className="p-2 rounded-2xl bg-[#180E30] border border-white/10 text-center">
               <div className="text-sm font-black text-white tabular-nums">
                 {counts.followersCount.toLocaleString()}
               </div>
-              <div className="text-[10px] text-zinc-400 flex items-center justify-center gap-1 mt-0.5">
-                <Users className="w-3 h-3" />
+              <div className="text-[9.5px] text-zinc-400 flex items-center justify-center gap-0.5 mt-0.5">
+                <Users className="w-2.5 h-2.5" />
                 <span>Followers</span>
               </div>
             </div>
-            <div className="p-2.5 rounded-2xl bg-[#180E30] border border-white/10 text-center">
+            <div className="p-2 rounded-2xl bg-[#180E30] border border-white/10 text-center">
               <div className="text-sm font-black text-white tabular-nums">
                 {counts.followingCount.toLocaleString()}
               </div>
-              <div className="text-[10px] text-zinc-400 mt-0.5">Following</div>
+              <div className="text-[9.5px] text-zinc-400 mt-0.5">Following</div>
             </div>
-            <div className="p-2.5 rounded-2xl bg-[#180E30] border border-white/10 text-center">
-              <div className="text-sm font-black text-amber-300 flex items-center justify-center gap-1">
+            <div className="p-2 rounded-2xl bg-[#180E30] border border-emerald-500/20 text-center">
+              <div className="text-sm font-black text-emerald-300 tabular-nums">
+                {counts.friendsCount.toLocaleString()}
+              </div>
+              <div className="text-[9.5px] text-emerald-300/80 mt-0.5">Friends</div>
+            </div>
+            <div className="p-2 rounded-2xl bg-[#180E30] border border-white/10 text-center">
+              <div className="text-sm font-black text-amber-300 flex items-center justify-center gap-0.5">
                 {profileUser.vipTier > 0 ? (
                   <>
-                    <Crown className="w-3.5 h-3.5" />
+                    <Crown className="w-3 h-3" />
                     <span>VIP {profileUser.vipTier}</span>
                   </>
                 ) : (
                   <span>Lv.{profileUser.level}</span>
                 )}
               </div>
-              <div className="text-[10px] text-zinc-400 mt-0.5">
+              <div className="text-[9.5px] text-zinc-400 mt-0.5">
                 {profileUser.vipTier > 0 ? `Lv.${profileUser.level}` : 'Tier Rank'}
               </div>
             </div>

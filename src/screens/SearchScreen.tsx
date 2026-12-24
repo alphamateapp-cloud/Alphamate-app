@@ -2,10 +2,10 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { PullToRefresh, RefreshScopeButton } from '../components/common/PullToRefresh';
 import { User } from '../types';
-import { searchAllRealUsers } from '../services/userDirectoryService';
+import { fetchUsersByIds, searchAllRealUsers } from '../services/userDirectoryService';
 import { UserBadgeStrip } from '../components/badges/UserBadgeIcon';
 import { VerificationTicks } from '../components/badges/VerificationTicks';
-import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
+import { DEFAULT_AVATAR_URL, handleAvatarImgError, safeImageSrc } from '../utils/imageHd';
 import {
   ArrowLeft,
   Search,
@@ -30,14 +30,53 @@ export const SearchScreen: React.FC = () => {
     navigateBack,
     refreshScope,
     userSyncRefreshEpoch,
+    searchInitialTab,
+    setSearchInitialTab,
   } = useApp();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
 
   const [query, setQuery] = useState('');
-  const [directoryTab, setDirectoryTab] = useState<'all' | 'friends' | 'followers' | 'following'>('all');
+  const [directoryTab, setDirectoryTab] = useState<'all' | 'friends' | 'followers' | 'following'>(
+    searchInitialTab || 'all'
+  );
   const [remoteMatches, setRemoteMatches] = useState<User[]>([]);
+  const [hydratedFollowUsers, setHydratedFollowUsers] = useState<User[]>([]);
   const [isSearching, setIsSearching] = useState(false);
   const [busyUserId, setBusyUserId] = useState<string | null>(null);
+
+  // Sync directory tab when navigated directly from Profile (Following / Followers / Friends)
+  useEffect(() => {
+    if (searchInitialTab) {
+      setDirectoryTab(searchInitialTab);
+    }
+  }, [searchInitialTab]);
+
+  // Hydrate ALL users in Following / Followers / Friends so none are ever missing beyond the 80-user cache
+  useEffect(() => {
+    const graphIds = Array.from(new Set([...followingUserIds, ...followerUserIds])).filter(
+      (id) => id && id !== currentUser.id
+    );
+    if (graphIds.length === 0) {
+      setHydratedFollowUsers([]);
+      return;
+    }
+    const knownIds = new Set(realUsers.map((u) => u.id));
+    const missingIds = graphIds.filter((id) => !knownIds.has(id));
+    if (missingIds.length === 0) return;
+
+    let cancelled = false;
+    fetchUsersByIds(missingIds)
+      .then((fetched) => {
+        if (!cancelled && fetched.length > 0) {
+          setHydratedFollowUsers(fetched);
+        }
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [followingUserIds, followerUserIds, realUsers, currentUser.id]);
 
   useEffect(() => {
     let cancelled = false;
@@ -79,11 +118,45 @@ export const SearchScreen: React.FC = () => {
     [followingUserIds, followerUserIds]
   );
 
+  const mergedDirectoryUsers = useMemo(() => {
+    const byId = new Map<string, User>();
+    realUsers.forEach((u) => {
+      if (u.id && u.id !== currentUser.id) byId.set(u.id, u);
+    });
+    hydratedFollowUsers.forEach((u) => {
+      if (u.id && u.id !== currentUser.id && !byId.has(u.id)) byId.set(u.id, u);
+    });
+    return Array.from(byId.values());
+  }, [realUsers, hydratedFollowUsers, currentUser.id]);
+
   const displayedUsers = useMemo(() => {
+    const trimmed = query.trim().toLowerCase().replace(/^@/, '');
     const base =
-      remoteMatches.length > 0 || query.trim()
-        ? remoteMatches
-        : realUsers.filter((u) => u.id !== currentUser.id);
+      remoteMatches.length > 0 || trimmed
+        ? (() => {
+            const byId = new Map<string, User>();
+            remoteMatches.forEach((u) => {
+              if (u.id && u.id !== currentUser.id) byId.set(u.id, u);
+            });
+            // Ensure hydrated friends/followers/following also match client-side search instantly
+            if (trimmed) {
+              hydratedFollowUsers.forEach((u) => {
+                if (
+                  u.id &&
+                  u.id !== currentUser.id &&
+                  !byId.has(u.id) &&
+                  (u.displayName.toLowerCase().includes(trimmed) ||
+                    u.username.toLowerCase().includes(trimmed) ||
+                    u.uniqueId.toLowerCase().includes(trimmed) ||
+                    u.id.toLowerCase().includes(trimmed))
+                ) {
+                  byId.set(u.id, u);
+                }
+              });
+            }
+            return Array.from(byId.values());
+          })()
+        : mergedDirectoryUsers;
 
     if (directoryTab === 'friends') {
       return base.filter((u) => friendUserIds.includes(u.id));
@@ -95,7 +168,17 @@ export const SearchScreen: React.FC = () => {
       return base.filter((u) => followingUserIds.includes(u.id));
     }
     return base;
-  }, [remoteMatches, realUsers, query, currentUser.id, directoryTab, friendUserIds, followerUserIds, followingUserIds]);
+  }, [
+    remoteMatches,
+    mergedDirectoryUsers,
+    hydratedFollowUsers,
+    query,
+    currentUser.id,
+    directoryTab,
+    friendUserIds,
+    followerUserIds,
+    followingUserIds,
+  ]);
 
   const handleFollowToggle = async (e: React.MouseEvent, targetUser: User) => {
     e.stopPropagation();
@@ -166,7 +249,7 @@ export const SearchScreen: React.FC = () => {
           <div className="flex items-center gap-1.5 shrink-0">
             {(
               [
-                { id: 'all', label: `All (${realUsers.filter((u) => u.id !== currentUser.id).length})` },
+                { id: 'all', label: `All (${mergedDirectoryUsers.length})` },
                 { id: 'friends', label: `Friends (${friendUserIds.length})` },
                 { id: 'followers', label: `Followers (${followerUserIds.length})` },
                 { id: 'following', label: `Following (${followingUserIds.length})` },
@@ -175,7 +258,10 @@ export const SearchScreen: React.FC = () => {
               <button
                 key={tab.id}
                 type="button"
-                onClick={() => setDirectoryTab(tab.id)}
+                onClick={() => {
+                  setDirectoryTab(tab.id);
+                  setSearchInitialTab(tab.id);
+                }}
                 className={`px-3 py-1.5 rounded-xl text-[11px] font-bold transition-all cursor-pointer shrink-0 ${
                   directoryTab === tab.id
                     ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md shadow-[#7928CA]/25'
@@ -233,8 +319,9 @@ export const SearchScreen: React.FC = () => {
                     <div className="relative shrink-0">
                       <img
                         src={safeImageSrc(user.avatar, DEFAULT_AVATAR_URL)}
-                        alt={user.displayName}
+                        alt=""
                         referrerPolicy="no-referrer"
+                        onError={(e) => handleAvatarImgError(e)}
                         className="w-12 h-12 rounded-full object-cover border border-[#A855F7]/50 bg-[#1F153B]"
                       />
                       {user.countryFlag && (

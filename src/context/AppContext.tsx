@@ -45,8 +45,6 @@ import {
   KYC_REQUIRED_WITHDRAWAL_MESSAGE,
 } from '../services/withdrawalService';
 import {
-  ALPHA_MATE_10_ANIMATED_GIFTS,
-  DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG,
   unifiedGiftToGift,
   subscribeToUnifiedGiftCatalog,
   saveUnifiedGiftToFirestore,
@@ -403,7 +401,11 @@ interface AppContextType {
   completePreSignupPassword: (
     email: string,
     password: string,
-    registrationTicket: string
+    registrationTicket: string,
+    profileData?: {
+      displayName?: string;
+      username?: string;
+    }
   ) => Promise<{
     success: boolean;
     user?: User;
@@ -412,13 +414,13 @@ interface AppContextType {
   }>;
   needsProfileRegistration: boolean;
   completeInAppProfileRegistration: (data: {
-    avatar: string;
+    avatar?: string;
     displayName: string;
     username: string;
-    gender: 'male' | 'female' | 'other';
-    dob: string;
-    age: number;
-    bio: string;
+    gender?: 'male' | 'female' | 'other';
+    dob?: string;
+    age?: number;
+    bio?: string;
     password?: string;
   }) => Promise<{ success: boolean; user?: User; error?: string }>;
   checkUsernameAvailable: (username: string) => Promise<boolean>;
@@ -596,17 +598,6 @@ interface AppContextType {
   equipFrame: (frameId: string) => void;
   equipHonorTitle: (title: string) => void;
 
-  // Daily Check-In & Rewards
-  dailyCheckInState: {
-    streak: number;
-    lastCheckInDate: string | null;
-    isClaimedToday: boolean;
-    history: string[];
-  };
-  claimDailyReward: () => { success: boolean; coinsAwarded: number; day: number; message: string };
-  showDailyCheckInModal: boolean;
-  setShowDailyCheckInModal: (show: boolean) => void;
-
   // Notifications & Push Preferences
   notifications: NotificationItem[];
   markNotificationRead: (id: string) => void;
@@ -667,6 +658,9 @@ interface AppContextType {
   closePublicUserProfile: () => void;
   searchQuery: string;
   setSearchQuery: (query: string) => void;
+  searchInitialTab: 'all' | 'friends' | 'followers' | 'following';
+  setSearchInitialTab: (tab: 'all' | 'friends' | 'followers' | 'following') => void;
+  openSearchWithTab: (tab: 'all' | 'friends' | 'followers' | 'following') => void;
 
   // Scoped Refresh & Network Recovery
   refreshScope: (scope?: RefreshScope) => Promise<{ ok: boolean; message: string }>;
@@ -816,21 +810,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return [];
   });
 
-  const [unifiedCatalogGifts, setUnifiedCatalogGifts] = useState<UnifiedGiftConfig[]>(() => [
-    DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG,
-    ...ALPHA_MATE_10_ANIMATED_GIFTS,
-  ]);
-  const [catalogSyncStats, setCatalogSyncStats] = useState<UnifiedGiftCatalogSyncStats>(() => {
-    const initialCount = 1 + ALPHA_MATE_10_ANIMATED_GIFTS.length;
-    return {
-      total: initialCount,
-      animatedCount: initialCount,
-      staticCount: 0,
-      publishedCount: initialCount,
-      draftOrPausedCount: 0,
-      legacyCount: 0,
-      unindexedCount: 0,
-    };
+  const [unifiedCatalogGifts, setUnifiedCatalogGifts] = useState<UnifiedGiftConfig[]>([]);
+  const [catalogSyncStats, setCatalogSyncStats] = useState<UnifiedGiftCatalogSyncStats>({
+    total: 0,
+    animatedCount: 0,
+    staticCount: 0,
+    publishedCount: 0,
+    draftOrPausedCount: 0,
+    legacyCount: 0,
+    unindexedCount: 0,
   });
   const [adminCatalogLoaded, setAdminCatalogLoaded] = useState(false);
 
@@ -842,19 +830,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   );
 
   const publishedCatalogGifts = useMemo<Gift[]>(() => {
-    const published = unifiedCatalogGifts
+    return unifiedCatalogGifts
       .filter((cfg) => cfg.status === 'published')
-      .map(unifiedGiftToGift);
-    if (!adminCatalogLoaded && published.length === 0) {
-      const merged = new Map<string, Gift>();
-      published.forEach((gift) => merged.set(gift.id, gift));
-      VIRTUAL_GIFTS.forEach((gift) => {
-        if (!merged.has(gift.id)) merged.set(gift.id, gift);
-      });
-      return Array.from(merged.values()).sort((a, b) => (a.priority || 50) - (b.priority || 50));
-    }
-    return published.sort((a, b) => (a.priority || 50) - (b.priority || 50));
-  }, [unifiedCatalogGifts, adminCatalogLoaded]);
+      .map(unifiedGiftToGift)
+      .sort((a, b) => (a.priority || 50) - (b.priority || 50));
+  }, [unifiedCatalogGifts]);
 
   // Automatically download, verify, and cache newly added or updated Admin gifts into IndexedDB
   useEffect(() => {
@@ -940,6 +920,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const [followingUserIds, setFollowingUserIds] = useState<string[]>([]);
   const [followerUserIds, setFollowerUserIds] = useState<string[]>([]);
   const [viewingPublicUser, setViewingPublicUser] = useState<User | null>(null);
+  const [searchInitialTab, setSearchInitialTab] = useState<'all' | 'friends' | 'followers' | 'following'>('all');
   const [uploadInitialMode, setUploadInitialMode] = useState<'record' | 'photo' | 'gallery' | 'post'>('post');
 
   const isAccountRestrictedStatus = (status?: string | null): boolean =>
@@ -1195,12 +1176,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     }
   };
 
+  const deriveCleanUsernameFromEmail = (email: string, uid: string): string => {
+    const prefix = (email || '').trim().toLowerCase().split('@')[0] || '';
+    const sanitized = prefix
+      .replace(/[^a-z0-9_]/g, '_')
+      .replace(/_+/g, '_')
+      .replace(/^_+|_+$/g, '')
+      .slice(0, 24);
+    if (sanitized.length >= 3) return sanitized;
+    return `user_${String(uid || 'member').slice(0, 6).toLowerCase()}`;
+  };
+
   const buildNewUserFromFirebase = (fbUser: FirebaseUser, overrides?: Partial<User>): User => {
     const cleanEmail = (fbUser.email || '').trim().toLowerCase();
     const emailPrefix = cleanEmail.split('@')[0] || `user_${fbUser.uid.slice(0, 6)}`;
-    const suggestedName = fbUser.displayName || emailPrefix || 'Alpha Mate';
-    const suggestedUsername = emailPrefix.toLowerCase().replace(/[^a-z0-9_]/g, '_') || `user_${fbUser.uid.slice(0, 6)}`;
-    const verified = isFirebaseUserVerified(fbUser);
+    const suggestedName = fbUser.displayName?.trim() || emailPrefix || 'Alpha Mate';
+    const suggestedUsername = deriveCleanUsernameFromEmail(cleanEmail, fbUser.uid);
     const isGoogle = fbUser.providerData?.some((p) => p.providerId === 'google.com');
     const hasPass = hasFirebasePasswordProvider(fbUser);
 
@@ -1210,10 +1201,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       username: suggestedUsername,
       displayName: suggestedName,
       email: cleanEmail,
-      avatar:
-        fbUser.photoURL ||
-        'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=400&q=80',
-      bio: '🌟 Alpha Mate VIP Member | LIVE • PARTY • SOCIAL 💜',
+      avatar: fbUser.photoURL || DEFAULT_AVATAR_URL,
+      bio: '🌟 Alpha Mate Member | LIVE • PARTY • SOCIAL 💜',
       followersCount: 0,
       followingCount: 0,
       likesCount: 0,
@@ -1231,7 +1220,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       kycBadgeActive: false,
       emailVerified: isFirebaseUserVerified(fbUser),
       hasPassword: hasPass,
-      profileCompleted: false,
+      // Google accounts enter the app directly using their Google name, email username & photo
+      profileCompleted: Boolean(isGoogle),
       familyCrew: 'Alpha Champions 👑',
       isHost: false,
       authProvider: isGoogle ? 'google' : 'email',
@@ -1270,7 +1260,28 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
 
           const hasPass =
             hasFirebasePasswordProvider(fbUser) || Boolean(remoteProfile?.hasPassword);
-          const completed = remoteProfile ? isProfileRegistrationCompleted(remoteProfile) : false;
+          const isGoogleAccount =
+            fbUser.providerData?.some((p) => p.providerId === 'google.com') ||
+            remoteProfile?.authProvider === 'google';
+          // Google users always enter directly without any profile setup gate
+          const completed = isGoogleAccount
+            ? true
+            : remoteProfile
+            ? isProfileRegistrationCompleted(remoteProfile)
+            : false;
+
+          let resolvedNewUsername = deriveCleanUsernameFromEmail(fbUser.email || '', fbUser.uid);
+          if (!remoteProfile && isGoogleAccount) {
+            const baseAvail = await checkUsernameAvailabilityFirestore(
+              resolvedNewUsername,
+              fbUser.uid
+            ).catch(() => true);
+            if (!baseAvail) {
+              resolvedNewUsername = `${resolvedNewUsername.slice(0, 19)}_${fbUser.uid
+                .slice(0, 4)
+                .toLowerCase()}`;
+            }
+          }
 
           const remoteSpent = remoteProfile
             ? getEffectiveCoinsSpent({
@@ -1294,7 +1305,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 id: fbUser.uid,
                 email: (fbUser.email || remoteProfile.email || '').toLowerCase(),
                 displayName: remoteProfile.displayName || fbUser.displayName || 'Alpha Mate',
-                avatar: remoteProfile.avatar || fbUser.photoURL || CURRENT_USER.avatar,
+                avatar: remoteProfile.avatar || fbUser.photoURL || DEFAULT_AVATAR_URL,
                 level: remoteProgStats ? remoteProgStats.level : Number(remoteProfile.level ?? 0) || 0,
                 xp: remoteSpent,
                 totalCoinsSpent: remoteSpent,
@@ -1314,6 +1325,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 profileCompleted: completed,
               }
             : buildNewUserFromFirebase(fbUser, {
+                username: resolvedNewUsername,
                 isVerified: false,
                 isAccountVerified: false,
                 greenTick: false,
@@ -1322,13 +1334,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 kycBadgeActive: false,
                 emailVerified: verified,
                 hasPassword: hasPass,
-                profileCompleted: false,
+                profileCompleted: isGoogleAccount,
               });
 
-          if (!remoteProfile) {
+          if (!remoteProfile || (isGoogleAccount && remoteProfile.profileCompleted === false)) {
             await syncUserProfileToFirestore(mergedUser, {
               background: true,
-              isNewUserDoc: true,
+              isNewUserDoc: !remoteProfile,
             }).catch(() => {});
           }
           if (remoteProfile?.notificationPreferences) {
@@ -2778,141 +2790,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     diamondsRef.current = diamonds;
   }, [diamonds]);
 
-  // Daily Check-In & Rewards System
-  const DAILY_CHECKIN_REWARDS = [
-    { day: 1, coins: 50, bonus: null },
-    { day: 2, coins: 100, bonus: null },
-    { day: 3, coins: 150, bonus: 'Silver Badge' },
-    { day: 4, coins: 250, bonus: '2x XP Booster' },
-    { day: 5, coins: 400, bonus: null },
-    { day: 6, coins: 600, bonus: 'Exclusive Audio Wave' },
-    { day: 7, coins: 1500, bonus: '👑 Royal VIP Box', isSpecial: true },
-  ];
-
-  const getTodayDateString = () => {
-    const d = new Date();
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
-
-  const getYesterdayDateString = () => {
-    const d = new Date();
-    d.setDate(d.getDate() - 1);
-    return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  };
-
-  const [showDailyCheckInModal, setShowDailyCheckInModal] = useState<boolean>(false);
-  const [dailyCheckInState, setDailyCheckInState] = useState<{
-    streak: number;
-    lastCheckInDate: string | null;
-    isClaimedToday: boolean;
-    history: string[];
-  }>(() => {
-    const today = getTodayDateString();
-    try {
-      const saved = localStorage.getItem('alphamate_daily_checkin');
-      if (saved) {
-        const parsed = JSON.parse(saved);
-        const isClaimedToday = parsed.lastCheckInDate === today;
-        return {
-          ...parsed,
-          isClaimedToday,
-        };
-      }
-    } catch {
-      // ignore
-    }
-    return {
-      streak: 0,
-      lastCheckInDate: null,
-      isClaimedToday: false,
-      history: [],
-    };
-  });
-
-  const claimDailyReward = () => {
-    const today = getTodayDateString();
-    const yesterday = getYesterdayDateString();
-
-    if (dailyCheckInState.lastCheckInDate === today) {
-      return {
-        success: false,
-        coinsAwarded: 0,
-        day: dailyCheckInState.streak,
-        message: 'You have already claimed today’s reward! Come back tomorrow.',
-      };
-    }
-
-    // If checked in yesterday, increment streak up to 7; otherwise restart at Day 1
-    let nextStreak = 1;
-    if (dailyCheckInState.lastCheckInDate === yesterday) {
-      nextStreak = (dailyCheckInState.streak % 7) + 1;
-    } else if (dailyCheckInState.lastCheckInDate === null) {
-      nextStreak = 1;
-    } else {
-      nextStreak = 1;
-    }
-
-    const reward = DAILY_CHECKIN_REWARDS.find((r) => r.day === nextStreak) || DAILY_CHECKIN_REWARDS[0];
-    const coinsAwarded = reward.coins;
-
-    // 1. Add coins to user
-    setCoins((prev) => prev + coinsAwarded);
-
-    // 2. Update currentUser object
-    setCurrentUser((prev) => {
-      const updated = {
-        ...prev,
-        coins: prev.coins + coinsAwarded,
-      };
-      saveUserSession(updated);
-      return updated;
-    });
-
-    // 3. Add wallet transaction
-    const newTx: WalletTransaction = {
-      id: `tx_checkin_${Date.now()}`,
-      type: 'reward',
-      amount: coinsAwarded,
-      currency: 'coins',
-      title: `Day ${nextStreak} Daily Check-In Bonus`,
-      date: 'Just now',
-      status: 'completed',
-    };
-    setTransactions((prev) => [newTx, ...prev]);
-
-    // 4. Add system notification
-    const newNotif: NotificationItem = {
-      id: `notif_checkin_${Date.now()}`,
-      type: 'system',
-      title: `🎉 Day ${nextStreak} Reward Claimed! (+${coinsAwarded} Coins)`,
-      message: `You earned ${coinsAwarded} Alpha Coins! Keep your streak alive tomorrow for even bigger prizes.`,
-      timestamp: 'Just now',
-      isRead: false,
-    };
-    setNotifications((prev) => [newNotif, ...prev]);
-
-    // 5. Update and persist daily check-in state
-    const newState = {
-      streak: nextStreak,
-      lastCheckInDate: today,
-      isClaimedToday: true,
-      history: [...dailyCheckInState.history, today],
-    };
-    setDailyCheckInState(newState);
-    try {
-      localStorage.setItem('alphamate_daily_checkin', JSON.stringify(newState));
-    } catch {
-      // ignore
-    }
-
-    return {
-      success: true,
-      coinsAwarded,
-      day: nextStreak,
-      message: `Successfully claimed ${coinsAwarded} Coins for Day ${nextStreak}!`,
-    };
-  };
-
   // Notifications & 60/40 Gift Ledger
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [notificationPreferences, setNotificationPreferences] = useState<NotificationPreferences>(() =>
@@ -3156,7 +3033,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         giftTransactions,
         walletTransactions: transactions,
         videos,
-        dailyCheckInState,
         currentLeaderboardEntry: badgeLeaderboardSnapshot.currentEntry,
         previousLeaderboardEntry: badgeLeaderboardSnapshot.prevEntry,
         currentLeaderboardRank: badgeLeaderboardSnapshot.currentRank,
@@ -3168,7 +3044,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       giftTransactions,
       transactions,
       videos,
-      dailyCheckInState,
       badgeLeaderboardSnapshot,
     ]
   );
@@ -5608,7 +5483,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const existingProfile = await getUserProfileFromFirestore(fbUser.uid).catch(() => null);
       const hasPass =
         hasFirebasePasswordProvider(fbUser) || Boolean(existingProfile?.hasPassword);
-      const completed = existingProfile ? isProfileRegistrationCompleted(existingProfile) : false;
+
+      // Google accounts enter immediately using Google Name, email-derived Username & Google DP
+      let googleUsername = deriveCleanUsernameFromEmail(fbUser.email || '', fbUser.uid);
+      if (!existingProfile) {
+        const isBaseAvail = await checkUsernameAvailabilityFirestore(
+          googleUsername,
+          fbUser.uid
+        ).catch(() => true);
+        if (!isBaseAvail) {
+          googleUsername = `${googleUsername.slice(0, 19)}_${fbUser.uid
+            .slice(0, 4)
+            .toLowerCase()}`;
+        }
+      }
 
       const userObj: User = existingProfile
         ? {
@@ -5617,7 +5505,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             id: fbUser.uid,
             displayName: existingProfile.displayName || fbUser.displayName || 'Alpha Mate',
             email: (fbUser.email || existingProfile.email || '').toLowerCase(),
-            avatar: existingProfile.avatar || fbUser.photoURL || CURRENT_USER.avatar,
+            avatar: existingProfile.avatar || fbUser.photoURL || DEFAULT_AVATAR_URL,
             isVerified: resolveUserBlueTickVerified(existingProfile, false),
             isAccountVerified: false,
             greenTick: false,
@@ -5626,9 +5514,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             kycBadgeActive: resolveUserBlueTickVerified(existingProfile, false),
             emailVerified: true,
             hasPassword: hasPass,
-            profileCompleted: completed,
+            profileCompleted: true,
           }
         : buildNewUserFromFirebase(fbUser, {
+            username: googleUsername,
+            displayName: fbUser.displayName?.trim() || googleUsername,
+            avatar: fbUser.photoURL || DEFAULT_AVATAR_URL,
             isVerified: false,
             isAccountVerified: false,
             greenTick: false,
@@ -5637,7 +5528,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             kycBadgeActive: false,
             emailVerified: true,
             hasPassword: hasPass,
-            profileCompleted: false,
+            profileCompleted: true,
             authProvider: 'google',
           });
 
@@ -5848,9 +5739,42 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   const completePreSignupPassword = async (
     email: string,
     password: string,
-    registrationTicket: string
+    registrationTicket: string,
+    profileData?: {
+      displayName?: string;
+      username?: string;
+    }
   ) => {
     const cleanEmail = email.trim().toLowerCase();
+    const providedName = (profileData?.displayName || '').trim();
+    const providedUsername = (profileData?.username || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_]/g, '')
+      .slice(0, 24);
+
+    if (profileData) {
+      if (providedName.length < 2) {
+        return {
+          success: false,
+          error: 'Please enter your name (at least 2 characters).',
+        };
+      }
+      if (providedUsername.length < 3) {
+        return {
+          success: false,
+          error: 'Username must be at least 3 letters or numbers.',
+        };
+      }
+      const isAvail = await checkUsernameAvailable(providedUsername);
+      if (!isAvail) {
+        return {
+          success: false,
+          error: `@${providedUsername} is already taken. Please choose another username.`,
+        };
+      }
+    }
+
     const completeRes = await finalizePreSignupWithPassword({
       email: cleanEmail,
       password,
@@ -5860,7 +5784,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       return {
         success: false,
         code: completeRes?.code,
-        error: completeRes?.error || 'Could not save password. Please try again.',
+        error: completeRes?.error || 'Could not save account details. Please try again.',
       };
     }
 
@@ -5898,9 +5822,11 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       await fbUser.getIdToken(true).catch(() => {});
       const verifiedAtIso = completeRes.emailVerifiedAt || new Date().toISOString();
       const existingProfile = await getUserProfileFromFirestore(fbUser.uid).catch(() => null);
+      const hasInlineProfile = providedName.length >= 2 && providedUsername.length >= 3;
       const alreadyCompleted = existingProfile
         ? isProfileRegistrationCompleted(existingProfile)
         : false;
+      const finalCompleted = hasInlineProfile || alreadyCompleted;
 
       const userObj: User = existingProfile
         ? {
@@ -5908,6 +5834,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             ...existingProfile,
             id: fbUser.uid,
             email: cleanEmail,
+            displayName: providedName || existingProfile.displayName || 'Alpha Mate',
+            username: providedUsername || existingProfile.username,
             isVerified: resolveUserBlueTickVerified(existingProfile, false),
             isAccountVerified: false,
             greenTick: false,
@@ -5918,10 +5846,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             emailOtpVerified: true,
             emailOtpVerifiedAt: existingProfile.emailOtpVerifiedAt || verifiedAtIso,
             hasPassword: true,
-            profileCompleted: alreadyCompleted,
+            profileCompleted: finalCompleted,
           }
         : buildNewUserFromFirebase(fbUser, {
             email: cleanEmail,
+            displayName: providedName || undefined,
+            username: providedUsername || undefined,
             isVerified: false,
             isAccountVerified: false,
             greenTick: false,
@@ -5932,7 +5862,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             emailOtpVerified: true,
             emailOtpVerifiedAt: verifiedAtIso,
             hasPassword: true,
-            profileCompleted: false,
+            profileCompleted: finalCompleted,
             authProvider: 'email',
           });
 
@@ -5979,13 +5909,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
   };
 
   const completeInAppProfileRegistration = async (data: {
-    avatar: string;
+    avatar?: string;
     displayName: string;
     username: string;
-    gender: 'male' | 'female' | 'other';
-    dob: string;
-    age: number;
-    bio: string;
+    gender?: 'male' | 'female' | 'other';
+    dob?: string;
+    age?: number;
+    bio?: string;
     password?: string;
   }): Promise<{ success: boolean; user?: User; error?: string }> => {
     const activeFb = auth.currentUser || firebaseUser;
@@ -5997,17 +5927,15 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const cleanUsername = data.username
       .trim()
       .toLowerCase()
-      .replace(/[^a-z0-9_]/g, '');
-    const cleanBio = data.bio.trim();
+      .replace(/[^a-z0-9_]/g, '')
+      .slice(0, 24);
+    const cleanBio = (data.bio || '').trim();
 
     if (cleanName.length < 2) {
-      return { success: false, error: 'Please enter your full display name (at least 2 characters).' };
+      return { success: false, error: 'Please enter your name (at least 2 characters).' };
     }
     if (cleanUsername.length < 3) {
       return { success: false, error: 'Username must be at least 3 letters/numbers.' };
-    }
-    if (!data.dob || Number(data.age) < 18) {
-      return { success: false, error: 'You must be at least 18 years old to register on Alpha Mate.' };
     }
 
     const isAvailable = await checkUsernameAvailable(cleanUsername);
@@ -6021,19 +5949,18 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const alreadyHasPassword =
       Boolean(currentUser.hasPassword) || hasFirebasePasswordProvider(activeFb);
 
-    if (!alreadyHasPassword || (data.password && data.password.length > 0)) {
-      const pass = String(data.password || '');
+    if (data.password && data.password.length > 0) {
+      const pass = String(data.password);
       if (pass.length < 6) {
         return {
           success: false,
-          error: 'Please create a password (at least 6 characters) so you can also sign in with Email & Password.',
+          error: 'Password must be at least 6 characters.',
         };
       }
 
       try {
         await linkOrSetUserPassword(activeFb.email || currentUser.email || '', pass);
       } catch (linkErr: any) {
-        // Fallback to server-side Cloud Function if recent-login or provider state requires Admin SDK
         const cloudSet = await setCloudAccountPassword(pass);
         if (!cloudSet.success) {
           return {
@@ -6050,23 +5977,20 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     const refreshedFb = (await reloadCurrentFirebaseUser().catch(() => null)) || auth.currentUser || activeFb;
     await refreshedFb.getIdToken(true).catch(() => {});
 
-    const nowIso = new Date().toISOString();
     const updatedUser: User = {
       ...currentUser,
       id: refreshedFb.uid,
       email: (refreshedFb.email || currentUser.email || '').trim().toLowerCase(),
-      avatar: data.avatar || currentUser.avatar,
+      avatar: data.avatar || currentUser.avatar || refreshedFb.photoURL || DEFAULT_AVATAR_URL,
       displayName: cleanName,
       username: cleanUsername,
-      gender: data.gender,
-      dob: data.dob,
-      age: Number(data.age),
-      bio: cleanBio || '🌟 Alpha Mate Official Member | LIVE • PARTY • SOCIAL 💜',
+      ...(data.gender ? { gender: data.gender } : {}),
+      ...(data.dob ? { dob: data.dob } : {}),
+      ...(typeof data.age === 'number' && data.age > 0 ? { age: Number(data.age) } : {}),
+      bio: cleanBio || currentUser.bio || '🌟 Alpha Mate Member | LIVE • PARTY • SOCIAL 💜',
       isVerified: Boolean(currentUser.isVerified),
-      hasPassword: true,
+      hasPassword: alreadyHasPassword || Boolean(data.password && data.password.length >= 6),
       profileCompleted: true,
-      lastNameChangeDate: currentUser.lastNameChangeDate || nowIso,
-      lastUsernameChangeDate: currentUser.lastUsernameChangeDate || nowIso,
     };
 
     try {
@@ -9380,10 +9304,6 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         purchaseStoreItem,
         equipFrame,
         equipHonorTitle,
-        dailyCheckInState,
-        claimDailyReward,
-        showDailyCheckInModal,
-        setShowDailyCheckInModal,
         notifications,
         markNotificationRead,
         markAllNotificationsRead,
@@ -9430,6 +9350,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
         closePublicUserProfile,
         searchQuery,
         setSearchQuery,
+        searchInitialTab,
+        setSearchInitialTab,
+        openSearchWithTab: (tab: 'all' | 'friends' | 'followers' | 'following') => {
+          setSearchInitialTab(tab);
+          setCurrentScreen('search');
+        },
         refreshScope,
         chatRefreshEpoch,
         liveRefreshTick,

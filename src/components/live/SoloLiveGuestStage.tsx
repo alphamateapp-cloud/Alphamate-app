@@ -128,7 +128,7 @@ const RemoteGuestAudioChannel: React.FC<{
         liveRtcRouter.isStreamAudioManagedByEngine(publishStreamId) ||
         rtcEngine === 'agora';
 
-      if (isAgoraManaged && liveRtcRouter.isStreamAudioManagedByEngine(publishStreamId)) {
+      if (isAgoraManaged) {
         // Agora SDK plays this remote audio track natively — keep DOM <audio> strictly silent to prevent echo.
         audioEl.muted = true;
         audioEl.pause();
@@ -149,22 +149,24 @@ const RemoteGuestAudioChannel: React.FC<{
           liveRtcRouter.setViewerAudioMuted(publishStreamId, false);
           liveRtcRouter.resumeViewerAudio(publishStreamId, forceRestart);
         };
+        const agoraWatchdog = window.setInterval(() => {
+          if (!shouldHearGuest) return;
+          if (liveRtcRouter.isStreamAudioManagedByEngine(publishStreamId)) {
+            liveRtcRouter.setViewerAudioMuted(publishStreamId, false);
+            liveRtcRouter.resumeViewerAudio(publishStreamId, false);
+          }
+        }, 2500);
         window.addEventListener('alphamate-unlock-live-audio', onUnlockAgora);
         window.addEventListener('pointerdown', onUnlockAgora, { passive: true });
         window.addEventListener('touchstart', onUnlockAgora, { passive: true });
         window.addEventListener('click', onUnlockAgora, { passive: true });
         return () => {
+          window.clearInterval(agoraWatchdog);
           window.removeEventListener('alphamate-unlock-live-audio', onUnlockAgora);
           window.removeEventListener('pointerdown', onUnlockAgora);
           window.removeEventListener('touchstart', onUnlockAgora);
           window.removeEventListener('click', onUnlockAgora);
         };
-      }
-
-      // If Agora engine is expected but viewer session is still joining, only keep desired mute state clean
-      if (rtcEngine === 'agora') {
-        liveRtcRouter.setViewerAudioMuted(publishStreamId, !shouldHearGuest);
-        return;
       }
 
       // Cloudflare SFU remote audio playback via dedicated persistent <audio> element
@@ -179,7 +181,7 @@ const RemoteGuestAudioChannel: React.FC<{
         return;
       }
 
-      const syncAudioTracks = () => {
+      const syncAudioTracks = (forceRebind = false) => {
         const liveAudioTracks = mediaStream
           .getAudioTracks()
           .filter((t) => t.readyState === 'live');
@@ -188,7 +190,7 @@ const RemoteGuestAudioChannel: React.FC<{
         });
         const audioSig = liveAudioTracks.map((t) => t.id).join(',');
         const prevSig = audioEl.dataset.attachedAudioSig || '';
-        if (liveAudioTracks.length > 0 && (prevSig !== audioSig || !audioEl.srcObject)) {
+        if (liveAudioTracks.length > 0 && (forceRebind || prevSig !== audioSig || !audioEl.srcObject)) {
           audioEl.srcObject = new MediaStream(liveAudioTracks);
           audioEl.dataset.attachedAudioSig = audioSig;
         }
@@ -198,9 +200,9 @@ const RemoteGuestAudioChannel: React.FC<{
         return liveAudioTracks.length > 0;
       };
 
-      const attemptPlay = () => {
+      const attemptPlay = (forceRebind = false) => {
         if (!shouldHearGuest) return;
-        const hasAudio = syncAudioTracks();
+        const hasAudio = syncAudioTracks(forceRebind);
         if (!hasAudio) return;
         audioEl.muted = false;
         audioEl.volume = 1.0;
@@ -217,18 +219,21 @@ const RemoteGuestAudioChannel: React.FC<{
         attemptPlay();
       };
 
-      const onUnlockGesture = () => {
+      const onUnlockGesture = (ev?: Event) => {
         if (!shouldHearGuest) return;
-        if (audioEl.paused || audioEl.muted || !audioEl.srcObject) {
-          attemptPlay();
+        const forceRestart = Boolean((ev as CustomEvent | undefined)?.detail?.forceRestart);
+        if (forceRestart || audioEl.paused || audioEl.muted || !audioEl.srcObject) {
+          attemptPlay(forceRestart);
         }
       };
 
+      const handleTrackUnmute = () => attemptPlay();
+
       syncAudioTracks();
       const tracks = mediaStream.getAudioTracks();
-      tracks.forEach((t) => t.addEventListener('unmute', attemptPlay));
+      tracks.forEach((t) => t.addEventListener('unmute', handleTrackUnmute));
       mediaStream.addEventListener('addtrack', onAddTrack);
-      audioEl.addEventListener('canplay', attemptPlay);
+      audioEl.addEventListener('canplay', handleTrackUnmute);
       window.addEventListener('alphamate-unlock-live-audio', onUnlockGesture);
       window.addEventListener('pointerdown', onUnlockGesture, { passive: true });
       window.addEventListener('touchstart', onUnlockGesture, { passive: true });
@@ -237,7 +242,7 @@ const RemoteGuestAudioChannel: React.FC<{
 
       // Watchdog recovers paused SFU <audio> after Android microphone audio-route switches
       const watchdog = window.setInterval(() => {
-        if (shouldHearGuest && audioEl.isConnected && (audioEl.paused || audioEl.muted)) {
+        if (shouldHearGuest && audioEl.isConnected && (audioEl.paused || audioEl.muted || !audioEl.srcObject)) {
           attemptPlay();
         }
       }, 2500);
@@ -245,8 +250,8 @@ const RemoteGuestAudioChannel: React.FC<{
       return () => {
         window.clearInterval(watchdog);
         mediaStream.removeEventListener('addtrack', onAddTrack);
-        tracks.forEach((t) => t.removeEventListener('unmute', attemptPlay));
-        audioEl.removeEventListener('canplay', attemptPlay);
+        tracks.forEach((t) => t.removeEventListener('unmute', handleTrackUnmute));
+        audioEl.removeEventListener('canplay', handleTrackUnmute);
         window.removeEventListener('alphamate-unlock-live-audio', onUnlockGesture);
         window.removeEventListener('pointerdown', onUnlockGesture);
         window.removeEventListener('touchstart', onUnlockGesture);
@@ -432,7 +437,11 @@ const ParticipantVideoTile: React.FC<{
             {tile.isVideoOn && !tile.hostCameraLocked && !hasLiveVideoTrack && (
               <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
                 <span className="px-2 py-0.5 rounded-full bg-black/60 text-[8.5px] font-semibold text-purple-100 animate-pulse">
-                  {tile.connectionState === 'failed' ? 'Reconnecting…' : 'Connecting…'}
+                  {tile.connectionState === 'failed' ||
+                  tile.connectionState === 'reconnecting' ||
+                  tile.connectionState === 'disconnected'
+                    ? 'Reconnecting…'
+                    : 'Connecting…'}
                 </span>
               </div>
             )}

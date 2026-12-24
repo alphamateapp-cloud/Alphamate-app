@@ -56,6 +56,7 @@ import {
 } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 import { sanitizeAvatarString } from '../utils/imageCompressor';
+import { DEFAULT_AVATAR_URL, sanitizeStoredAvatarUrl } from '../utils/imageHd';
 import {
   normalizeNotificationDocument,
   stripAdminProtectedUserFields,
@@ -5126,7 +5127,11 @@ export async function transferAgencyCoinsAtomicInFirestore(
         recipientData!.displayName || recipientData!.username || 'Alpha Mate User'
       ).slice(0, 128);
       const recipientUniqueId = String(recipientData!.uniqueId || recipientId).slice(0, 64);
-      const recipientAvatar = String(recipientData!.avatar || '').slice(0, 2048);
+      const recipientAvatar = sanitizeStoredAvatarUrl(
+        typeof recipientData!.avatar === 'string' ? recipientData!.avatar : '',
+        2048,
+        DEFAULT_AVATAR_URL
+      );
 
       // 3. Atomic Agency balance deduction (writes canonical agencyBalance + synchronized aliases)
       tx.update(
@@ -5410,7 +5415,7 @@ export async function submitHostAgencyRequestToFirestore(
     displayName: String(input.displayName || 'Alpha Mate Creator').slice(0, 128),
     applicantName: String(input.displayName || 'Alpha Mate Creator').slice(0, 128),
     username: String(input.username || 'creator').slice(0, 64),
-    avatar: sanitizeAvatarString(input.avatar || '').slice(0, 2048),
+    avatar: sanitizeStoredAvatarUrl(input.avatar || '', 2048, DEFAULT_AVATAR_URL),
     level: Math.max(0, Number(input.level) || 1),
     agencyId: String(input.agencyId).trim().slice(0, 128),
     agencyName: String(input.agencyName || 'Official Host Agency').trim().slice(0, 128),
@@ -5791,16 +5796,23 @@ export async function withdrawDiamondsFirestore(
   return { nextDiamonds, nextHeldDiamonds, pkrAmount, txId };
 }
 
+export type CoinPurchasePaymentMethod =
+  | 'whatsapp_manual'
+  | 'easypaisa'
+  | 'jazzcash'
+  | 'bank_transfer';
+
 export interface CoinPurchaseOrderInput {
   coins: number;
   bonusCoins?: number;
   ratePerCoinPkr: number;
   totalPkr: number;
-  paymentMethod: 'EasyPaisa' | 'JazzCash' | 'Bank Transfer';
+  paymentMethod: CoinPurchasePaymentMethod;
   paymentNumber: string;
   accountHolderName: string;
   bankName?: string;
   transactionReference?: string;
+  whatsappNumber?: string;
   userDisplayName: string;
   userUniqueId: string;
 }
@@ -5809,12 +5821,58 @@ export interface CoinPurchaseOrderRecord extends CoinPurchaseOrderInput {
   id: string;
   userId: string;
   status: 'pending' | 'approved' | 'rejected';
+  approvedBy?: string;
+  approvedAt?: string;
+  rejectedReason?: string;
   createdAt: string;
   createdAtMs: number;
+  updatedAt?: string;
+  updatedAtMs?: number;
+}
+
+export const DEFAULT_RECHARGE_WHATSAPP_NUMBER = '+923317543999';
+
+export interface RechargeWhatsAppConfig {
+  whatsAppNumber: string;
+  label: string;
+  note: string;
 }
 
 /**
- * Submit a PKR Coin Purchase Order (EasyPaisa / JazzCash / Bank Transfer at Rs. 2.50/coin).
+ * Subscribe in real time to the Official Recharge WhatsApp contact configured in Super Admin
+ * (`app_settings/global_config`), falling back to the official Alpha Mate WhatsApp number.
+ */
+export function subscribeToRechargeWhatsAppConfig(
+  onUpdate: (config: RechargeWhatsAppConfig) => void
+) {
+  const path = 'app_settings/global_config';
+  return onSnapshot(
+    doc(db, 'app_settings', 'global_config'),
+    (snap) => {
+      const data = snap.exists() ? (snap.data() as Record<string, any>) : {};
+      const configuredNumber = String(data.rechargeWhatsAppNumber || '').trim();
+      onUpdate({
+        whatsAppNumber: configuredNumber || DEFAULT_RECHARGE_WHATSAPP_NUMBER,
+        label: String(data.rechargeWhatsAppLabel || 'Alpha Mate Official Coin Desk').trim(),
+        note: String(
+          data.rechargeWhatsAppNote ||
+            'Pay to the official account shared on WhatsApp and send your payment screenshot to receive your coins.'
+        ).trim(),
+      });
+    },
+    (err) => {
+      handleSnapshotListenerError(err, OperationType.GET, path);
+      onUpdate({
+        whatsAppNumber: DEFAULT_RECHARGE_WHATSAPP_NUMBER,
+        label: 'Alpha Mate Official Coin Desk',
+        note: 'Pay to the official account shared on WhatsApp and send your payment screenshot to receive your coins.',
+      });
+    }
+  );
+}
+
+/**
+ * Submit a PKR Coin Purchase Order (WhatsApp Manual Verification at Rs. 2.50/coin).
  */
 export async function submitCoinPurchaseOrderFirestore(
   input: CoinPurchaseOrderInput
@@ -5826,6 +5884,13 @@ export async function submitCoinPurchaseOrderFirestore(
   const orderId = `cpo_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
   const nowIso = new Date().toISOString();
   const nowMs = Date.now();
+  const safeMethod: CoinPurchasePaymentMethod =
+    input.paymentMethod === 'easypaisa' ||
+    input.paymentMethod === 'jazzcash' ||
+    input.paymentMethod === 'bank_transfer'
+      ? input.paymentMethod
+      : 'whatsapp_manual';
+
   const record: CoinPurchaseOrderRecord = stripUndefinedFields({
     id: orderId,
     userId: uid,
@@ -5835,13 +5900,16 @@ export async function submitCoinPurchaseOrderFirestore(
     bonusCoins: Math.max(0, Math.floor(Number(input.bonusCoins || 0))),
     ratePerCoinPkr: Number(input.ratePerCoinPkr) || 2.5,
     totalPkr: Number(input.totalPkr) || Math.round((Number(input.coins) || 0) * 2.5 * 100) / 100,
-    paymentMethod: input.paymentMethod,
-    paymentNumber: String(input.paymentNumber || '').trim().slice(0, 64),
-    accountHolderName: String(input.accountHolderName || '').trim().slice(0, 128),
+    paymentMethod: safeMethod,
+    paymentNumber: String(input.paymentNumber || 'whatsapp').trim().slice(0, 64),
+    accountHolderName: String(input.accountHolderName || input.userDisplayName || 'Alpha Mate User')
+      .trim()
+      .slice(0, 128),
     bankName: input.bankName ? String(input.bankName).trim().slice(0, 128) : undefined,
     transactionReference: input.transactionReference
       ? String(input.transactionReference).trim().slice(0, 128)
       : undefined,
+    whatsappNumber: input.whatsappNumber ? String(input.whatsappNumber).trim().slice(0, 64) : undefined,
     status: 'pending',
     createdAt: nowIso,
     createdAtMs: nowMs,
@@ -5876,6 +5944,194 @@ export function subscribeToMyCoinPurchaseOrders(
     (err) => handleSnapshotListenerError(err, OperationType.LIST, path)
   );
 }
+
+/**
+ * Subscribe to ALL Coin Purchase Orders for Super Admin review & approval.
+ */
+export function subscribeToAllCoinPurchaseOrders(
+  onUpdate: (orders: CoinPurchaseOrderRecord[]) => void
+) {
+  const path = 'coinPurchaseOrders';
+  const q = query(collection(db, path), limit(200));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const items = snap.docs
+        .map((d) => ({ id: d.id, ...(d.data() as any) }) as CoinPurchaseOrderRecord)
+        .sort((a, b) => (Number(b.createdAtMs) || 0) - (Number(a.createdAtMs) || 0));
+      onUpdate(items);
+    },
+    (err) => handleSnapshotListenerError(err, OperationType.LIST, path)
+  );
+}
+
+/**
+ * Super Admin atomic approval for a pending Coin Purchase Order:
+ *  - Verifies the order is still `pending`
+ *  - Credits `coins + bonusCoins` directly into `users/{order.userId}.coins`
+ *  - Logs an immutable `users/{order.userId}/walletTransactions/{txId}` recharge entry
+ *  - Marks `coinPurchaseOrders/{orderId}` as `approved`
+ *  - Sends a real-time notification to the user
+ */
+export async function approveCoinPurchaseOrderFirestore(
+  orderId: string,
+  adminEmail: string
+): Promise<{ creditedCoins: number; nextCoins: number; userId: string }> {
+  const adminUid = auth.currentUser?.uid;
+  if (!adminUid) {
+    throw new Error('Super Admin authentication required.');
+  }
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const orderRef = doc(db, 'coinPurchaseOrders', orderId);
+  const txId = `cpo_tx_${orderId}`;
+  const notifId = `cpo_notif_${orderId}_${nowMs}`;
+
+  let creditedCoins = 0;
+  let nextCoins = 0;
+  let targetUserId = '';
+  let orderSummaryText = '';
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) {
+        throw new Error('Coin purchase order not found.');
+      }
+      const order = orderSnap.data() as CoinPurchaseOrderRecord;
+      if (order.status !== 'pending') {
+        throw new Error(`Order is already ${order.status}.`);
+      }
+
+      targetUserId = String(order.userId || '').trim();
+      if (!targetUserId) {
+        throw new Error('Order is missing target userId.');
+      }
+
+      const userRef = doc(db, 'users', targetUserId);
+      const userSnap = await tx.get(userRef);
+      if (!userSnap.exists()) {
+        throw new Error('Recipient user profile was not found.');
+      }
+      const userData = userSnap.data() as Record<string, any>;
+      const prevCoins = Math.max(0, Math.floor(Number(userData.coins || 0)));
+      const baseCoins = Math.max(1, Math.floor(Number(order.coins || 0)));
+      const bonusCoins = Math.max(0, Math.floor(Number(order.bonusCoins || 0)));
+      creditedCoins = baseCoins + bonusCoins;
+      nextCoins = prevCoins + creditedCoins;
+
+      const walletTxRef = doc(db, 'users', targetUserId, 'walletTransactions', txId);
+      const notifRef = doc(db, 'users', targetUserId, 'notifications', notifId);
+      orderSummaryText = `${creditedCoins.toLocaleString()} Coins (Rs. ${Number(order.totalPkr || 0).toLocaleString()})`;
+
+      tx.update(orderRef, {
+        status: 'approved',
+        approvedBy: String(adminEmail || auth.currentUser?.email || 'Super Admin').slice(0, 128),
+        approvedAt: nowIso,
+        updatedAt: nowIso,
+        updatedAtMs: nowMs,
+      });
+
+      tx.update(userRef, {
+        coins: nextCoins,
+        lastCoinOrderId: orderId,
+        updatedAt: nowIso,
+      });
+
+      tx.set(walletTxRef, {
+        id: txId,
+        userId: targetUserId,
+        type: 'recharge',
+        direction: 'credit',
+        currency: 'coins',
+        walletType: 'gifting',
+        amount: creditedCoins,
+        balanceBefore: prevCoins,
+        balanceAfter: nextCoins,
+        source: 'whatsapp_coin_order',
+        referenceId: orderId,
+        title: `Coin Top-Up Approved (${baseCoins.toLocaleString()}${bonusCoins > 0 ? ` + ${bonusCoins.toLocaleString()} bonus` : ''} Coins)`,
+        status: 'completed',
+        createdAt: nowIso,
+        createdAtMs: nowMs,
+      });
+
+      tx.set(notifRef, {
+        id: notifId,
+        recipientId: targetUserId,
+        senderId: adminUid,
+        type: 'wallet',
+        title: 'Coins Credited to Your Wallet',
+        body: `Your WhatsApp coin order #${orderId.slice(-6).toUpperCase()} was approved! ${orderSummaryText} added to your Alpha Wallet.`,
+        isRead: false,
+        createdAt: nowIso,
+        createdAtMs: nowMs,
+      });
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `coinPurchaseOrders/${orderId}`);
+  }
+
+  return { creditedCoins, nextCoins, userId: targetUserId };
+}
+
+/**
+ * Super Admin rejection for a pending Coin Purchase Order (no coins credited).
+ */
+export async function rejectCoinPurchaseOrderFirestore(
+  orderId: string,
+  reason: string,
+  adminEmail: string
+): Promise<void> {
+  const adminUid = auth.currentUser?.uid;
+  if (!adminUid) {
+    throw new Error('Super Admin authentication required.');
+  }
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+  const cleanReason = String(reason || 'Payment slip could not be verified.').trim().slice(0, 240);
+  const orderRef = doc(db, 'coinPurchaseOrders', orderId);
+  const notifId = `cpo_rej_${orderId}_${nowMs}`;
+
+  try {
+    await runTransaction(db, async (tx) => {
+      const orderSnap = await tx.get(orderRef);
+      if (!orderSnap.exists()) {
+        throw new Error('Coin purchase order not found.');
+      }
+      const order = orderSnap.data() as CoinPurchaseOrderRecord;
+      if (order.status !== 'pending') {
+        throw new Error(`Order is already ${order.status}.`);
+      }
+
+      tx.update(orderRef, {
+        status: 'rejected',
+        rejectedReason: cleanReason,
+        approvedBy: String(adminEmail || auth.currentUser?.email || 'Super Admin').slice(0, 128),
+        updatedAt: nowIso,
+        updatedAtMs: nowMs,
+      });
+
+      if (order.userId) {
+        const notifRef = doc(db, 'users', order.userId, 'notifications', notifId);
+        tx.set(notifRef, {
+          id: notifId,
+          recipientId: order.userId,
+          senderId: adminUid,
+          type: 'wallet',
+          title: 'Coin Order Rejected',
+          body: `Your coin order #${orderId.slice(-6).toUpperCase()} was rejected: ${cleanReason}`,
+          isRead: false,
+          createdAt: nowIso,
+          createdAtMs: nowMs,
+        });
+      }
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, `coinPurchaseOrders/${orderId}`);
+  }
+}
+
 
 
 

@@ -5,8 +5,9 @@ import { copyToClipboard } from '../utils/clipboard';
 import { CreateStoryModal } from '../components/story/CreateStoryModal';
 import { StoryViewerModal } from '../components/story/StoryViewerModal';
 import { VerificationTicks } from '../components/badges/VerificationTicks';
-import { DEFAULT_AVATAR_URL, getThumbnailImageUrl, safeImageSrc } from '../utils/imageHd';
+import { DEFAULT_AVATAR_URL, getThumbnailImageUrl, handleAvatarImgError, safeImageSrc } from '../utils/imageHd';
 import { useSmartNetworkMode } from '../services/smartNetworkService';
+import { reelVideoCache } from '../services/reelVideoCache';
 import {
   Plus,
   Heart,
@@ -67,6 +68,7 @@ export const MomentsScreen: React.FC = () => {
     openUploadScreen,
     openPublicUserProfile,
     followingUserIds,
+    followerUserIds,
     toggleFollowUser,
     sendLiveGift,
     publishedCatalogGifts,
@@ -98,20 +100,21 @@ export const MomentsScreen: React.FC = () => {
   // Strictly track the single currently visible moment so only its video & audio can play
   const [activeVideoId, setActiveVideoId] = useState<string | null>(null);
 
-  // Video playback states (manual pause/play overrides per video, progress scrubber, error retry, multi-photo slide index)
+  // Video playback states (manual pause/play overrides per video, error retry, multi-photo slide index)
   const [isPlayingMap, setIsPlayingMap] = useState<Record<string, boolean>>({});
   const [showPlayPauseRipple, setShowPlayPauseRipple] = useState<{ id: string; playing: boolean } | null>(null);
   const [videoErrorMap, setVideoErrorMap] = useState<Record<string, boolean>>({});
   const [videoRetryNonceMap, setVideoRetryNonceMap] = useState<Record<string, number>>({});
-  const [videoProgressMap, setVideoProgressMap] = useState<Record<string, { current: number; duration: number }>>({});
   const [photoSlideIndexMap, setPhotoSlideIndexMap] = useState<Record<string, number>>({});
   const [bufferingVideoId, setBufferingVideoId] = useState<string | null>(null);
   const [isUserMuted, setIsUserMuted] = useState<boolean>(false);
   const [isAutoplayMuted, setIsAutoplayMuted] = useState<boolean>(false);
+  const [cachedBlobMap, setCachedBlobMap] = useState<Record<string, string>>({});
 
   // Floating heart burst on double-tap
   const [heartBurst, setHeartBurst] = useState<{ x: number; y: number; id: number } | null>(null);
   const lastTapRef = useRef<number>(0);
+  const singleTapTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   // Comments Sheet state
   const [showCommentsVideoId, setShowCommentsVideoId] = useState<string | null>(null);
@@ -140,10 +143,38 @@ export const MomentsScreen: React.FC = () => {
   const containerRef = useRef<HTMLDivElement>(null);
   const slideRefsMap = useRef<Map<string, HTMLDivElement>>(new Map());
   const videoRefsMap = useRef<Map<string, HTMLVideoElement>>(new Map());
+  const progressFillRefsMap = useRef<Map<string, HTMLDivElement>>(new Map());
   const momentMusicAudioRef = useRef<HTMLAudioElement | null>(null);
-  const stallRecoveryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const viewedReelIdsRef = useRef<Set<string>>(new Set());
-  const scrollRafRef = useRef<number | null>(null);
+  const scrollSettleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lockedActiveSrcRef = useRef<{ id: string; rawUrl: string; src: string } | null>(null);
+  const resumeTimeMapRef = useRef<Map<string, number>>(new Map());
+  const autoRetryCountRef = useRef<Map<string, number>>(new Map());
+  const watchdogStateRef = useRef<{ id: string | null; lastTime: number; stuckMs: number; nudged: boolean }>({
+    id: null,
+    lastTime: -1,
+    stuckMs: 0,
+    nudged: false,
+  });
+  const playbackStateRef = useRef<{
+    activeVideoId: string | null;
+    activeVideoUrl: string;
+    activeMusicUrl: string;
+    isActiveVideoPost: boolean;
+    activeManualPause: boolean;
+    isUserMuted: boolean;
+    isCoveredByStory: boolean;
+    isOffline: boolean;
+  }>({
+    activeVideoId: null,
+    activeVideoUrl: '',
+    activeMusicUrl: '',
+    isActiveVideoPost: false,
+    activeManualPause: false,
+    isUserMuted: false,
+    isCoveredByStory: false,
+    isOffline: false,
+  });
 
   const showToast = (msg: string) => {
     setToastMessage(msg);
@@ -195,66 +226,166 @@ export const MomentsScreen: React.FC = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeTab]);
 
+  const activeIndex = useMemo(
+    () => (activeVideoId ? filteredVideos.findIndex((v) => v.id === activeVideoId) : -1),
+    [filteredVideos, activeVideoId]
+  );
+
+  const activeMomentPost = activeIndex >= 0 ? filteredVideos[activeIndex] : null;
+  const activeVideoUrl = activeMomentPost?.videoUrl ? safeImageSrc(activeMomentPost.videoUrl) || '' : '';
+  const activeMusicUrl = activeMomentPost?.musicUrl || '';
+  const isActiveVideoPost = Boolean(
+    activeMomentPost &&
+      activeMomentPost.postType !== 'post' &&
+      activeMomentPost.postType !== 'photo' &&
+      activeMomentPost.postType !== 'text'
+  );
+  const activeManualPause = activeVideoId ? isPlayingMap[activeVideoId] === false : false;
+  const isCoveredByStory = Boolean(viewingStoryFriend) || isViewingMyStory;
+
+  // Keep latest playback state in a ref so visibilitychange / unmount / watchdog never trigger re-runs
+  playbackStateRef.current = {
+    activeVideoId,
+    activeVideoUrl,
+    activeMusicUrl,
+    isActiveVideoPost,
+    activeManualPause,
+    isUserMuted,
+    isCoveredByStory,
+    isOffline: netPolicy.isOffline,
+  };
+
+  // Subscribe to multi-tier ReelVideoCache updates so preloaded off-screen slides upgrade to 0ms blob: URLs
+  useEffect(() => {
+    const unsubscribe = reelVideoCache.subscribe((originalUrl, blobUrl) => {
+      setCachedBlobMap((prev) => {
+        if (prev[originalUrl] === blobUrl) return prev;
+        return { ...prev, [originalUrl]: blobUrl };
+      });
+    });
+    return unsubscribe;
+  }, []);
+
+  // Pre-warm the sliding window [next+1, active, next+2, prev-1] into memory/disk cache for instant swipes
+  useEffect(() => {
+    if (activeIndex < 0 || filteredVideos.length === 0) return;
+
+    const isVideoItem = (item?: VideoPost) =>
+      Boolean(
+        item &&
+          item.videoUrl &&
+          item.postType !== 'post' &&
+          item.postType !== 'photo' &&
+          item.postType !== 'text'
+      );
+
+    const nextVideoUrls: string[] = [];
+    for (let i = activeIndex + 1; i < filteredVideos.length && nextVideoUrls.length < 2; i += 1) {
+      if (isVideoItem(filteredVideos[i])) {
+        const clean = safeImageSrc(filteredVideos[i].videoUrl);
+        if (clean) nextVideoUrls.push(clean);
+      }
+    }
+
+    const prevVideoUrls: string[] = [];
+    for (let i = activeIndex - 1; i >= 0 && prevVideoUrls.length < 1; i -= 1) {
+      if (isVideoItem(filteredVideos[i])) {
+        const clean = safeImageSrc(filteredVideos[i].videoUrl);
+        if (clean) prevVideoUrls.push(clean);
+      }
+    }
+
+    reelVideoCache.warmReelWindow({
+      activeUrl: isActiveVideoPost ? activeVideoUrl : null,
+      nextUrls: nextVideoUrls,
+      prevUrls: prevVideoUrls,
+      isOffline: netPolicy.isOffline,
+    });
+  }, [activeIndex, activeVideoUrl, isActiveVideoPost, filteredVideoIdsKey, filteredVideos, netPolicy.isOffline]);
+
+  // Sync active slide from scroll container geometry (called on scrollend / 90ms settle debounce)
+  const syncActiveSlideFromScroll = () => {
+    const root = containerRef.current;
+    if (!root || filteredVideos.length === 0) return;
+    const slideHeight = root.clientHeight;
+    if (slideHeight <= 0) return;
+    const idx = Math.min(
+      filteredVideos.length - 1,
+      Math.max(0, Math.round(root.scrollTop / slideHeight))
+    );
+    const target = filteredVideos[idx];
+    if (target) {
+      setActiveVideoId((prev) => (prev === target.id ? prev : target.id));
+    }
+  };
+
   // Observe which slide occupies the viewport so only that single video is active
   useEffect(() => {
     const root = containerRef.current;
     if (!root || filteredVideos.length === 0) return;
 
-    if (typeof IntersectionObserver === 'undefined') return;
-
-    const observer = new IntersectionObserver(
-      (entries) => {
-        let bestId: string | null = null;
-        let bestRatio = 0;
-        entries.forEach((entry) => {
-          if (entry.isIntersecting && entry.intersectionRatio >= 0.55 && entry.intersectionRatio > bestRatio) {
-            const id = (entry.target as HTMLElement).dataset.momentId || null;
-            if (id) {
-              bestId = id;
-              bestRatio = entry.intersectionRatio;
+    let observer: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      observer = new IntersectionObserver(
+        (entries) => {
+          let bestId: string | null = null;
+          let bestRatio = 0;
+          entries.forEach((entry) => {
+            if (entry.isIntersecting && entry.intersectionRatio >= 0.65 && entry.intersectionRatio > bestRatio) {
+              const id = (entry.target as HTMLElement).dataset.momentId || null;
+              if (id) {
+                bestId = id;
+                bestRatio = entry.intersectionRatio;
+              }
             }
+          });
+          if (bestId) {
+            setActiveVideoId((prev) => (prev === bestId ? prev : bestId));
           }
-        });
-        if (bestId) {
-          setActiveVideoId(bestId);
+        },
+        {
+          root,
+          threshold: [0.65, 0.85],
         }
-      },
-      {
-        root,
-        threshold: [0.55, 0.75, 0.9],
+      );
+
+      slideRefsMap.current.forEach((el) => {
+        observer?.observe(el);
+      });
+    }
+
+    const handleScrollEnd = () => {
+      if (scrollSettleTimerRef.current) {
+        clearTimeout(scrollSettleTimerRef.current);
+        scrollSettleTimerRef.current = null;
       }
-    );
+      syncActiveSlideFromScroll();
+    };
 
-    slideRefsMap.current.forEach((el) => {
-      observer.observe(el);
-    });
-
-    return () => observer.disconnect();
+    root.addEventListener('scrollend', handleScrollEnd, { passive: true });
+    return () => {
+      observer?.disconnect();
+      root.removeEventListener('scrollend', handleScrollEnd);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [filteredVideoIdsKey]);
 
-  // Sync activeVideoId from scroll snap offset (handles rapid swipes & chevron jumps reliably)
+  // Debounced scroll settle sync (zero mid-drag React re-renders; crisp snap settle on all browsers/WebViews)
   const handleFeedScroll = () => {
-    if (scrollRafRef.current !== null) return;
-    scrollRafRef.current = window.requestAnimationFrame(() => {
-      scrollRafRef.current = null;
-      const root = containerRef.current;
-      if (!root || filteredVideos.length === 0) return;
-      const slideHeight = root.clientHeight;
-      if (slideHeight <= 0) return;
-      const idx = Math.min(
-        filteredVideos.length - 1,
-        Math.max(0, Math.round(root.scrollTop / slideHeight))
-      );
-      const target = filteredVideos[idx];
-      if (target && target.id !== activeVideoId) {
-        setActiveVideoId(target.id);
-      }
-    });
+    if (scrollSettleTimerRef.current) {
+      clearTimeout(scrollSettleTimerRef.current);
+    }
+    scrollSettleTimerRef.current = setTimeout(() => {
+      scrollSettleTimerRef.current = null;
+      syncActiveSlideFromScroll();
+    }, 90);
   };
 
-  // Clear any manual pause override whenever the user scrolls to a different video
+  // Clear any manual pause override & reset stall watchdog whenever the user scrolls to a different video
   useEffect(() => {
     if (!activeVideoId) return;
+    watchdogStateRef.current = { id: activeVideoId, lastTime: -1, stuckMs: 0, nudged: false };
+    setBufferingVideoId(null);
     setIsPlayingMap((prev) => {
       if (prev[activeVideoId] === false) {
         const next = { ...prev };
@@ -274,22 +405,58 @@ export const MomentsScreen: React.FC = () => {
     }
   }, [activeVideoId]);
 
-  const activeMomentPost = useMemo(
-    () => filteredVideos.find((v) => v.id === activeVideoId) || null,
-    [filteredVideos, activeVideoId]
-  );
+  // Helper: safely play a video without muting on harmless AbortError or redundant play() calls
+  const safePlayVideo = (
+    vEl: HTMLVideoElement,
+    wantMuted: boolean,
+    targetVideoId: string,
+    onAutoplayMuted?: () => void
+  ) => {
+    vEl.muted = wantMuted;
+    vEl.volume = 1;
+
+    // If already actively playing with frames ready, just keep sound synced without restarting play()
+    if (!vEl.paused && vEl.readyState >= 2) {
+      if (!wantMuted) setIsAutoplayMuted(false);
+      return;
+    }
+
+    const playPromise = vEl.play();
+    if (playPromise && typeof playPromise.then === 'function') {
+      playPromise
+        .then(() => {
+          if (playbackStateRef.current.activeVideoId !== targetVideoId) {
+            vEl.muted = true;
+            if (!vEl.paused) vEl.pause();
+            return;
+          }
+          if (!wantMuted) {
+            setIsAutoplayMuted(false);
+          }
+        })
+        .catch((err: any) => {
+          // Ignore AbortError (e.g. fast swipe or rapid source switch) — never wrongly mute!
+          if (err?.name === 'AbortError') return;
+          if (playbackStateRef.current.activeVideoId !== targetVideoId) return;
+          if (videoRefsMap.current.get(targetVideoId) !== vEl) return;
+
+          if (err?.name === 'NotAllowedError') {
+            vEl.muted = true;
+            if (!playbackStateRef.current.isUserMuted) {
+              setIsAutoplayMuted(true);
+            }
+            vEl.play().catch(() => {});
+            onAutoplayMuted?.();
+          }
+        });
+    }
+  };
 
   // Strictly enforce single-video direct-audio playback + attached music audio across the entire feed.
-  // Audio plays directly with sound ON whenever entering or scrolling Moments.
+  // Depends ONLY on stable primitives so Firestore likes/views/comments updates NEVER interrupt playback!
   useEffect(() => {
-    const isCoveredByStory = Boolean(viewingStoryFriend) || isViewingMyStory;
     const isPageHidden = typeof document !== 'undefined' && document.hidden;
     let cleanupGestureUnlock: (() => void) | null = null;
-
-    if (stallRecoveryTimerRef.current) {
-      clearTimeout(stallRecoveryTimerRef.current);
-      stallRecoveryTimerRef.current = null;
-    }
 
     // Pass 1: Immediately mute and pause ALL non-active videos so audio can never overlap/mix
     videoRefsMap.current.forEach((el, id) => {
@@ -298,7 +465,7 @@ export const MomentsScreen: React.FC = () => {
         if (!el.paused) {
           el.pause();
         }
-        if (el.currentTime > 0) {
+        if (el.currentTime > 0.05) {
           try {
             el.currentTime = 0;
           } catch {
@@ -310,8 +477,7 @@ export const MomentsScreen: React.FC = () => {
 
     const musicAudio = momentMusicAudioRef.current;
 
-    // Pass 2: Play ONLY the single active video / attached music with reliable sound
-    if (!activeVideoId || !activeMomentPost) {
+    if (!activeVideoId) {
       if (musicAudio) {
         musicAudio.pause();
         musicAudio.removeAttribute('src');
@@ -320,34 +486,35 @@ export const MomentsScreen: React.FC = () => {
       return;
     }
 
-    const manualOverride = isPlayingMap[activeVideoId];
-    const allowAutoplay = netPolicy.autoplayVideos || manualOverride === true;
+    const canPlayOfflineFromCache = !netPolicy.isOffline || reelVideoCache.hasHotBlob(activeVideoUrl);
     const shouldPlay =
       !isPageHidden &&
       !isCoveredByStory &&
-      !netPolicy.isOffline &&
-      allowAutoplay &&
-      manualOverride !== false;
+      !activeManualPause &&
+      canPlayOfflineFromCache;
 
-    const hasAttachedMusic = Boolean(activeMomentPost.musicUrl);
-    const activeEl = videoRefsMap.current.get(activeVideoId);
+    const hasAttachedMusic = Boolean(activeMusicUrl);
 
     // Sync attached background music track (for photo/text posts or videos with custom searched music)
     if (musicAudio) {
-      if (hasAttachedMusic && activeMomentPost.musicUrl) {
-        if (musicAudio.src !== activeMomentPost.musicUrl) {
-          musicAudio.src = activeMomentPost.musicUrl;
+      if (hasAttachedMusic && activeMusicUrl) {
+        if (musicAudio.src !== activeMusicUrl) {
+          musicAudio.src = activeMusicUrl;
           musicAudio.currentTime = 0;
         }
         musicAudio.loop = true;
         musicAudio.muted = isUserMuted;
         musicAudio.volume = 0.9;
         if (shouldPlay) {
-          const mp = musicAudio.play();
-          if (mp && typeof mp.catch === 'function') {
-            mp.catch(() => {
-              if (!isUserMuted) setIsAutoplayMuted(true);
-            });
+          if (musicAudio.paused) {
+            const mp = musicAudio.play();
+            if (mp && typeof mp.catch === 'function') {
+              mp.catch((err: any) => {
+                if (err?.name === 'NotAllowedError' && !isUserMuted) {
+                  setIsAutoplayMuted(true);
+                }
+              });
+            }
           }
         } else {
           musicAudio.pause();
@@ -361,7 +528,8 @@ export const MomentsScreen: React.FC = () => {
       }
     }
 
-    if (!activeEl) {
+    const activeEl = videoRefsMap.current.get(activeVideoId);
+    if (!activeEl || !isActiveVideoPost) {
       setBufferingVideoId(null);
       return;
     }
@@ -376,76 +544,179 @@ export const MomentsScreen: React.FC = () => {
     }
 
     const wantVideoMuted = isUserMuted || hasAttachedMusic;
-    activeEl.muted = wantVideoMuted;
-    activeEl.volume = 1;
 
-    const playPromise = activeEl.play();
-    if (playPromise && typeof playPromise.then === 'function') {
-      playPromise
-        .then(() => {
-          if (!wantVideoMuted) {
-            setIsAutoplayMuted(false);
+    const attachGestureUnlock = () => {
+      if (cleanupGestureUnlock) return;
+      const unlockDirectAudio = () => {
+        const st = playbackStateRef.current;
+        if (st.isUserMuted || !st.activeVideoId) return;
+        const currentEl = videoRefsMap.current.get(st.activeVideoId);
+        const hasMusic = Boolean(st.activeMusicUrl);
+        if (currentEl) {
+          currentEl.muted = hasMusic;
+          currentEl.volume = 1;
+          if (currentEl.paused && !st.activeManualPause) {
+            currentEl.play().catch(() => {});
           }
-        })
-        .catch(() => {
-          // Cold page load before first browser gesture: start video smoothly and
-          // immediately restore direct audio on the very first touch/pointer/key gesture.
-          if (videoRefsMap.current.get(activeVideoId) !== activeEl) return;
-          activeEl.muted = true;
-          if (!isUserMuted) {
-            setIsAutoplayMuted(true);
+        }
+        if (momentMusicAudioRef.current && hasMusic) {
+          momentMusicAudioRef.current.muted = false;
+          momentMusicAudioRef.current.volume = 0.9;
+          if (momentMusicAudioRef.current.paused && !st.activeManualPause) {
+            momentMusicAudioRef.current.play().catch(() => {});
           }
-          activeEl.play().catch(() => {});
+        }
+        setIsAutoplayMuted(false);
+        cleanupGestureUnlock?.();
+      };
 
-          const unlockDirectAudio = () => {
-            if (isUserMuted) return;
-            const currentEl = videoRefsMap.current.get(activeVideoId);
-            if (currentEl) {
-              currentEl.muted = hasAttachedMusic;
-              currentEl.volume = 1;
-              if (currentEl.paused) {
-                currentEl.play().catch(() => {});
-              }
-            }
-            if (momentMusicAudioRef.current && activeMomentPost?.musicUrl) {
-              momentMusicAudioRef.current.muted = false;
-              momentMusicAudioRef.current.volume = 0.9;
-              if (momentMusicAudioRef.current.paused) {
-                momentMusicAudioRef.current.play().catch(() => {});
-              }
-            }
-            setIsAutoplayMuted(false);
-            cleanupGestureUnlock?.();
-          };
+      window.addEventListener('pointerdown', unlockDirectAudio, { passive: true, once: true });
+      window.addEventListener('touchstart', unlockDirectAudio, { passive: true, once: true });
+      window.addEventListener('keydown', unlockDirectAudio, { passive: true, once: true });
+      cleanupGestureUnlock = () => {
+        window.removeEventListener('pointerdown', unlockDirectAudio);
+        window.removeEventListener('touchstart', unlockDirectAudio);
+        window.removeEventListener('keydown', unlockDirectAudio);
+        cleanupGestureUnlock = null;
+      };
+    };
 
-          window.addEventListener('pointerdown', unlockDirectAudio, { passive: true, once: true });
-          window.addEventListener('touchstart', unlockDirectAudio, { passive: true, once: true });
-          window.addEventListener('keydown', unlockDirectAudio, { passive: true, once: true });
-          cleanupGestureUnlock = () => {
-            window.removeEventListener('pointerdown', unlockDirectAudio);
-            window.removeEventListener('touchstart', unlockDirectAudio);
-            window.removeEventListener('keydown', unlockDirectAudio);
-            cleanupGestureUnlock = null;
-          };
-        });
-    }
+    safePlayVideo(activeEl, wantVideoMuted, activeVideoId, attachGestureUnlock);
 
     return () => {
       cleanupGestureUnlock?.();
     };
   }, [
     activeVideoId,
-    activeMomentPost,
-    isPlayingMap,
+    activeVideoUrl,
+    activeMusicUrl,
+    isActiveVideoPost,
+    activeManualPause,
     isUserMuted,
-    viewingStoryFriend,
-    isViewingMyStory,
-    filteredVideoIdsKey,
-    netPolicy.autoplayVideos,
+    isCoveredByStory,
     netPolicy.isOffline,
   ]);
 
-  // Pause and mute all videos & attached music when app goes to background or when leaving MomentsScreen
+  // Smart Playback Health Watchdog: detects unexpected pauses or freezes and auto-recovers smoothly
+  useEffect(() => {
+    const interval = setInterval(() => {
+      const st = playbackStateRef.current;
+      if (
+        !st.activeVideoId ||
+        !st.isActiveVideoPost ||
+        st.activeManualPause ||
+        st.isCoveredByStory ||
+        (typeof document !== 'undefined' && document.hidden)
+      ) {
+        return;
+      }
+
+      const vEl = videoRefsMap.current.get(st.activeVideoId);
+      if (!vEl) return;
+
+      const wantMuted = st.isUserMuted || Boolean(st.activeMusicUrl);
+
+      // 1. Unexpected pause recovery (e.g. Android WebView focus blip or transient audio duck)
+      if (vEl.paused && !vEl.ended && vEl.readyState >= 2) {
+        safePlayVideo(vEl, wantMuted, st.activeVideoId);
+        return;
+      }
+
+      // 2. Frame-advance progress check
+      const wd = watchdogStateRef.current;
+      if (wd.id !== st.activeVideoId) {
+        watchdogStateRef.current = {
+          id: st.activeVideoId,
+          lastTime: vEl.currentTime,
+          stuckMs: 0,
+          nudged: false,
+        };
+        return;
+      }
+
+      const moved = Math.abs(vEl.currentTime - wd.lastTime) > 0.04;
+      if (moved && !vEl.paused) {
+        wd.lastTime = vEl.currentTime;
+        wd.stuckMs = 0;
+        wd.nudged = false;
+        setBufferingVideoId((prev) => (prev === st.activeVideoId ? null : prev));
+        return;
+      }
+
+      wd.stuckMs += 1000;
+
+      // After 2s frozen: show subtle spinner & try instant local Blob upgrade or buffered-range nudge
+      if (wd.stuckMs >= 2000 && !wd.nudged) {
+        wd.nudged = true;
+        setBufferingVideoId(st.activeVideoId);
+
+        const hotBlob = st.activeVideoUrl ? reelVideoCache.getPlaybackUrl(st.activeVideoUrl) : undefined;
+        if (hotBlob && hotBlob.startsWith('blob:') && vEl.src !== hotBlob) {
+          const resumeAt = vEl.currentTime || 0;
+          lockedActiveSrcRef.current = {
+            id: st.activeVideoId,
+            rawUrl: st.activeVideoUrl,
+            src: hotBlob,
+          };
+          resumeTimeMapRef.current.set(st.activeVideoId, resumeAt);
+          vEl.src = hotBlob;
+          vEl.load();
+          if (resumeAt > 0.15) {
+            try {
+              vEl.currentTime = resumeAt;
+            } catch {
+              // restored in onLoadedData
+            }
+          }
+          safePlayVideo(vEl, wantMuted, st.activeVideoId);
+          return;
+        }
+
+        // Gentle nudge into buffered range without wiping buffer
+        try {
+          if (vEl.buffered && vEl.buffered.length > 0) {
+            const cur = vEl.currentTime;
+            for (let i = 0; i < vEl.buffered.length; i += 1) {
+              const start = vEl.buffered.start(i);
+              const end = vEl.buffered.end(i);
+              if (end > cur + 0.15) {
+                vEl.currentTime = Math.max(start, cur + 0.06);
+                break;
+              }
+            }
+          }
+        } catch {
+          // ignore seek error
+        }
+        safePlayVideo(vEl, wantMuted, st.activeVideoId);
+        return;
+      }
+
+      // After 6s genuinely stuck: clean remount reload (max 2 auto-recoveries per slide, preserving timestamp)
+      if (wd.stuckMs >= 6000) {
+        const retries = autoRetryCountRef.current.get(st.activeVideoId) || 0;
+        if (retries < 2 && !st.isOffline) {
+          autoRetryCountRef.current.set(st.activeVideoId, retries + 1);
+          resumeTimeMapRef.current.set(st.activeVideoId, vEl.currentTime || 0);
+          wd.stuckMs = 0;
+          wd.nudged = false;
+          // Allow locked src to pick up a freshly cached blob on remount
+          if (lockedActiveSrcRef.current?.id === st.activeVideoId) {
+            lockedActiveSrcRef.current = null;
+          }
+          setVideoRetryNonceMap((prev) => ({
+            ...prev,
+            [st.activeVideoId!]: (prev[st.activeVideoId!] || 0) + 1,
+          }));
+        }
+      }
+    }, 1000);
+
+    return () => clearInterval(interval);
+  }, []);
+
+  // Pause & mute all videos ONLY when app truly goes to background or when unmounting MomentsScreen!
+  // Uses EMPTY dependency array + playbackStateRef so Firestore views/likes/comments updates NEVER pause videos.
   useEffect(() => {
     const pauseAllVideos = () => {
       videoRefsMap.current.forEach((el) => {
@@ -460,22 +731,18 @@ export const MomentsScreen: React.FC = () => {
     const handleVisibilityChange = () => {
       if (document.hidden) {
         pauseAllVideos();
-      } else if (
-        activeVideoId &&
-        !viewingStoryFriend &&
-        !isViewingMyStory &&
-        isPlayingMap[activeVideoId] !== false
-      ) {
-        const activeEl = videoRefsMap.current.get(activeVideoId);
-        const hasAttachedMusic = Boolean(activeMomentPost?.musicUrl);
-        if (activeEl) {
-          activeEl.muted = isUserMuted || hasAttachedMusic;
-          activeEl.volume = 1;
-          activeEl.play().catch(() => {});
-        }
-        if (momentMusicAudioRef.current && hasAttachedMusic) {
-          momentMusicAudioRef.current.muted = isUserMuted;
-          momentMusicAudioRef.current.play().catch(() => {});
+      } else {
+        const st = playbackStateRef.current;
+        if (st.activeVideoId && !st.isCoveredByStory && !st.activeManualPause) {
+          const activeEl = videoRefsMap.current.get(st.activeVideoId);
+          const hasAttachedMusic = Boolean(st.activeMusicUrl);
+          if (activeEl && st.isActiveVideoPost) {
+            safePlayVideo(activeEl, st.isUserMuted || hasAttachedMusic, st.activeVideoId);
+          }
+          if (momentMusicAudioRef.current && hasAttachedMusic) {
+            momentMusicAudioRef.current.muted = st.isUserMuted;
+            momentMusicAudioRef.current.play().catch(() => {});
+          }
         }
       }
     };
@@ -483,17 +750,17 @@ export const MomentsScreen: React.FC = () => {
     document.addEventListener('visibilitychange', handleVisibilityChange);
     return () => {
       document.removeEventListener('visibilitychange', handleVisibilityChange);
-      if (scrollRafRef.current !== null) {
-        window.cancelAnimationFrame(scrollRafRef.current);
-        scrollRafRef.current = null;
+      if (scrollSettleTimerRef.current) {
+        clearTimeout(scrollSettleTimerRef.current);
+        scrollSettleTimerRef.current = null;
       }
-      if (stallRecoveryTimerRef.current) {
-        clearTimeout(stallRecoveryTimerRef.current);
-        stallRecoveryTimerRef.current = null;
+      if (singleTapTimerRef.current) {
+        clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
       }
       pauseAllVideos();
     };
-  }, [activeVideoId, activeMomentPost, isPlayingMap, isUserMuted, viewingStoryFriend, isViewingMyStory]);
+  }, []);
 
   // Real-time Firestore comments listener when drawer is open
   useEffect(() => {
@@ -660,13 +927,18 @@ export const MomentsScreen: React.FC = () => {
     }
   };
 
-  // Tap on video: First tap unmutes if autoplay-muted; single tap toggles Play/Pause; Double tap Likes
+  // Tap on video: First tap unmutes if autoplay-muted; single tap toggles Play/Pause; Double tap Likes without pausing
   const handleVideoAreaClick = (e: React.MouseEvent, video: VideoPost) => {
     const now = Date.now();
     const timeDiff = now - lastTapRef.current;
+    lastTapRef.current = now;
 
-    if (timeDiff < 300) {
-      // Double Tap detected -> trigger Like & flying heart
+    if (timeDiff < 280) {
+      // Cancel pending single-tap pause so double-tap-to-like NEVER pauses the video!
+      if (singleTapTimerRef.current) {
+        clearTimeout(singleTapTimerRef.current);
+        singleTapTimerRef.current = null;
+      }
       const rect = e.currentTarget.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
@@ -677,18 +949,30 @@ export const MomentsScreen: React.FC = () => {
         toggleLikeVideo(video.id);
       }
       showToast('Liked! 💖');
-    } else if (isAutoplayMuted && !isUserMuted) {
+      return;
+    }
+
+    if (isAutoplayMuted && !isUserMuted) {
       // Unlock direct sound immediately without pausing the video
       handleToggleGlobalSound();
-    } else {
-      // Single Tap -> Play/Pause toggle
-      const currentlyPlaying = isPlayingMap[video.id] !== false;
-      const nextPlaying = !currentlyPlaying;
+      return;
+    }
+
+    // Debounce single tap by 220ms so double-tap never causes a stutter/pause
+    if (singleTapTimerRef.current) {
+      clearTimeout(singleTapTimerRef.current);
+    }
+    singleTapTimerRef.current = setTimeout(() => {
+      singleTapTimerRef.current = null;
+      const isCurrentlyPaused =
+        playbackStateRef.current.activeVideoId === video.id
+          ? playbackStateRef.current.activeManualPause
+          : isPlayingMap[video.id] === false;
+      const nextPlaying = isCurrentlyPaused;
       setIsPlayingMap((prev) => ({ ...prev, [video.id]: nextPlaying }));
       setShowPlayPauseRipple({ id: video.id, playing: nextPlaying });
-      setTimeout(() => setShowPlayPauseRipple(null), 800);
-    }
-    lastTapRef.current = now;
+      setTimeout(() => setShowPlayPauseRipple(null), 700);
+    }, 220);
   };
 
   // Scroll to next/prev video via chevrons
@@ -851,16 +1135,40 @@ export const MomentsScreen: React.FC = () => {
         ) : (
           filteredVideos.map((video, index) => {
             const isFollowing = followingUserIds.includes(video.user.id);
+            const isMutualFriend = isFollowing && followerUserIds.includes(video.user.id);
             const isSaved = !!savedVideoIds[video.id];
             const isActiveSlide = video.id === activeVideoId;
-            const activeIndex = filteredVideos.findIndex((v) => v.id === activeVideoId);
             const isNextSlide = activeIndex >= 0 && index === activeIndex + 1;
-            const isAdjacentSlide = activeIndex >= 0 && Math.abs(index - activeIndex) <= 1;
+            const isWithinVideoWindow =
+              activeIndex >= 0 ? index >= activeIndex - 1 && index <= activeIndex + 2 : index <= 1;
             const commentsList = commentsMap[video.id] || [];
             const displayCommentsCount = video.id.startsWith('vid_')
               ? (video.commentsCount || 0) + commentsList.length
               : Math.max(video.commentsCount || 0, commentsList.length);
             const displayViewsCount = Math.max(0, video.viewsCount || 0);
+
+            // Resolve cached 0ms blob: URL for off-screen slides while locking active slide's src to prevent mid-play reload flicker
+            const rawVideoUrl = safeImageSrc(video.videoUrl) || '';
+            const bestCachedUrl =
+              (rawVideoUrl && (cachedBlobMap[rawVideoUrl] || reelVideoCache.getPlaybackUrl(rawVideoUrl))) ||
+              rawVideoUrl;
+            let resolvedVideoSrc = bestCachedUrl;
+            if (isActiveSlide) {
+              if (
+                lockedActiveSrcRef.current &&
+                lockedActiveSrcRef.current.id === video.id &&
+                lockedActiveSrcRef.current.rawUrl === rawVideoUrl
+              ) {
+                resolvedVideoSrc = lockedActiveSrcRef.current.src;
+              } else {
+                lockedActiveSrcRef.current = {
+                  id: video.id,
+                  rawUrl: rawVideoUrl,
+                  src: bestCachedUrl,
+                };
+                resolvedVideoSrc = bestCachedUrl;
+              }
+            }
 
             return (
               <div
@@ -873,7 +1181,7 @@ export const MomentsScreen: React.FC = () => {
                     slideRefsMap.current.delete(video.id);
                   }
                 }}
-                className="relative w-full h-full shrink-0 snap-start snap-always bg-black flex items-center justify-center overflow-hidden will-change-transform"
+                className="relative w-full h-full shrink-0 snap-start snap-always bg-black flex items-center justify-center overflow-hidden will-change-transform [contain:layout_style_paint]"
               >
                 {/* 1. MEDIA PLAYER (Video or Photo Post) */}
                 <div
@@ -1018,121 +1326,116 @@ export const MomentsScreen: React.FC = () => {
                       );
                     })()
                   ) : (
-                    /* Video Element: Adjacent-only decoder mounting for low RAM/data + resilient retry + progress scrubber */
+                    /* Video Element: Sliding-window decoder + 0ms Blob cache + zero-rerender progress scrubber */
                     <>
-                      {isAdjacentSlide || isActiveSlide ? (
+                      {isWithinVideoWindow ? (
                         <video
                           key={`${video.id}_${videoRetryNonceMap[video.id] || 0}`}
-                          src={safeImageSrc(video.videoUrl)}
+                          src={resolvedVideoSrc}
                           poster={getThumbnailImageUrl(video.thumbnail, DEFAULT_AVATAR_URL)}
                           loop
                           muted={!isActiveSlide || isUserMuted || Boolean(video.musicUrl)}
                           playsInline
+                          disableRemotePlayback
+                          x-webkit-airplay="deny"
                           preload={
                             netPolicy.isOffline
-                              ? 'none'
-                              : isActiveSlide
+                              ? resolvedVideoSrc.startsWith('blob:')
+                                ? 'auto'
+                                : 'none'
+                              : isActiveSlide || isNextSlide
                               ? 'auto'
-                              : isNextSlide
-                              ? 'metadata'
-                              : 'none'
+                              : 'metadata'
                           }
                           className="w-full h-full object-cover"
-                          onLoadedData={() => {
+                          onLoadedData={(e) => {
                             if (videoErrorMap[video.id]) {
                               setVideoErrorMap((prev) => ({ ...prev, [video.id]: false }));
                             }
                             if (bufferingVideoId === video.id) {
                               setBufferingVideoId(null);
                             }
+                            const vEl = e.currentTarget;
+                            // Restore exact playback position after a seamless stall/blob recovery
+                            const resumeAt = resumeTimeMapRef.current.get(video.id);
+                            if (resumeAt && resumeAt > 0.15) {
+                              resumeTimeMapRef.current.delete(video.id);
+                              try {
+                                vEl.currentTime = Math.min(
+                                  resumeAt,
+                                  Number.isFinite(vEl.duration) && vEl.duration > 1 ? vEl.duration - 0.5 : resumeAt
+                                );
+                              } catch {
+                                // ignore seek error
+                              }
+                            }
+                            const st = playbackStateRef.current;
+                            if (
+                              st.activeVideoId === video.id &&
+                              !st.isCoveredByStory &&
+                              !st.activeManualPause &&
+                              vEl.paused
+                            ) {
+                              safePlayVideo(vEl, st.isUserMuted || Boolean(video.musicUrl), video.id);
+                            }
                           }}
                           onCanPlay={(e) => {
                             if (bufferingVideoId === video.id) {
                               setBufferingVideoId(null);
                             }
-                            if (stallRecoveryTimerRef.current) {
-                              clearTimeout(stallRecoveryTimerRef.current);
-                              stallRecoveryTimerRef.current = null;
-                            }
-                            // Auto-start cleanly once frames are decoded so Android WebView never freezes on frame 1
                             const vEl = e.currentTarget;
-                            const manualOverride = isPlayingMap[video.id];
-                            const allowAutoplay = netPolicy.autoplayVideos || manualOverride === true;
-                            const shouldPlayNow =
-                              isActiveSlide &&
-                              !viewingStoryFriend &&
-                              !isViewingMyStory &&
-                              !netPolicy.isOffline &&
-                              allowAutoplay &&
-                              manualOverride !== false;
-                            if (shouldPlayNow && vEl.paused) {
-                              vEl.muted = isUserMuted || Boolean(video.musicUrl);
-                              vEl.volume = 1;
-                              vEl.play().catch(() => {
-                                vEl.muted = true;
-                                if (!isUserMuted) setIsAutoplayMuted(true);
-                                vEl.play().catch(() => {});
-                              });
+                            const st = playbackStateRef.current;
+                            if (
+                              st.activeVideoId === video.id &&
+                              !st.isCoveredByStory &&
+                              !st.activeManualPause &&
+                              vEl.paused
+                            ) {
+                              safePlayVideo(vEl, st.isUserMuted || Boolean(video.musicUrl), video.id);
                             }
                           }}
                           onPlaying={() => {
                             if (bufferingVideoId === video.id) {
                               setBufferingVideoId(null);
                             }
-                            if (stallRecoveryTimerRef.current) {
-                              clearTimeout(stallRecoveryTimerRef.current);
-                              stallRecoveryTimerRef.current = null;
+                            if (watchdogStateRef.current.id === video.id) {
+                              watchdogStateRef.current.stuckMs = 0;
+                              watchdogStateRef.current.nudged = false;
                             }
                           }}
                           onWaiting={() => {
                             if (!isActiveSlide) return;
                             setBufferingVideoId(video.id);
-                            if (stallRecoveryTimerRef.current) clearTimeout(stallRecoveryTimerRef.current);
-                            stallRecoveryTimerRef.current = setTimeout(() => {
-                              const vEl = videoRefsMap.current.get(video.id);
-                              if (vEl && isActiveSlide && isPlayingMap[video.id] !== false) {
-                                try {
-                                  vEl.currentTime = Math.max(0, vEl.currentTime + 0.08);
-                                } catch {
-                                  // ignore seek errors
-                                }
-                                vEl.play().catch(() => {});
-                              }
-                            }, 3800);
-                          }}
-                          onStalled={() => {
-                            if (!isActiveSlide) return;
-                            setBufferingVideoId(video.id);
-                            if (stallRecoveryTimerRef.current) clearTimeout(stallRecoveryTimerRef.current);
-                            stallRecoveryTimerRef.current = setTimeout(() => {
-                              const vEl = videoRefsMap.current.get(video.id);
-                              if (vEl && isActiveSlide && isPlayingMap[video.id] !== false) {
-                                const resumeAt = vEl.currentTime || 0;
-                                vEl.load();
-                                if (resumeAt > 0.2) {
-                                  try {
-                                    vEl.currentTime = resumeAt;
-                                  } catch {
-                                    // ignore
-                                  }
-                                }
-                                vEl.play().catch(() => {});
-                              }
-                            }, 4500);
                           }}
                           onError={() => {
                             if (bufferingVideoId === video.id) setBufferingVideoId(null);
+                            // Auto-recover once cleanly on transient mobile hiccup before showing Retry button
+                            const retries = autoRetryCountRef.current.get(video.id) || 0;
+                            if (isActiveSlide && retries < 1 && !netPolicy.isOffline) {
+                              autoRetryCountRef.current.set(video.id, retries + 1);
+                              if (lockedActiveSrcRef.current?.id === video.id) {
+                                lockedActiveSrcRef.current = null;
+                              }
+                              setVideoRetryNonceMap((prev) => ({
+                                ...prev,
+                                [video.id]: (prev[video.id] || 0) + 1,
+                              }));
+                              return;
+                            }
                             setVideoErrorMap((prev) => ({ ...prev, [video.id]: true }));
                           }}
                           onTimeUpdate={(e) => {
                             if (!isActiveSlide) return;
-                            if (bufferingVideoId === video.id) setBufferingVideoId(null);
                             const vEl = e.currentTarget;
-                            if (Number.isFinite(vEl.duration) && vEl.duration > 0) {
-                              setVideoProgressMap((prev) => ({
-                                ...prev,
-                                [video.id]: { current: vEl.currentTime, duration: vEl.duration },
-                              }));
+                            // Directly update bottom progress bar DOM width -> ZERO React re-renders during playback!
+                            const fillEl = progressFillRefsMap.current.get(video.id);
+                            if (fillEl && Number.isFinite(vEl.duration) && vEl.duration > 0) {
+                              const pct = Math.min(100, (vEl.currentTime / vEl.duration) * 100);
+                              fillEl.style.width = `${pct.toFixed(2)}%`;
+                              fillEl.style.opacity = '1';
+                            }
+                            if (bufferingVideoId === video.id) {
+                              setBufferingVideoId(null);
                             }
                           }}
                           onPlay={() => {
@@ -1147,6 +1450,11 @@ export const MomentsScreen: React.FC = () => {
                               if (!isActiveSlide) {
                                 el.muted = true;
                                 if (!el.paused) el.pause();
+                              } else {
+                                const st = playbackStateRef.current;
+                                if (!st.isCoveredByStory && !st.activeManualPause && el.readyState >= 2 && el.paused) {
+                                  safePlayVideo(el, st.isUserMuted || Boolean(video.musicUrl), video.id);
+                                }
                               }
                             } else {
                               const prevEl = videoRefsMap.current.get(video.id);
@@ -1182,6 +1490,10 @@ export const MomentsScreen: React.FC = () => {
                           type="button"
                           onClick={(e) => {
                             e.stopPropagation();
+                            autoRetryCountRef.current.set(video.id, 0);
+                            if (lockedActiveSrcRef.current?.id === video.id) {
+                              lockedActiveSrcRef.current = null;
+                            }
                             setVideoErrorMap((prev) => ({ ...prev, [video.id]: false }));
                             setVideoRetryNonceMap((prev) => ({
                               ...prev,
@@ -1195,35 +1507,29 @@ export const MomentsScreen: React.FC = () => {
                         </button>
                       )}
 
-                      {isActiveSlide && !videoErrorMap[video.id] && !netPolicy.autoplayVideos && isPlayingMap[video.id] !== true && (
-                        <button
-                          type="button"
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setIsPlayingMap((prev) => ({ ...prev, [video.id]: true }));
-                          }}
-                          className="absolute z-20 flex flex-col items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-black/65 backdrop-blur-md border border-white/20 text-white shadow-xl"
-                        >
-                          <div className="w-12 h-12 rounded-full bg-white/15 flex items-center justify-center">
-                            <Play className="w-6 h-6 text-white fill-white ml-0.5" />
+                      {/* Offline notice only when offline AND video is not in local cache */}
+                      {isActiveSlide &&
+                        !videoErrorMap[video.id] &&
+                        netPolicy.isOffline &&
+                        !resolvedVideoSrc.startsWith('blob:') && (
+                          <div className="absolute z-20 pointer-events-none flex flex-col items-center justify-center gap-2 px-5 py-3 rounded-2xl bg-black/70 backdrop-blur-md border border-white/20 text-white shadow-xl">
+                            <span className="text-xs font-semibold">Offline — Waiting for connection</span>
                           </div>
-                          <span className="text-xs font-semibold">
-                            {netPolicy.isOffline ? 'Offline — Cached Preview' : 'Tap to Play (Data Saver)'}
-                          </span>
-                        </button>
-                      )}
+                        )}
 
-                      {/* Subtle Sleek Video Progress Bar at Bottom Edge */}
-                      {isActiveSlide && videoProgressMap[video.id]?.duration > 0 && (
-                        <div className="absolute inset-x-0 bottom-0 z-30 h-[2.5px] bg-white/20 pointer-events-none">
+                      {/* Subtle Sleek Video Progress Bar at Bottom Edge (DOM-ref updated, zero React re-renders) */}
+                      {isActiveSlide && (
+                        <div className="absolute inset-x-0 bottom-0 z-30 h-[2.5px] bg-white/15 pointer-events-none">
                           <div
-                            className="h-full bg-gradient-to-r from-[#A855F7] to-[#EC4899] transition-[width] duration-150"
-                            style={{
-                              width: `${Math.min(
-                                100,
-                                (videoProgressMap[video.id].current / videoProgressMap[video.id].duration) * 100
-                              )}%`,
+                            ref={(el) => {
+                              if (el) {
+                                progressFillRefsMap.current.set(video.id, el);
+                              } else {
+                                progressFillRefsMap.current.delete(video.id);
+                              }
                             }}
+                            className="h-full bg-gradient-to-r from-[#A855F7] to-[#EC4899] transition-[width] duration-150 opacity-0"
+                            style={{ width: '0%' }}
                           />
                         </div>
                       )}
@@ -1288,8 +1594,9 @@ export const MomentsScreen: React.FC = () => {
                     >
                       <img
                         src={safeImageSrc(video.user.avatar, DEFAULT_AVATAR_URL)}
-                        alt={video.user.displayName}
+                        alt=""
                         referrerPolicy="no-referrer"
+                        onError={(e) => handleAvatarImgError(e)}
                         className="w-full h-full rounded-full object-cover bg-zinc-900"
                       />
                     </button>
@@ -1301,11 +1608,13 @@ export const MomentsScreen: React.FC = () => {
                           handleToggleFollow(video.user);
                         }}
                         className={`absolute -bottom-1.5 left-1/2 -translate-x-1/2 w-5 h-5 rounded-full flex items-center justify-center shadow-lg transition-transform active:scale-90 cursor-pointer ${
-                          isFollowing
+                          isMutualFriend
+                            ? 'bg-emerald-500 text-white border border-emerald-200/70'
+                            : isFollowing
                             ? 'bg-zinc-800 text-zinc-200 border border-white/25'
                             : 'bg-[#EC4899] text-white hover:scale-110 shadow-[#EC4899]/50'
                         }`}
-                        title={isFollowing ? 'Following' : 'Follow'}
+                        title={isMutualFriend ? 'Friends' : isFollowing ? 'Following' : 'Follow'}
                       >
                         {isFollowing ? (
                           <Check className="w-3 h-3 stroke-[3]" />
@@ -1919,10 +2228,18 @@ export const MomentsScreen: React.FC = () => {
               </button>
             </div>
 
-            <GiftCacheBar gifts={publishedCatalogGifts} />
+            {publishedCatalogGifts.length > 0 && <GiftCacheBar gifts={publishedCatalogGifts} />}
 
-            <div className="grid grid-cols-4 gap-2.5 py-4 max-h-64 overflow-y-auto">
-              {publishedCatalogGifts.map((g) => {
+            {publishedCatalogGifts.length === 0 ? (
+              <div className="py-10 px-4 text-center">
+                <p className="text-xs font-bold text-white">No Gifts Available Yet</p>
+                <p className="text-[11px] text-zinc-400 mt-1">
+                  New gifts added by Admin will appear here automatically.
+                </p>
+              </div>
+            ) : (
+              <div className="grid grid-cols-4 gap-2.5 py-4 max-h-64 overflow-y-auto">
+                {publishedCatalogGifts.map((g) => {
                 const giftCost = g.costInCoins ?? g.coins;
                 const handleSendMomentGift = () => {
                   if (coins < giftCost) {
@@ -1985,7 +2302,8 @@ export const MomentsScreen: React.FC = () => {
                   </div>
                 );
               })}
-            </div>
+              </div>
+            )}
           </div>
         </div>
       )}

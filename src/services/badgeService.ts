@@ -138,8 +138,8 @@ export const BADGE_DEFINITIONS: BadgeDefinition[] = [
     name: 'Streak Champion',
     shortLabel: 'Streak Pro',
     category: 'Milestones',
-    description: 'Celebrates loyal members who maintain multi-day Daily Check-In reward streaks.',
-    requirementLabel: 'Reach a 3-day or longer Daily Check-In streak',
+    description: 'Celebrates loyal members who stay consistently active across multiple days.',
+    requirementLabel: 'Reach a 3-day or longer active milestone streak',
     unit: 'days',
     thresholds: {
       bronze: 3,
@@ -291,7 +291,6 @@ export function evaluateHistoricalBadges(params: {
   giftTransactions: GiftTransactionRecord[];
   walletTransactions: WalletTransaction[];
   videos: VideoPost[];
-  dailyCheckInState: { streak: number; history: string[] };
   currentLeaderboardEntry?: LeaderboardEntry | null;
   previousLeaderboardEntry?: LeaderboardEntry | null;
   currentLeaderboardRank?: number | null;
@@ -308,7 +307,6 @@ export function evaluateHistoricalBadges(params: {
     giftTransactions,
     walletTransactions,
     videos,
-    dailyCheckInState,
     currentLeaderboardEntry,
     previousLeaderboardEntry,
     currentLeaderboardRank,
@@ -392,14 +390,8 @@ export function evaluateHistoricalBadges(params: {
       ? Math.min(currentLeaderboardRank, storedStats.bestLeaderboardRank)
       : currentLeaderboardRank || storedStats.bestLeaderboardRank || null;
 
-  const checkInDaysCount = Math.max(
-    storedStats.checkInDaysCount,
-    Array.isArray(dailyCheckInState.history) ? dailyCheckInState.history.length : 0
-  );
-  const maxDailyStreak = Math.max(
-    storedStats.maxDailyStreak,
-    Number(dailyCheckInState.streak || 0)
-  );
+  const checkInDaysCount = Math.max(0, storedStats.checkInDaysCount);
+  const maxDailyStreak = Math.max(0, storedStats.maxDailyStreak);
 
   const myContent = videos.filter(
     (v) =>

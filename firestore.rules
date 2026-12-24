@@ -785,6 +785,19 @@ service cloud.firestore {
           && (!('heldDiamonds' in request.resource.data) || (request.resource.data.heldDiamonds is number && request.resource.data.heldDiamonds >= 0))
           && (!('totalWithdrawnDiamonds' in request.resource.data) || (request.resource.data.totalWithdrawnDiamonds is number && request.resource.data.totalWithdrawnDiamonds >= 0))
           && (!('totalWithdrawnPkr' in request.resource.data) || (request.resource.data.totalWithdrawnPkr is number && request.resource.data.totalWithdrawnPkr >= 0))
+        )
+        || (
+          // Super Admin Coin Purchase Order atomic credit (WhatsApp manual recharge approval)
+          isInAppSuperAdmin()
+          && isValidId(userId)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'coins', 'lastCoinOrderId', 'updatedAt'
+          ])
+          && request.resource.data.coins is number
+          && request.resource.data.coins >= 0
+          && isValidId(request.resource.data.lastCoinOrderId)
+          && request.resource.data.updatedAt is string
+          && request.resource.data.updatedAt.size() <= 64
         );
       allow read, write: if isAdmin();
       allow delete: if isAdmin();
@@ -2476,8 +2489,9 @@ service cloud.firestore {
         && data.keys().hasOnly([
           'id', 'userId', 'userDisplayName', 'userUniqueId', 'coins', 'bonusCoins',
           'ratePerCoinPkr', 'totalPkr', 'paymentMethod', 'paymentNumber',
-          'accountHolderName', 'bankName', 'transactionReference',
-          'status', 'createdAt', 'createdAtMs'
+          'accountHolderName', 'bankName', 'transactionReference', 'whatsappNumber',
+          'status', 'approvedBy', 'approvedAt', 'rejectedReason',
+          'createdAt', 'createdAtMs', 'updatedAt', 'updatedAtMs'
         ])
         && data.id == orderId
         && data.userId == request.auth.uid
@@ -2487,28 +2501,44 @@ service cloud.firestore {
         && data.bonusCoins is number && data.bonusCoins >= 0 && data.bonusCoins <= 50000000
         && data.ratePerCoinPkr is number && data.ratePerCoinPkr > 0 && data.ratePerCoinPkr <= 1000
         && data.totalPkr is number && data.totalPkr > 0 && data.totalPkr <= 500000000
-        && data.paymentMethod in ['easypaisa', 'jazzcash', 'bank_transfer']
-        && isNonEmptyString(data.paymentNumber, 5, 64)
-        && isNonEmptyString(data.accountHolderName, 2, 128)
+        && data.paymentMethod in ['whatsapp_manual', 'easypaisa', 'jazzcash', 'bank_transfer']
+        && isNonEmptyString(data.paymentNumber, 3, 64)
+        && isNonEmptyString(data.accountHolderName, 1, 128)
         && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 128))
         && (!('transactionReference' in data) || (data.transactionReference is string && data.transactionReference.size() <= 128))
+        && (!('whatsappNumber' in data) || (data.whatsappNumber is string && data.whatsappNumber.size() <= 64))
         && data.status == 'pending'
         && data.createdAt is string && data.createdAt.size() <= 64
         && data.createdAtMs is number;
     }
 
-    // Direct PKR Coin Purchase Orders (EasyPaisa / JazzCash / Bank Transfer at Rs. 2.50/coin)
+    // Direct PKR Coin Purchase Orders (WhatsApp Manual & Online methods at Rs. 2.50/coin)
     match /coinPurchaseOrders/{orderId} {
       allow read, write: if isAdmin();
       allow get: if isValidId(orderId) && isSignedIn() && (
-        resource == null
+        isInAppSuperAdmin()
+        || resource == null
         || resource.data.userId == request.auth.uid
       );
-      allow list: if isSignedIn() && resource.data.userId == request.auth.uid;
+      allow list: if isSignedIn() && (
+        isInAppSuperAdmin()
+        || resource.data.userId == request.auth.uid
+      );
       allow create: if isValidId(orderId)
         && isSignedIn()
         && isValidCoinPurchaseOrder(request.resource.data, orderId);
-      allow update, delete: if isAdmin();
+      allow update: if isValidId(orderId)
+        && isInAppSuperAdmin()
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'approvedBy', 'approvedAt', 'rejectedReason', 'updatedAt', 'updatedAtMs'
+        ])
+        && request.resource.data.status in ['pending', 'approved', 'rejected']
+        && (!('approvedBy' in request.resource.data) || (request.resource.data.approvedBy is string && request.resource.data.approvedBy.size() <= 128))
+        && (!('approvedAt' in request.resource.data) || (request.resource.data.approvedAt is string && request.resource.data.approvedAt.size() <= 64))
+        && (!('rejectedReason' in request.resource.data) || (request.resource.data.rejectedReason is string && request.resource.data.rejectedReason.size() <= 300))
+        && (!('updatedAt' in request.resource.data) || (request.resource.data.updatedAt is string && request.resource.data.updatedAt.size() <= 64))
+        && (!('updatedAtMs' in request.resource.data) || request.resource.data.updatedAtMs is number);
+      allow delete: if isAdmin() || (isValidId(orderId) && isInAppSuperAdmin());
     }
 
     function isValidVideoModerationReport(data, reportId) {

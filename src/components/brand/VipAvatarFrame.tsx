@@ -1,7 +1,7 @@
 import React, { useId } from 'react';
 import { Crown } from 'lucide-react';
 import { VipFrameSvg } from './VipFrameSvg';
-import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
+import { DEFAULT_AVATAR_URL, handleAvatarImgError, safeImageSrc } from '../../utils/imageHd';
 
 /**
  * Resolves the active VIP frame tier (0-12) from a user's vipTier and/or equipped vipFrame id
@@ -306,17 +306,10 @@ export const VipAvatarFrame: React.FC<VipAvatarFrameProps> = ({
         <div className="w-[82%] h-[82%] rounded-full overflow-hidden bg-zinc-900 border border-white/10 shadow-sm">
           <img
             src={safeAvatarSrc}
-            alt="Avatar"
+            alt=""
+            referrerPolicy="no-referrer"
             className="w-full h-full object-cover"
-            onError={(e) => {
-              const target = e.currentTarget;
-              if (target.dataset.fallbackApplied) {
-                target.style.display = 'none';
-                return;
-              }
-              target.dataset.fallbackApplied = '1';
-              target.src = DEFAULT_AVATAR_URL;
-            }}
+            onError={(e) => handleAvatarImgError(e)}
           />
         </div>
       </div>
@@ -351,14 +344,10 @@ export const VipAvatarFrame: React.FC<VipAvatarFrameProps> = ({
       >
         <img
           src={safeAvatarSrc}
-          alt="Avatar"
+          alt=""
+          referrerPolicy="no-referrer"
           className="w-full h-full object-cover"
-          onError={(e) => {
-            const target = e.currentTarget;
-            if (target.dataset.fallbackApplied) return;
-            target.dataset.fallbackApplied = '1';
-            target.src = DEFAULT_AVATAR_URL;
-          }}
+          onError={(e) => handleAvatarImgError(e)}
         />
       </div>
 

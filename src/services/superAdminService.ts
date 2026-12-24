@@ -9,9 +9,8 @@ import {
   serverTimestamp,
 } from 'firebase/firestore';
 import { auth, db, handleSnapshotListenerError, OperationType } from './firebase';
-import { VIRTUAL_GIFT_DATABASE } from './virtual-gift-database';
 import {
-  catalogGiftToAdvancedDraft,
+  clearAllFirestoreGiftsForAdmin,
   saveUnifiedGiftToFirestore,
   deleteUnifiedGiftFromFirestore,
 } from './giftAnimationEngine';
@@ -321,6 +320,9 @@ export interface SuperAdminAppConfig {
   announcementActive: boolean;
   giftDefaultOpacity: number;
   giftDefaultVolume: number;
+  rechargeWhatsAppNumber?: string;
+  rechargeWhatsAppLabel?: string;
+  rechargeWhatsAppNote?: string;
   updatedAt?: string;
 }
 
@@ -331,7 +333,7 @@ export interface SuperAdminFeatureFlags {
   momentsReels: boolean;
   giftStore: boolean;
   agencySystem: boolean;
-  dailyRewards: boolean;
+  dailyRewards?: boolean;
   giftAnimations: boolean;
   leaderboards: boolean;
   voiceChat: boolean;
@@ -381,9 +383,9 @@ export const DEFAULT_APP_CONFIG: SuperAdminAppConfig = {
   supportEmail: 'alphamateapp@gmail.com',
   maintenanceMode: false,
   maintenanceMessage: 'Alpha Mate is undergoing scheduled maintenance. Please check back shortly.',
-  minSupportedVersion: '1.5.2',
-  latestVersion: '1.5.3',
-  minAndroidBuildCode: 17,
+  minSupportedVersion: '1.5.3',
+  latestVersion: '1.5.4',
+  minAndroidBuildCode: 18,
   forceUpdateEnabled: true,
   autoEnforceAndroidServerVersion: false,
   playStoreUrl: 'https://play.google.com/store/apps/details?id=com.alphamate.liveparty',
@@ -394,6 +396,9 @@ export const DEFAULT_APP_CONFIG: SuperAdminAppConfig = {
   announcementActive: false,
   giftDefaultOpacity: 95,
   giftDefaultVolume: 100,
+  rechargeWhatsAppNumber: '+923317543999',
+  rechargeWhatsAppLabel: 'Alpha Mate Official Coin Desk',
+  rechargeWhatsAppNote: 'Pay to the official account shared on WhatsApp and send your payment screenshot to receive your coins.',
 };
 
 export const DEFAULT_FEATURE_FLAGS: SuperAdminFeatureFlags = {
@@ -403,7 +408,7 @@ export const DEFAULT_FEATURE_FLAGS: SuperAdminFeatureFlags = {
   momentsReels: true,
   giftStore: true,
   agencySystem: true,
-  dailyRewards: true,
+  dailyRewards: false,
   giftAnimations: true,
   leaderboards: true,
   voiceChat: true,
@@ -825,22 +830,12 @@ export async function logSuperAdminAuditAction(
 // ============================================================================
 
 /**
- * Merges Firestore unified gifts with existing built-in Virtual Gift Catalog
- * WITHOUT changing or resetting ANY existing gift IDs.
- * Firestore documents ALWAYS take precedence when an ID exists in both.
+ * Returns ONLY Firestore Admin gifts (zero hardcoded code defaults).
+ * All gift categories, rules, and criteria remain 100% intact.
  */
 export function mergeAllManageableGifts(firestoreGifts: UnifiedGiftConfig[]): UnifiedGiftConfig[] {
   const byId = new Map<string, UnifiedGiftConfig>();
 
-  // 1. Seed with existing built-in catalog gifts (read-only defaults until edited)
-  for (const vg of VIRTUAL_GIFT_DATABASE) {
-    const draft = catalogGiftToAdvancedDraft(vg);
-    draft.category = (vg as any).category || draft.category || 'Popular';
-    draft.displayOrder = draft.displayOrder ?? vg.priority ?? 100;
-    byId.set(draft.id, draft);
-  }
-
-  // 2. Overlay all Firestore canonical gifts (preserves every custom & edited gift)
   for (const fg of firestoreGifts) {
     byId.set(fg.id, fg);
   }
@@ -851,6 +846,20 @@ export function mergeAllManageableGifts(firestoreGifts: UnifiedGiftConfig[]): Un
     if (orderA !== orderB) return orderA - orderB;
     return (a.coins || 0) - (b.coins || 0);
   });
+}
+
+export async function clearAllSuperAdminGifts(): Promise<{ deletedCount: number }> {
+  const res = await clearAllFirestoreGiftsForAdmin();
+  await Promise.all([
+    broadcastSuperAdminConfigUpdate('gifts', 'clear_all', 'all'),
+    logSuperAdminAuditAction(
+      'gifts',
+      'clear_all',
+      'all',
+      `Cleared all ${res.deletedCount} gifts to 0 (categories & criteria preserved)`
+    ),
+  ]);
+  return res;
 }
 
 export async function saveSuperAdminGift(config: UnifiedGiftConfig): Promise<UnifiedGiftConfig> {

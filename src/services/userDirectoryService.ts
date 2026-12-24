@@ -2,6 +2,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  documentId,
   getDocs,
   limit,
   onSnapshot,
@@ -30,9 +31,9 @@ import {
   resolveUserBlueTickVerified,
   resolveUserGreenTickVerified,
 } from './adminModerationService';
+import { DEFAULT_AVATAR_URL, safeImageSrc, sanitizeStoredAvatarUrl } from '../utils/imageHd';
 
-const DEFAULT_AVATAR =
-  'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=400&q=80';
+const DEFAULT_AVATAR = DEFAULT_AVATAR_URL;
 
 export function mapFirestoreDocToUser(docId: string, data: Record<string, any>): User | null {
   if (!data) return null;
@@ -55,7 +56,7 @@ export function mapFirestoreDocToUser(docId: string, data: Record<string, any>):
     uniqueId,
     username,
     displayName,
-    avatar: String(data.avatar || data.photoURL || DEFAULT_AVATAR),
+    avatar: safeImageSrc(data.avatar || data.photoURL, DEFAULT_AVATAR) || DEFAULT_AVATAR,
     bio: String(data.bio || 'Alpha Mate Member'),
     email: typeof data.email === 'string' ? data.email : undefined,
     followersCount: Number(data.followersCount || 0),
@@ -300,6 +301,85 @@ export async function searchAllRealUsers(
   return results.slice(0, maxResults);
 }
 
+const fetchedUsersByIdCache = new Map<string, { user: User; fetchedAt: number }>();
+const FETCH_USERS_BY_ID_TTL_MS = 5 * 60 * 1000;
+
+/**
+ * Hydrate specific real user profiles by UID using chunked Firestore `documentId() in [...]`
+ * queries with an in-memory 5-minute cache to protect Firestore quota.
+ * Ensures Friends / Followers / Following lists and Inbox threads always have fresh, intact DPs.
+ */
+export async function fetchUsersByIds(uids: string[]): Promise<User[]> {
+  const uniqueIds = Array.from(
+    new Set(
+      uids
+        .map((id) => String(id || '').trim())
+        .filter((id) => Boolean(id) && !id.startsWith('demo_') && id !== 'alphamate_gemini_assistant')
+    )
+  );
+  if (uniqueIds.length === 0) return [];
+
+  const now = Date.now();
+  const resolved = new Map<string, User>();
+  const missingIds: string[] = [];
+
+  // Seed from in-memory cache first
+  const directoryUsers = readCachedRealUsers()?.users || [];
+  const directoryMap = new Map<string, User>();
+  directoryUsers.forEach((u) => {
+    if (u?.id) directoryMap.set(u.id, u);
+  });
+
+  uniqueIds.forEach((id) => {
+    const cachedEntry = fetchedUsersByIdCache.get(id);
+    if (cachedEntry && now - cachedEntry.fetchedAt < FETCH_USERS_BY_ID_TTL_MS) {
+      resolved.set(id, cachedEntry.user);
+      return;
+    }
+    const fromDir = directoryMap.get(id);
+    if (fromDir) {
+      resolved.set(id, fromDir);
+      fetchedUsersByIdCache.set(id, { user: fromDir, fetchedAt: now });
+      return;
+    }
+    missingIds.push(id);
+  });
+
+  const isOffline = typeof navigator !== 'undefined' && navigator.onLine === false;
+  if (missingIds.length > 0 && !isOffline && auth.currentUser?.uid && !isFirestoreQuotaExceeded()) {
+    const CHUNK_SIZE = 30;
+    const chunks: string[][] = [];
+    for (let i = 0; i < missingIds.length; i += CHUNK_SIZE) {
+      chunks.push(missingIds.slice(i, i + CHUNK_SIZE));
+    }
+
+    await Promise.all(
+      chunks.map(async (chunk) => {
+        try {
+          const snap = await getDocs(
+            query(collection(db, 'users'), where(documentId(), 'in', chunk))
+          );
+          snap.forEach((d) => {
+            const mapped = mapFirestoreDocToUser(d.id, d.data() as Record<string, any>);
+            if (mapped) {
+              resolved.set(mapped.id, mapped);
+              fetchedUsersByIdCache.set(mapped.id, { user: mapped, fetchedAt: Date.now() });
+            }
+          });
+        } catch (err) {
+          if (isFirestoreQuotaExceededError(err)) {
+            notifyFirestoreQuotaExceeded();
+          }
+        }
+      })
+    );
+  }
+
+  return uniqueIds
+    .map((id) => resolved.get(id))
+    .filter((u): u is User => Boolean(u));
+}
+
 // =========================================================================
 // REAL-TIME FOLLOW / FOLLOW BACK GRAPH (/userFollows)
 // =========================================================================
@@ -419,21 +499,33 @@ export function subscribeToMyFollowEdges(
 export async function fetchUserFollowCounts(targetUid: string): Promise<{
   followersCount: number;
   followingCount: number;
+  friendsCount: number;
 }> {
   if (!targetUid || !auth.currentUser?.uid) {
-    return { followersCount: 0, followingCount: 0 };
+    return { followersCount: 0, followingCount: 0, friendsCount: 0 };
   }
   try {
     const [followersSnap, followingSnap] = await Promise.all([
       getDocs(query(collection(db, 'userFollows'), where('targetId', '==', targetUid), limit(500))),
       getDocs(query(collection(db, 'userFollows'), where('followerId', '==', targetUid), limit(500))),
     ]);
+    const followerSet = new Set<string>();
+    followersSnap.forEach((d) => {
+      const fid = String((d.data() as any)?.followerId || '').trim();
+      if (fid) followerSet.add(fid);
+    });
+    let friendsCount = 0;
+    followingSnap.forEach((d) => {
+      const tid = String((d.data() as any)?.targetId || '').trim();
+      if (tid && followerSet.has(tid)) friendsCount += 1;
+    });
     return {
       followersCount: followersSnap.size,
       followingCount: followingSnap.size,
+      friendsCount,
     };
   } catch {
-    return { followersCount: 0, followingCount: 0 };
+    return { followersCount: 0, followingCount: 0, friendsCount: 0 };
   }
 }
 
@@ -459,10 +551,10 @@ export async function setUserFollowStateFirestore(params: {
           targetId,
           followerName: String(params.me.displayName || 'Alpha Mate').slice(0, 128),
           followerUsername: String(params.me.username || 'user').slice(0, 64),
-          followerAvatar: String(params.me.avatar || '').slice(0, 1024),
+          followerAvatar: sanitizeStoredAvatarUrl(params.me.avatar || '', 60000, ''),
           targetName: String(params.target.displayName || 'Alpha Mate').slice(0, 128),
           targetUsername: String(params.target.username || 'user').slice(0, 64),
-          targetAvatar: String(params.target.avatar || '').slice(0, 1024),
+          targetAvatar: sanitizeStoredAvatarUrl(params.target.avatar || '', 60000, ''),
           createdAt: new Date().toISOString(),
           createdAtMs: Date.now(),
         },

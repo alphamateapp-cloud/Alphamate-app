@@ -9,6 +9,7 @@ import {
 } from 'firebase/firestore';
 import { auth, db, handleSnapshotListenerError, OperationType } from './firebase';
 import { calculateGiftProgression } from '../data/levelData';
+import { sanitizeStoredAvatarUrl } from '../utils/imageHd';
 
 export interface PartyGiftBoxClaim {
   userId: string;
@@ -77,7 +78,7 @@ export async function createPartyGiftBoxFirestore(params: {
     roomId: params.roomId,
     creatorId: uid,
     creatorName: String(params.creatorName || 'Alpha Host').slice(0, 64),
-    creatorAvatar: String(params.creatorAvatar || '').slice(0, 512),
+    creatorAvatar: sanitizeStoredAvatarUrl(params.creatorAvatar || '', 60000, ''),
     totalCoins: safeCoins,
     remainingCoins: safeCoins,
     maxWinners: safeWinners,
@@ -199,7 +200,7 @@ export async function claimPartyGiftBoxFirestore(params: {
     const newClaim: PartyGiftBoxClaim = {
       userId: uid,
       displayName: String(params.claimerName || 'Alpha User').slice(0, 64),
-      avatar: String(params.claimerAvatar || '').slice(0, 512),
+      avatar: sanitizeStoredAvatarUrl(params.claimerAvatar || '', 60000, ''),
       amount: wonCoins,
       claimedAtMs: nowMs,
     };

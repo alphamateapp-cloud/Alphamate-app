@@ -33,6 +33,13 @@ import {
   PendingRequestMessage,
 } from '../services/chatService';
 import { auth } from '../services/firebase';
+import { fetchUsersByIds } from '../services/userDirectoryService';
+import {
+  DEFAULT_AVATAR_URL,
+  handleAvatarImgError,
+  isValidAvatarUrl,
+  safeImageSrc,
+} from '../utils/imageHd';
 import { Conversation, User, ChatMessage } from '../types';
 import {
   Search,
@@ -349,10 +356,99 @@ export const ChatScreen: React.FC = () => {
     };
   }, [currentUser.id, currentUser.displayName, currentUser.vipTier, geminiInboxMessages.length]);
 
+  const [hydratedUsersById, setHydratedUsersById] = useState<Record<string, User>>({});
+
   const directoryUsers = useMemo(
     () => (realUsers.length > 0 ? realUsers : registeredUsers).filter((u) => u.id && u.id !== currentUser.id),
     [realUsers, registeredUsers, currentUser.id]
   );
+
+  const directoryUsersById = useMemo(() => {
+    const map = new Map<string, User>();
+    directoryUsers.forEach((u) => {
+      if (u?.id) map.set(u.id, u);
+    });
+    if (currentUser?.id) map.set(currentUser.id, currentUser);
+    return map;
+  }, [directoryUsers, currentUser]);
+
+  // Hydrate any inbox/request/conversation user profiles not present in the cached directory
+  useEffect(() => {
+    const ids = new Set<string>();
+    firebaseChats.forEach((c) => {
+      if (c.user?.id) ids.add(c.user.id);
+      c.groupMembers?.forEach((m) => {
+        if (m?.id) ids.add(m.id);
+      });
+    });
+    requests.forEach((r) => {
+      if (r.user?.id) ids.add(r.user.id);
+    });
+    sentRequests.forEach((r) => {
+      if (r.user?.id) ids.add(r.user.id);
+    });
+    conversations.forEach((c) => {
+      if (c.user?.id) ids.add(c.user.id);
+    });
+    if (activeConversation?.user?.id) ids.add(activeConversation.user.id);
+
+    const missing = Array.from(ids).filter(
+      (id) =>
+        id &&
+        id !== currentUser.id &&
+        id !== GEMINI_ASSISTANT_USER_ID &&
+        !directoryUsersById.has(id) &&
+        !hydratedUsersById[id]
+    );
+    if (missing.length === 0) return;
+
+    let cancelled = false;
+    fetchUsersByIds(missing)
+      .then((fetched) => {
+        if (cancelled || fetched.length === 0) return;
+        setHydratedUsersById((prev) => {
+          const next = { ...prev };
+          fetched.forEach((u) => {
+            if (u?.id) next[u.id] = u;
+          });
+          return next;
+        });
+      })
+      .catch(() => {});
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    firebaseChats,
+    requests,
+    sentRequests,
+    conversations,
+    activeConversation?.user?.id,
+    currentUser.id,
+    directoryUsersById,
+    hydratedUsersById,
+  ]);
+
+  const resolveUserAvatar = (userId?: string, storedAvatar?: string): string => {
+    if (userId === GEMINI_ASSISTANT_USER_ID) {
+      return safeImageSrc(GEMINI_ASSISTANT_AVATAR, FALLBACK_AVATAR) || FALLBACK_AVATAR;
+    }
+    const liveUser = (userId ? directoryUsersById.get(userId) || hydratedUsersById[userId] : undefined);
+    const liveAvatar = liveUser?.avatar;
+    // Prefer live user DP from Firestore users/{uid} when valid & non-default
+    if (liveAvatar && isValidAvatarUrl(liveAvatar) && liveAvatar !== DEFAULT_AVATAR_URL) {
+      return liveAvatar;
+    }
+    // Otherwise use stored avatar if valid (rejects legacy truncated 1024-byte base64 strings!)
+    if (storedAvatar && isValidAvatarUrl(storedAvatar)) {
+      return storedAvatar;
+    }
+    if (liveAvatar && isValidAvatarUrl(liveAvatar)) {
+      return liveAvatar;
+    }
+    return FALLBACK_AVATAR;
+  };
 
   // Real-time Firestore Chat Requests (incoming & outgoing), Conversations, Group Invites & Presence
   useEffect(() => {
@@ -367,7 +463,7 @@ export const ChatScreen: React.FC = () => {
           items.map((item: any) => {
             const senderId = item.sender?.id || item.senderId || '';
             const senderName = item.sender?.displayName || 'Alpha Mate User';
-            const senderAvatar = item.sender?.avatar || FALLBACK_AVATAR;
+            const senderAvatar = safeImageSrc(item.sender?.avatar, FALLBACK_AVATAR) || FALLBACK_AVATAR;
             const latestMsg = item.lastMessage || item.firstMessage || '';
             return {
               id: item.id,
@@ -411,7 +507,7 @@ export const ChatScreen: React.FC = () => {
           items.map((item: any) => {
             const recipientId = item.recipient?.id || item.recipientId || '';
             const recipientName = item.recipient?.displayName || 'Alpha Mate User';
-            const recipientAvatar = item.recipient?.avatar || FALLBACK_AVATAR;
+            const recipientAvatar = safeImageSrc(item.recipient?.avatar, FALLBACK_AVATAR) || FALLBACK_AVATAR;
             const latestMsg = item.lastMessage || item.firstMessage || '';
             return {
               id: item.id,
@@ -474,7 +570,10 @@ export const ChatScreen: React.FC = () => {
                 uniqueId: profile.uniqueId || directoryFallback?.uniqueId || '',
                 displayName: profile.displayName || directoryFallback?.displayName || 'Alpha Mate User',
                 username: profile.username || directoryFallback?.username || '',
-                avatar: profile.avatar || directoryFallback?.avatar || FALLBACK_AVATAR,
+                avatar:
+                  safeImageSrc(directoryFallback?.avatar) ||
+                  safeImageSrc(profile.avatar) ||
+                  FALLBACK_AVATAR,
                 followersCount: directoryFallback?.followersCount || 0,
                 followingCount: directoryFallback?.followingCount || 0,
                 likesCount: directoryFallback?.likesCount || 0,
@@ -1542,12 +1641,16 @@ export const ChatScreen: React.FC = () => {
             >
               <img
                 src={
-                  (activeConversation.isGroup
-                    ? activeConversation.groupMembers?.[0]?.avatar || partner?.avatar
-                    : partner?.avatar) || FALLBACK_AVATAR
+                  activeConversation.isGroup
+                    ? resolveUserAvatar(
+                        activeConversation.groupMembers?.[0]?.id || partner?.id,
+                        activeConversation.groupMembers?.[0]?.avatar || partner?.avatar
+                      )
+                    : resolveUserAvatar(partner?.id, partner?.avatar)
                 }
-                alt={activeConversation.isGroup ? activeConversation.groupName : partner?.displayName}
+                alt=""
                 referrerPolicy="no-referrer"
+                onError={(e) => handleAvatarImgError(e, FALLBACK_AVATAR)}
                 className="h-10 w-10 rounded-full border border-fuchsia-400/60 object-cover bg-[#1F1235]"
               />
               {!activeConversation.isGroup && !isGeminiConversation && (
@@ -1764,9 +1867,10 @@ export const ChatScreen: React.FC = () => {
                         </div>
                       ) : (
                         <img
-                          src={msg.imageUrl}
+                          src={safeImageSrc(msg.imageUrl, FALLBACK_AVATAR) || FALLBACK_AVATAR}
                           alt="Attachment"
                           referrerPolicy="no-referrer"
+                          onError={(e) => handleAvatarImgError(e, FALLBACK_AVATAR)}
                           className="mb-2 max-h-52 rounded-xl object-cover"
                         />
                       ))}
@@ -2403,9 +2507,10 @@ export const ChatScreen: React.FC = () => {
                   className="flex w-full items-center gap-3 text-left cursor-pointer"
                 >
                   <img
-                    src={r.user.avatar || FALLBACK_AVATAR}
-                    alt={r.user.displayName}
+                    src={resolveUserAvatar(r.user.id, r.user.avatar)}
+                    alt=""
                     referrerPolicy="no-referrer"
+                    onError={(e) => handleAvatarImgError(e, FALLBACK_AVATAR)}
                     className="h-12 w-12 rounded-full object-cover border border-purple-400/30 bg-[#1F1235] shrink-0"
                   />
                   <div className="min-w-0 flex-1">
@@ -2463,6 +2568,7 @@ export const ChatScreen: React.FC = () => {
                   {foundUsers.map((u) => {
                     const isFollowing = followingUserIds.includes(u.id);
                     const followsMe = followerUserIds.includes(u.id);
+                    const isMutualFriend = isFollowing && followsMe;
                     return (
                       <div
                         key={u.id}
@@ -2474,9 +2580,10 @@ export const ChatScreen: React.FC = () => {
                           className="flex items-center gap-2.5 min-w-0 flex-1 text-left cursor-pointer"
                         >
                           <img
-                            src={u.avatar || FALLBACK_AVATAR}
-                            alt={u.displayName}
+                            src={resolveUserAvatar(u.id, u.avatar)}
+                            alt=""
                             referrerPolicy="no-referrer"
+                            onError={(e) => handleAvatarImgError(e, FALLBACK_AVATAR)}
                             className="h-10 w-10 rounded-full object-cover border border-purple-400/30 bg-[#1F1235] shrink-0"
                           />
                           <div className="min-w-0 flex-1">
@@ -2492,7 +2599,9 @@ export const ChatScreen: React.FC = () => {
                           type="button"
                           onClick={() => toggleFollowUser(u)}
                           className={`px-2.5 py-1.5 rounded-xl text-[10px] font-bold flex items-center gap-1 cursor-pointer shrink-0 ${
-                            isFollowing
+                            isMutualFriend
+                              ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-300'
+                              : isFollowing
                               ? 'bg-white/10 text-zinc-300'
                               : followsMe
                               ? 'bg-emerald-500/20 border border-emerald-400/40 text-emerald-300'
@@ -2500,7 +2609,15 @@ export const ChatScreen: React.FC = () => {
                           }`}
                         >
                           {isFollowing ? <UserCheck size={12} /> : <UserPlus size={12} />}
-                          <span>{isFollowing ? 'Following' : followsMe ? 'Follow Back' : 'Follow'}</span>
+                          <span>
+                            {isMutualFriend
+                              ? 'Friends'
+                              : isFollowing
+                              ? 'Following'
+                              : followsMe
+                              ? 'Follow Back'
+                              : 'Follow'}
+                          </span>
                         </button>
 
                         <button
@@ -2566,9 +2683,17 @@ export const ChatScreen: React.FC = () => {
               >
                 <div className="relative shrink-0">
                   <img
-                    src={(c.isGroup ? c.groupMembers?.[0]?.avatar || c.user.avatar : c.user.avatar) || FALLBACK_AVATAR}
-                    alt={c.isGroup ? c.groupName : c.user.displayName}
+                    src={
+                      c.isGroup
+                        ? resolveUserAvatar(
+                            c.groupMembers?.[0]?.id || c.user.id,
+                            c.groupMembers?.[0]?.avatar || c.user.avatar
+                          )
+                        : resolveUserAvatar(c.user.id, c.user.avatar)
+                    }
+                    alt=""
                     referrerPolicy="no-referrer"
+                    onError={(e) => handleAvatarImgError(e, FALLBACK_AVATAR)}
                     className="h-13 w-13 rounded-full border border-purple-400/30 object-cover bg-[#1F1235]"
                   />
                   {!c.isGroup && (
@@ -2755,9 +2880,10 @@ export const ChatScreen: React.FC = () => {
                     className="flex w-full items-center gap-3 rounded-xl p-2.5 text-left hover:bg-white/5 transition-colors cursor-pointer"
                   >
                     <img
-                      src={u.avatar || FALLBACK_AVATAR}
-                      alt={u.displayName}
+                      src={resolveUserAvatar(u.id, u.avatar)}
+                      alt=""
                       referrerPolicy="no-referrer"
+                      onError={(e) => handleAvatarImgError(e, FALLBACK_AVATAR)}
                       className="h-10 w-10 rounded-full object-cover border border-purple-400/30 bg-[#1F1235] shrink-0"
                     />
                     <div className="min-w-0 flex-1">
@@ -2829,9 +2955,10 @@ export const ChatScreen: React.FC = () => {
                   className="flex w-full items-center gap-3 rounded-xl p-2 text-left cursor-pointer hover:bg-white/5"
                 >
                   <img
-                    src={u.avatar || FALLBACK_AVATAR}
-                    alt={u.displayName}
+                    src={resolveUserAvatar(u.id, u.avatar)}
+                    alt=""
                     referrerPolicy="no-referrer"
+                    onError={(e) => handleAvatarImgError(e, FALLBACK_AVATAR)}
                     className="h-10 w-10 rounded-full object-cover bg-[#1F1235]"
                   />
                   <span className="flex-1 text-sm">

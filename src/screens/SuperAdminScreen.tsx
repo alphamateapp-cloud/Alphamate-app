@@ -30,9 +30,14 @@ import {
   RotateCcw,
   UserCheck,
   Banknote,
+  Coins,
 } from 'lucide-react';
 import { useApp } from '../context/AppContext';
-import { auth } from '../services/firebase';
+import {
+  auth,
+  subscribeToAllCoinPurchaseOrders,
+  type CoinPurchaseOrderRecord,
+} from '../services/firebase';
 import { subscribeToUnifiedGiftCatalog } from '../services/giftAnimationEngine';
 import type {
   UnifiedGiftConfig,
@@ -61,6 +66,7 @@ import {
   SuperAdminPartyRoomSettings,
   SuperAdminStoreItem,
   SuperAdminVipTier,
+  clearAllSuperAdminGifts,
   deleteSuperAdminGift,
   isAuthorizedSuperAdminEmail,
   mergeAllManageableGifts,
@@ -92,6 +98,7 @@ import { FactoryResetModule } from '../components/superadmin/FactoryResetModule'
 import { isFactoryResetMasterEmail } from '../services/factoryResetService';
 import { KycManagementModule } from '../components/superadmin/KycManagementModule';
 import { WithdrawalManagementModule } from '../components/superadmin/WithdrawalManagementModule';
+import { CoinOrdersManagementModule } from '../components/superadmin/CoinOrdersManagementModule';
 import { subscribeToAllKycRequests } from '../services/kycService';
 import {
   subscribeToAllWithdrawals,
@@ -103,6 +110,7 @@ type SuperAdminModuleId =
   | 'overview'
   | 'kyc_management'
   | 'withdrawal_management'
+  | 'coin_orders'
   | 'gifts'
   | 'gift_categories'
   | 'gift_animations'
@@ -145,6 +153,13 @@ const MODULES: ModuleNavItem[] = [
     shortLabel: 'Withdrawals',
     desc: 'Approve, pay, reject & track PKR payouts',
     icon: Banknote,
+  },
+  {
+    id: 'coin_orders',
+    label: 'Coin Top-Up Orders',
+    shortLabel: 'Coin Orders',
+    desc: 'Set WhatsApp number & approve coin orders',
+    icon: Coins,
   },
   { id: 'gifts', label: 'Gifts Management', shortLabel: 'Gifts', desc: 'Add, edit, price & toggle all gifts', icon: GiftIcon },
   { id: 'gift_categories', label: 'Gift Categories', shortLabel: 'Categories', desc: 'Organize gift tray tabs', icon: FolderKanban },
@@ -219,6 +234,7 @@ export const SuperAdminScreen: React.FC = () => {
   const [withdrawalRequests, setWithdrawalRequests] = useState<WithdrawalRequestRecord[]>([]);
   const [withdrawalPayments, setWithdrawalPayments] = useState<WithdrawalPaymentRecord[]>([]);
   const [withdrawalAuditLogs, setWithdrawalAuditLogs] = useState<WithdrawalAuditLogRecord[]>([]);
+  const [coinOrders, setCoinOrders] = useState<CoinPurchaseOrderRecord[]>([]);
 
   // Gifts Management filters & modals
   const [giftSearch, setGiftSearch] = useState('');
@@ -227,6 +243,8 @@ export const SuperAdminScreen: React.FC = () => {
   const [editingGift, setEditingGift] = useState<UnifiedGiftConfig | null | undefined>(undefined);
   const [deletingGift, setDeletingGift] = useState<UnifiedGiftConfig | null>(null);
   const [deletingBusy, setDeletingBusy] = useState(false);
+  const [showClearAllGiftsConfirm, setShowClearAllGiftsConfirm] = useState(false);
+  const [clearingAllGifts, setClearingAllGifts] = useState(false);
 
   // 1. Strict Frontend + Backend RBAC Verification on mount
   useEffect(() => {
@@ -312,6 +330,7 @@ export const SuperAdminScreen: React.FC = () => {
       subscribeToAllWithdrawals(setWithdrawalRequests),
       subscribeToWithdrawalPayments(setWithdrawalPayments),
       subscribeToWithdrawalAuditLogs(setWithdrawalAuditLogs),
+      subscribeToAllCoinPurchaseOrders(setCoinOrders),
     ];
 
     return () => {
@@ -387,6 +406,10 @@ export const SuperAdminScreen: React.FC = () => {
   const pendingWithdrawalsCount = useMemo(
     () => withdrawalRequests.filter((w) => w.status === 'pending').length,
     [withdrawalRequests]
+  );
+  const pendingCoinOrdersCount = useMemo(
+    () => coinOrders.filter((o) => o.status === 'pending').length,
+    [coinOrders]
   );
   const totalPaidWithdrawalsPkr = useMemo(
     () =>
@@ -520,6 +543,15 @@ export const SuperAdminScreen: React.FC = () => {
                     {pendingWithdrawalsCount}
                   </span>
                 )}
+                {m.id === 'coin_orders' && pendingCoinOrdersCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 rounded-md text-[10px] font-bold tabular-nums ${
+                      active ? 'bg-slate-950/25 text-slate-950' : 'bg-amber-500/20 text-amber-300'
+                    }`}
+                  >
+                    {pendingCoinOrdersCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -588,6 +620,26 @@ export const SuperAdminScreen: React.FC = () => {
                 <p className="text-[11px] text-slate-400 mt-1 tabular-nums">
                   pending · Rs. {Math.round(totalPaidWithdrawalsPkr).toLocaleString()} paid
                 </p>
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveModule('coin_orders')}
+                className="col-span-2 bg-[#131822] border border-amber-500/25 rounded-2xl p-3.5 text-left active:scale-[0.98] transition flex items-center justify-between gap-3"
+              >
+                <div>
+                  <p className="text-xs text-slate-400">WhatsApp Coin Top-Up Orders</p>
+                  <p className="text-2xl font-bold text-amber-400 tabular-nums mt-0.5">
+                    {pendingCoinOrdersCount} pending
+                  </p>
+                  <p className="text-[11px] text-slate-400 mt-0.5 truncate">
+                    {appConfig.rechargeWhatsAppNumber
+                      ? `WhatsApp: ${appConfig.rechargeWhatsAppNumber}`
+                      : 'Tap to set your Official Recharge WhatsApp Number'}
+                  </p>
+                </div>
+                <div className="w-10 h-10 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                  <Coins className="w-5 h-5" />
+                </div>
               </button>
             </div>
 
@@ -688,6 +740,22 @@ export const SuperAdminScreen: React.FC = () => {
                   <option value="animated">Animated Only</option>
                 </select>
               </div>
+
+              {allGifts.length > 0 && (
+                <div className="flex items-center justify-between pt-1 border-t border-white/[0.06]">
+                  <span className="text-[11px] text-slate-400">
+                    Total active &amp; saved gifts: <strong className="text-white">{allGifts.length}</strong>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setShowClearAllGiftsConfirm(true)}
+                    className="h-9 px-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-300 text-[11px] font-semibold flex items-center gap-1.5 active:scale-95 transition"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Reset All Gifts to 0
+                  </button>
+                </div>
+              )}
             </div>
 
             {/* Gifts List */}
@@ -774,8 +842,30 @@ export const SuperAdminScreen: React.FC = () => {
               })}
 
               {filteredGifts.length === 0 && (
-                <div className="bg-[#131822] border border-white/[0.08] rounded-2xl p-8 text-center text-xs text-slate-400">
-                  No gifts match your current search/filter.
+                <div className="bg-[#131822] border border-white/[0.08] rounded-2xl p-8 text-center space-y-3">
+                  <div className="w-12 h-12 rounded-2xl bg-amber-500/10 border border-amber-500/20 flex items-center justify-center mx-auto">
+                    <GiftIcon className="w-6 h-6 text-amber-300" />
+                  </div>
+                  <div className="space-y-1">
+                    <p className="text-sm font-semibold text-white">
+                      {allGifts.length === 0 ? 'Gift Catalog is Clean (0 Gifts)' : 'No Matching Gifts'}
+                    </p>
+                    <p className="text-xs text-slate-400 max-w-xs mx-auto">
+                      {allGifts.length === 0
+                        ? 'All gift categories and criteria are ready. Add your own gifts anytime and they will go live across rooms immediately.'
+                        : 'No gifts match your current search or filter.'}
+                    </p>
+                  </div>
+                  {allGifts.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() => setEditingGift(null)}
+                      className="h-11 px-4 rounded-xl bg-amber-500 text-slate-950 text-xs font-bold inline-flex items-center gap-1.5 active:scale-95 transition"
+                    >
+                      <Plus className="w-4 h-4" />
+                      Add Your First Gift
+                    </button>
+                  )}
                 </div>
               )}
             </div>
@@ -791,6 +881,14 @@ export const SuperAdminScreen: React.FC = () => {
             withdrawals={withdrawalRequests}
             payments={withdrawalPayments}
             auditLogs={withdrawalAuditLogs}
+            onToast={showToast}
+          />
+        )}
+        {activeModule === 'coin_orders' && (
+          <CoinOrdersManagementModule
+            orders={coinOrders}
+            appConfig={appConfig}
+            adminEmail={verifiedEmail}
             onToast={showToast}
           />
         )}
@@ -897,6 +995,51 @@ export const SuperAdminScreen: React.FC = () => {
                 className="h-11 px-4 rounded-xl bg-rose-600 text-white text-xs font-semibold disabled:opacity-50"
               >
                 {deletingBusy ? 'Removing...' : 'Remove Gift'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Clear All Gifts Confirmation Dialog */}
+      {showClearAllGiftsConfirm && (
+        <div className="fixed inset-0 z-[150] bg-black/80 flex items-center justify-center p-4">
+          <div className="w-full max-w-sm bg-[#131822] border border-white/10 rounded-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <AlertTriangle className="w-5 h-5 text-rose-400 shrink-0 mt-0.5" />
+              <div>
+                <h4 className="text-sm font-semibold text-white">Reset All Gifts to 0?</h4>
+                <p className="text-xs text-slate-400 mt-1">
+                  This removes all {allGifts.length} gifts from the live catalog and clears cached gift animations. All gift categories, rules, and wallet history remain untouched.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setShowClearAllGiftsConfirm(false)}
+                className="h-11 px-4 rounded-xl bg-white/[0.06] text-slate-300 text-xs font-medium"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={clearingAllGifts}
+                onClick={async () => {
+                  setClearingAllGifts(true);
+                  try {
+                    const res = await clearAllSuperAdminGifts();
+                    showToast(`Cleared ${res.deletedCount} gift(s). Catalog is now at 0.`, 'success');
+                    setShowClearAllGiftsConfirm(false);
+                  } catch (err: any) {
+                    showToast(err?.message || 'Failed to clear gifts', 'error');
+                  } finally {
+                    setClearingAllGifts(false);
+                  }
+                }}
+                className="h-11 px-4 rounded-xl bg-rose-600 text-white text-xs font-semibold disabled:opacity-50"
+              >
+                {clearingAllGifts ? 'Clearing...' : 'Reset to 0'}
               </button>
             </div>
           </div>

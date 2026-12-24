@@ -1,3 +1,5 @@
+import { DEFAULT_AVATAR_URL, isValidAvatarUrl } from './imageHd';
+
 /**
  * Image compression utility to ensure uploaded user photos
  * (avatars, cover images, party room visuals) are lightweight (< 50KB)
@@ -69,17 +71,20 @@ export async function compressImage(
 }
 
 /**
- * Truncates or replaces oversized data URLs (> 50KB)
- * with a reliable standard avatar or placeholder to guard Firestore writes
+ * Validates and guards avatar URLs before Firestore writes.
+ * Rejects truncated/corrupt data URIs and oversized data URLs (> 60KB)
+ * without ever slicing a base64 payload in half.
  */
 export function sanitizeAvatarString(
   avatarStr?: string,
-  fallback = 'https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=400&q=80'
+  fallback = DEFAULT_AVATAR_URL
 ): string {
   if (!avatarStr || typeof avatarStr !== 'string') return fallback;
+  const trimmed = avatarStr.trim();
+  if (!isValidAvatarUrl(trimmed)) return fallback;
   // If string length exceeds 60,000 characters (~45KB base64), do not write raw data to Firestore document
-  if (avatarStr.startsWith('data:') && avatarStr.length > 60000) {
+  if (trimmed.startsWith('data:') && trimmed.length > 60000) {
     return fallback;
   }
-  return avatarStr;
+  return trimmed;
 }

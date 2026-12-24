@@ -10,11 +10,6 @@ import {
 } from '../components/home/DiscoveryCards';
 import { LiveStream, PartyRoom, FriendStory } from '../types';
 
-const DailyCheckInModal = lazy(() =>
-  import('../components/modals/DailyCheckInModal').then((m) => ({
-    default: m.DailyCheckInModal,
-  }))
-);
 const StoryViewerModal = lazy(() =>
   import('../components/story/StoryViewerModal').then((m) => ({
     default: m.StoryViewerModal,
@@ -38,14 +33,11 @@ import {
   PARTY_ROOM_STALE_MS,
 } from '../services/firebase';
 import { getPartyRoomAccessToken } from '../services/partyPrivacyService';
-import { DEFAULT_AVATAR_URL, getThumbnailImageUrl } from '../utils/imageHd';
+import { DEFAULT_AVATAR_URL, getThumbnailImageUrl, handleAvatarImgError } from '../utils/imageHd';
 import {
   Radio,
-  Sparkles,
   Plus,
   Swords,
-  Gift,
-  Check,
   Crown,
   Trophy,
   Search,
@@ -85,9 +77,6 @@ export const HomeScreen: React.FC = () => {
     firebaseUser,
     loginWithFirebaseGoogle,
     setCurrentScreen,
-    dailyCheckInState,
-    showDailyCheckInModal,
-    setShowDailyCheckInModal,
     friendStories,
     myStories,
     addMyStory,
@@ -115,20 +104,6 @@ export const HomeScreen: React.FC = () => {
   const [showCreateStoryModal, setShowCreateStoryModal] = useState<boolean>(false);
 
   const tags = ['All', 'Solo Live', '1v1 & PK', 'Party', 'Music', 'Dancing', 'Gaming', 'Chat'];
-
-  // Auto-prompt Daily Check-In modal on HomeScreen if today is not yet claimed
-  useEffect(() => {
-    if (!dailyCheckInState.isClaimedToday) {
-      const promptedSession = sessionStorage.getItem('alphamate_checkin_session_prompted');
-      if (!promptedSession) {
-        const timer = setTimeout(() => {
-          setShowDailyCheckInModal(true);
-          sessionStorage.setItem('alphamate_checkin_session_prompted', 'true');
-        }, 1100);
-        return () => clearTimeout(timer);
-      }
-    }
-  }, [dailyCheckInState.isClaimedToday, setShowDailyCheckInModal]);
 
   // Strictly active & deduplicated Live Streams
   const activeLiveStreams = useMemo(() => {
@@ -478,54 +453,6 @@ export const HomeScreen: React.FC = () => {
         </div>
       </div>
 
-      {/* Daily Check-In Reward Banner */}
-      <div className="px-4 pt-2.5 pb-1">
-        <div
-          onClick={() => setShowDailyCheckInModal(true)}
-          className="relative w-full rounded-2xl p-[1px] bg-gradient-to-r from-amber-500/80 via-[#EC4899]/70 to-[#7928CA]/80 shadow-lg shadow-purple-900/30 cursor-pointer group active:scale-[0.99] transition-all"
-        >
-          <div className="w-full rounded-[15px] bg-gradient-to-r from-[#1D113A] via-[#1A0F33] to-[#140A28] px-3.5 py-2.5 flex items-center justify-between">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-xl bg-gradient-to-tr from-amber-400 via-amber-500 to-yellow-300 flex items-center justify-center text-amber-950 shadow-md group-hover:scale-105 transition-transform shrink-0">
-                <Gift className="w-5 h-5 fill-amber-900" />
-              </div>
-              <div className="text-left">
-                <div className="flex items-center gap-1.5">
-                  <span className="text-xs font-black text-white">Daily Check-In Rewards</span>
-                  <span className="px-1.5 py-0.2 rounded-full bg-amber-400/20 text-amber-300 text-[9px] font-bold border border-amber-400/30">
-                    Day{' '}
-                    {dailyCheckInState.streak === 7
-                      ? 1
-                      : dailyCheckInState.isClaimedToday
-                      ? dailyCheckInState.streak
-                      : dailyCheckInState.streak + 1}
-                  </span>
-                </div>
-                <span className="text-[10px] text-zinc-300 block mt-0.5">
-                  {!dailyCheckInState.isClaimedToday
-                    ? 'Free Alpha Coins available to claim now!'
-                    : `Claimed for today (${dailyCheckInState.streak} Day streak 🔥) • Tap to view ladder`}
-                </span>
-              </div>
-            </div>
-
-            <div className="flex items-center gap-1.5 shrink-0">
-              {!dailyCheckInState.isClaimedToday ? (
-                <span className="px-3 py-1 rounded-xl bg-gradient-to-r from-amber-400 to-[#EC4899] text-white font-black text-[11px] shadow-sm animate-pulse flex items-center gap-1">
-                  <span>Claim</span>
-                  <Sparkles className="w-3 h-3 text-yellow-200" />
-                </span>
-              ) : (
-                <span className="px-2.5 py-1 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-300 font-bold text-[10px] flex items-center gap-1">
-                  <Check className="w-3 h-3 stroke-[3]" />
-                  <span>Done</span>
-                </span>
-              )}
-            </div>
-          </div>
-        </div>
-      </div>
-
       {/* Official Coin Seller Agencies Auto-Rotating & Swipeable Carousel */}
       <CoinSellerAgenciesCarousel />
 
@@ -568,7 +495,9 @@ export const HomeScreen: React.FC = () => {
             >
               <img
                 src={getThumbnailImageUrl(currentUser.avatar, DEFAULT_AVATAR_URL, 160)}
-                alt={currentUser.displayName}
+                alt=""
+                referrerPolicy="no-referrer"
+                onError={(e) => handleAvatarImgError(e)}
                 decoding="async"
                 className="w-full h-full rounded-full object-cover"
               />
@@ -631,7 +560,9 @@ export const HomeScreen: React.FC = () => {
                 >
                   <img
                     src={getThumbnailImageUrl(friend.user.avatar, DEFAULT_AVATAR_URL, 160)}
-                    alt={friend.user.displayName}
+                    alt=""
+                    referrerPolicy="no-referrer"
+                    onError={(e) => handleAvatarImgError(e)}
                     loading="lazy"
                     decoding="async"
                     className="w-full h-full rounded-full object-cover"
@@ -968,8 +899,6 @@ export const HomeScreen: React.FC = () => {
 
       {/* Lazy-loaded Home modals (never parsed or mounted until opened) */}
       <Suspense fallback={null}>
-        {showDailyCheckInModal && <DailyCheckInModal />}
-
         {(viewingStoryFriend || isViewingMyStory) && (
           <StoryViewerModal
             friend={viewingStoryFriend}

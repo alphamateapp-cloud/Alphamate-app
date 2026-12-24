@@ -2354,6 +2354,26 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           syncPartyDiscoveryPresence(roomId, false);
         } else if (roomType === 'live') {
           syncLiveDiscoveryPresence(roomId);
+          // Immediately push cached active Guests' RTC metadata so late-joining Viewers/Host/Guests
+          // subscribe to Guest audio & video in <50ms without waiting on Firestore or round-trip requests.
+          if (room.guestRtcByUserId && room.guestRtcByUserId.size > 0) {
+            const GUEST_RTC_TTL_MS = 120_000;
+            for (const [guestUid, entry] of room.guestRtcByUserId.entries()) {
+              if (!entry || now - entry.updatedAtMs > GUEST_RTC_TTL_MS) {
+                room.guestRtcByUserId.delete(guestUid);
+                continue;
+              }
+              if (guestUid === uid) continue;
+              safeJsonSend(ws, {
+                type: 'room:signal',
+                roomType: 'live',
+                roomId,
+                senderId: guestUid,
+                signal: entry.signal,
+                ts: entry.updatedAtMs,
+              });
+            }
+          }
         }
         break;
       }
@@ -2580,6 +2600,56 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
             }
           }
         }
+        const sigType = typeof msg.signal.type === 'string' ? msg.signal.type : '';
+        if (roomType === 'live') {
+          const liveRoom = rooms.get(roomKey);
+          if (liveRoom) {
+            if (!liveRoom.guestRtcByUserId) {
+              liveRoom.guestRtcByUserId = new Map();
+            }
+            if (sigType === 'multi_guest_rtc_ready' && msg.signal.userId) {
+              const targetGuestUid = String(msg.signal.userId);
+              if (targetGuestUid === uid) {
+                liveRoom.guestRtcByUserId.set(targetGuestUid, {
+                  signal: { ...msg.signal, userId: targetGuestUid },
+                  updatedAtMs: now,
+                });
+              }
+            } else if (sigType === 'multi_guest_media_state' && msg.signal.userId) {
+              const targetGuestUid = String(msg.signal.userId);
+              const existing = liveRoom.guestRtcByUserId.get(targetGuestUid);
+              if (existing && existing.signal) {
+                existing.signal = {
+                  ...existing.signal,
+                  ...(typeof msg.signal.isMicOn === 'boolean' ? { isMicOn: msg.signal.isMicOn } : {}),
+                  ...(typeof msg.signal.isVideoOn === 'boolean' ? { isVideoOn: msg.signal.isVideoOn } : {}),
+                  sentAtMs: now,
+                };
+                existing.updatedAtMs = now;
+              }
+            } else if (sigType === 'multi_guest_left' && msg.signal.userId) {
+              liveRoom.guestRtcByUserId.delete(String(msg.signal.userId));
+            } else if (sigType === 'multi_guest_rtc_sync_request') {
+              // Immediately serve cached active guest RTC entries directly to requester
+              const GUEST_RTC_TTL_MS = 120_000;
+              for (const [guestUid, entry] of liveRoom.guestRtcByUserId.entries()) {
+                if (!entry || now - entry.updatedAtMs > GUEST_RTC_TTL_MS) {
+                  liveRoom.guestRtcByUserId.delete(guestUid);
+                  continue;
+                }
+                if (guestUid === uid) continue;
+                safeJsonSend(ws, {
+                  type: 'room:signal',
+                  roomType: 'live',
+                  roomId,
+                  senderId: guestUid,
+                  signal: entry.signal,
+                  ts: entry.updatedAtMs,
+                });
+              }
+            }
+          }
+        }
         enqueueRoomBroadcast(
           roomKey,
           {
@@ -2592,7 +2662,10 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
           },
           ws
         );
-        if (msg.signal.type === 'party_background_sync') {
+        if (
+          sigType === 'party_background_sync' ||
+          sigType.startsWith('multi_guest_')
+        ) {
           flushRoomBroadcastQueue(roomKey);
         }
         break;

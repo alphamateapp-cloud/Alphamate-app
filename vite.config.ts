@@ -8,7 +8,7 @@ import {VitePWA} from 'vite-plugin-pwa';
 const packageJson = JSON.parse(
   fs.readFileSync(path.resolve(import.meta.dirname, 'package.json'), 'utf8')
 );
-const APP_VERSION: string = String(packageJson.version || '1.5.3');
+const APP_VERSION: string = String(packageJson.version || '1.5.4');
 const APP_VERSION_CODE = (() => {
   try {
     const gradle = fs.readFileSync(
@@ -20,7 +20,7 @@ const APP_VERSION_CODE = (() => {
   } catch {
     // Fallback if android directory is absent
   }
-  return 18;
+  return 19;
 })();
 
 function emitVersionManifestPlugin(): Plugin {
@@ -228,15 +228,18 @@ export default defineConfig(() => {
                 },
               },
             },
-            // User profile avatars & remote media thumbnails
+            // User profile avatars & remote media thumbnails (images only; video streams are handled by reelVideoCache + Range)
             {
-              urlPattern:
-                /^https:\/\/(lh[0-9]+\.googleusercontent\.com|firebasestorage\.googleapis\.com|storage\.googleapis\.com|images\.unsplash\.com|.*\.r2\.dev)\/.*/i,
+              urlPattern: ({url, request}) =>
+                /^https:\/\/(lh[0-9]+\.googleusercontent\.com|firebasestorage\.googleapis\.com|storage\.googleapis\.com|images\.unsplash\.com|media\.alphamate\.app|.*\.r2\.dev)$/i.test(
+                  url.origin
+                ) &&
+                (request.destination === 'image' || /\.(jpe?g|png|webp|gif|avif)(\?.*)?$/i.test(url.pathname)),
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'alphamate-profile-avatars-v1',
                 expiration: {
-                  maxEntries: 160,
+                  maxEntries: 200,
                   maxAgeSeconds: 60 * 60 * 24 * 14, // 14 days
                 },
                 cacheableResponse: {

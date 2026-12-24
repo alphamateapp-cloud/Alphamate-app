@@ -75,6 +75,7 @@ interface HostSfuSession {
   facing: 'user' | 'environment';
   isVideoOn: boolean;
   isMicOn: boolean;
+  isGuestPublisher?: boolean;
   isClosed?: boolean;
   onConnectionStateChange?: (state: ConnectionState) => void;
   onReconnected?: (result: SoloLivePublishResult) => void;
@@ -82,6 +83,8 @@ interface HostSfuSession {
 
 interface ViewerSfuSession {
   streamId: string;
+  parentStreamId?: string;
+  isGuestStream?: boolean;
   sfuSessionId: string;
   hostSfuSessionId: string;
   publishedTracks: SfuPublishedTrack[];
@@ -927,11 +930,38 @@ class RealtimeSfuStreamingEngine {
     };
   }
 
+  private enhanceOpusAudioSdp(sdp: string): string {
+    if (!sdp) return sdp;
+    try {
+      const opusMatch = sdp.match(/a=rtpmap:(\d+)\s+opus\/48000/i);
+      if (!opusMatch) return sdp;
+      const pt = opusMatch[1];
+      const fmtpRegex = new RegExp(`(a=fmtp:${pt}\\s+[^\\r\\n]+)`, 'i');
+      if (fmtpRegex.test(sdp)) {
+        return sdp.replace(fmtpRegex, (line) => {
+          let updated = line;
+          if (!/useinbandfec=/i.test(updated)) updated += ';useinbandfec=1';
+          if (!/usedtx=/i.test(updated)) updated += ';usedtx=0';
+          if (!/maxaveragebitrate=/i.test(updated)) updated += ';maxaveragebitrate=40000';
+          return updated;
+        });
+      }
+      const rtpmapRegex = new RegExp(`(a=rtpmap:${pt}\\s+opus\\/48000[^\\r\\n]*)`, 'i');
+      return sdp.replace(
+        rtpmapRegex,
+        `$1\r\na=fmtp:${pt} minptime=10;useinbandfec=1;usedtx=0;maxaveragebitrate=40000`
+      );
+    } catch {
+      return sdp;
+    }
+  }
+
   private async publishTracksOnSession(
     sessionId: string,
     pc: RTCPeerConnection,
     tracksWithNames: Array<{ track: MediaStreamTrack; trackName: string }>,
-    stream: MediaStream
+    stream: MediaStream,
+    isGuestPublisher: boolean = false
   ): Promise<SfuPublishedTrack[]> {
     return this.enqueueSessionOp(sessionId, async () => {
       const addedTransceivers: Array<{
@@ -978,8 +1008,14 @@ class RealtimeSfuStreamingEngine {
             const policy = smartNetworkService.getPolicy();
             const params = transceiver.sender.getParameters();
             params.encodings = params.encodings?.length ? params.encodings : [{}];
-            params.encodings[0].maxBitrate = Math.max(320_000, policy.liveVideoMaxBitrateKbps * 1000);
-            params.encodings[0].maxFramerate = Math.max(18, policy.liveVideoMaxFramerate || 30);
+            const rawMaxBitrate = Math.max(320_000, policy.liveVideoMaxBitrateKbps * 1000);
+            // Keep Guest video lightweight so voice packets are NEVER starved on mobile 4G/3G links
+            params.encodings[0].maxBitrate = isGuestPublisher
+              ? Math.min(rawMaxBitrate, 750_000)
+              : rawMaxBitrate;
+            params.encodings[0].maxFramerate = isGuestPublisher
+              ? Math.min(24, Math.max(15, policy.liveVideoMaxFramerate || 24))
+              : Math.max(18, policy.liveVideoMaxFramerate || 30);
             if (policy.liveVideoScaleDownBy > 1) {
               params.encodings[0].scaleResolutionDownBy = policy.liveVideoScaleDownBy;
             }
@@ -997,7 +1033,11 @@ class RealtimeSfuStreamingEngine {
       }
 
       const offer = await pc.createOffer();
-      await pc.setLocalDescription(offer);
+      const tunedOffer: RTCSessionDescriptionInit = {
+        type: offer.type,
+        sdp: offer.sdp ? this.enhanceOpusAudioSdp(offer.sdp) : offer.sdp,
+      };
+      await pc.setLocalDescription(tunedOffer);
       await this.waitForIceGatheringComplete(pc, 1200);
 
       const sfuTracksPayload = addedTransceivers.map((entry) => {
@@ -1743,7 +1783,7 @@ class RealtimeSfuStreamingEngine {
         this.reconnectAttempts.set(sessionKey, attempt);
 
         if (!opts.isSessionActive()) return false;
-        opts.onStateChange?.('connecting');
+        opts.onStateChange?.('reconnecting');
 
         try {
           const ok = await opts.onReconnectNeeded();
@@ -1851,7 +1891,7 @@ class RealtimeSfuStreamingEngine {
 
     if (!hasLiveHardwareTrack) {
       try {
-        stream = await this.getLocalMediaStream(existing.facing, true);
+        stream = await this.getLocalMediaStream(existing.facing, true, Boolean(existing.isGuestPublisher));
       } catch (err) {
         console.error('[Solo Live Host] Failed to re-acquire camera/mic during reconnect:', err);
         return false;
@@ -1876,7 +1916,13 @@ class RealtimeSfuStreamingEngine {
       if (audioTrack) tracksToPublish.push({ track: audioTrack, trackName: `${streamId}-audio-${suffix}` });
       if (videoTrack) tracksToPublish.push({ track: videoTrack, trackName: `${streamId}-video-${suffix}` });
 
-      const publishedTracks = await this.publishTracksOnSession(newSfuSessionId, newPc, tracksToPublish, stream);
+      const publishedTracks = await this.publishTracksOnSession(
+        newSfuSessionId,
+        newPc,
+        tracksToPublish,
+        stream,
+        Boolean(existing.isGuestPublisher)
+      );
       await this.waitForPeerConnected(newPc, 15000);
 
       if (existing.isClosed || this.hostSfuSessions.get(streamId) !== existing) {
@@ -1914,19 +1960,22 @@ class RealtimeSfuStreamingEngine {
       }
       this.deleteSfuSession(oldSfuSessionId).catch(() => {});
 
-      // Publish updated SFU session metadata + fresh lastHeartbeat to Firestore so viewers resubscribe seamlessly
-      const nowMs = Date.now();
-      await updateDoc(doc(db, 'liveStreams', streamId), {
-        sfuSessionId: newSfuSessionId,
-        publishedTracks,
-        isVideoOn: updatedSession.isVideoOn,
-        isMicOn: updatedSession.isMicOn,
-        lastHeartbeat: serverTimestamp(),
-        lastHeartbeatMs: nowMs,
-        lastSeenAt: serverTimestamp(),
-        lastSeenAtMs: nowMs,
-        updatedAt: new Date(nowMs).toISOString(),
-      }).catch(() => {});
+      // Publish updated SFU session metadata + fresh lastHeartbeat to Firestore for Host streams
+      // (Guest publishers announce their new SFU session via onReconnected -> WebSocket + guest seat doc)
+      if (!updatedSession.isGuestPublisher && !streamId.startsWith('lg_')) {
+        const nowMs = Date.now();
+        await updateDoc(doc(db, 'liveStreams', streamId), {
+          sfuSessionId: newSfuSessionId,
+          publishedTracks,
+          isVideoOn: updatedSession.isVideoOn,
+          isMicOn: updatedSession.isMicOn,
+          lastHeartbeat: serverTimestamp(),
+          lastHeartbeatMs: nowMs,
+          lastSeenAt: serverTimestamp(),
+          lastSeenAtMs: nowMs,
+          updatedAt: new Date(nowMs).toISOString(),
+        }).catch(() => {});
+      }
 
       updatedSession.onReconnected?.({
         stream,
@@ -1972,23 +2021,29 @@ class RealtimeSfuStreamingEngine {
     let isVideoOn = existing.isVideoOn;
     let isMicOn = existing.isMicOn;
 
-    // Fetch freshest host session metadata from Firestore in case host also reconnected
-    try {
-      const snap = await getDoc(doc(db, 'liveStreams', streamId));
-      if (!snap.exists() || snap.data()?.isActive === false) {
-        return false;
+    const isGuestStream = Boolean(existing.isGuestStream || streamId.startsWith('lg_'));
+
+    // Fetch freshest host session metadata from Firestore for Host broadcasts.
+    // CRITICAL: Guest streams (`lg_*`) do NOT live in `liveStreams/{streamId}` — never abort
+    // a Guest reconnect just because `liveStreams/{publishStreamId}` does not exist!
+    if (!isGuestStream) {
+      try {
+        const snap = await getDoc(doc(db, 'liveStreams', streamId));
+        if (!snap.exists() || snap.data()?.isActive === false) {
+          return false;
+        }
+        const data = snap.data() as any;
+        if (typeof data.sfuSessionId === 'string' && data.sfuSessionId) {
+          hostSfuSessionId = data.sfuSessionId;
+        }
+        if (Array.isArray(data.publishedTracks) && data.publishedTracks.length > 0) {
+          publishedTracks = data.publishedTracks.filter((t: any) => Boolean(t?.trackName));
+        }
+        isVideoOn = data.isVideoOn !== false;
+        isMicOn = data.isMicOn !== false;
+      } catch {
+        // Fallback to cached host SFU metadata on transient read errors
       }
-      const data = snap.data() as any;
-      if (typeof data.sfuSessionId === 'string' && data.sfuSessionId) {
-        hostSfuSessionId = data.sfuSessionId;
-      }
-      if (Array.isArray(data.publishedTracks) && data.publishedTracks.length > 0) {
-        publishedTracks = data.publishedTracks.filter((t: any) => Boolean(t?.trackName));
-      }
-      isVideoOn = data.isVideoOn !== false;
-      isMicOn = data.isMicOn !== false;
-    } catch {
-      // Fallback to cached host SFU metadata on transient read errors
     }
 
     if (!hostSfuSessionId || !publishedTracks.length) return false;
@@ -2509,7 +2564,13 @@ class RealtimeSfuStreamingEngine {
           if (audioTrack) tracksToPublish.push({ track: audioTrack, trackName: `${streamId}-audio-${suffix}` });
           if (videoTrack) tracksToPublish.push({ track: videoTrack, trackName: `${streamId}-video-${suffix}` });
 
-          publishedTracks = await this.publishTracksOnSession(sfuSessionId, pc, tracksToPublish, stream);
+          publishedTracks = await this.publishTracksOnSession(
+            sfuSessionId,
+            pc,
+            tracksToPublish,
+            stream,
+            isGuestPublisher
+          );
           if (onPublishedEarly) {
             try {
               onPublishedEarly({ stream, sfuSessionId, publishedTracks });
@@ -2557,6 +2618,7 @@ class RealtimeSfuStreamingEngine {
         facing,
         isVideoOn,
         isMicOn,
+        isGuestPublisher,
         isClosed: false,
         onConnectionStateChange,
         onReconnected,
@@ -2839,6 +2901,7 @@ class RealtimeSfuStreamingEngine {
     streamId: string,
     _hostUser: User,
     options: {
+      parentStreamId?: string;
       sfuSessionId: string;
       publishedTracks: SfuPublishedTrack[];
       isVideoOn?: boolean;
@@ -2971,6 +3034,8 @@ class RealtimeSfuStreamingEngine {
       };
       const viewerSessionObj: ViewerSfuSession = {
         streamId,
+        parentStreamId: options.parentStreamId,
+        isGuestStream: Boolean(options.parentStreamId || streamId.startsWith('lg_')),
         sfuSessionId: viewerSessionId,
         hostSfuSessionId,
         publishedTracks,

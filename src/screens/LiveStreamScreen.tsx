@@ -322,30 +322,25 @@ export const LiveStreamScreen: React.FC = () => {
   const acceptedLiveMsgIdsRef = useRef<Set<string>>(new Set());
   const [showGiftDrawer, setShowGiftDrawer] = useState(false);
   const [showLuckyDrawModal, setShowLuckyDrawModal] = useState(false);
-  const [selectedGift, setSelectedGift] = useState<Gift>(() => publishedCatalogGifts[0] || VIRTUAL_GIFTS[0]);
+  const [selectedGift, setSelectedGift] = useState<Gift | null>(() => publishedCatalogGifts[0] || null);
   const publishedCatalogGiftsRef = useRef<Gift[]>(publishedCatalogGifts);
   // Keep the selected gift synchronized when Admin adds, edits, pauses, or removes gifts live.
   useEffect(() => {
     publishedCatalogGiftsRef.current = publishedCatalogGifts;
-    if (!publishedCatalogGifts.length) return;
-    setSelectedGift((current) => publishedCatalogGifts.find((gift) => gift.id === current.id) || publishedCatalogGifts[0]);
+    if (!publishedCatalogGifts.length) {
+      setSelectedGift(null);
+      return;
+    }
+    setSelectedGift((current) =>
+      (current && publishedCatalogGifts.find((gift) => gift.id === current.id)) ||
+      publishedCatalogGifts[0]
+    );
   }, [publishedCatalogGifts]);
 
-  const [giftPlaybackMode, setGiftPlaybackMode] = useState<GiftPlaybackMode>(() => {
-    try {
-      return localStorage.getItem('alphamate_party_gift_playback_mode') === 'all'
-        ? 'all'
-        : 'sequential';
-    } catch {
-      return 'sequential';
-    }
-  });
-  const giftPlaybackModeRef = useRef<GiftPlaybackMode>(giftPlaybackMode);
-  giftPlaybackModeRef.current = giftPlaybackMode;
-  const getMaxConcurrentLiveGifts = useCallback(
-    () => (giftPlaybackModeRef.current === 'all' ? 3 : 1),
-    []
-  );
+  // Strictly enforce one-by-one sequential gift playback in Live, PK & Multi-Guest
+  // so simultaneous gifts never overlap on screen while scores/coins still credit immediately.
+  const giftPlaybackMode: GiftPlaybackMode = 'sequential';
+  const getMaxConcurrentLiveGifts = useCallback(() => 1, []);
   const [activeGiftAnimations, setActiveGiftAnimations] = useState<ActiveGiftEvent[]>([]);
   const giftQueueRef = useRef<ActiveGiftEvent[]>([]);
   const seenLiveGiftEventIdsRef = useRef<Set<string>>(new Set());
@@ -364,33 +359,8 @@ export const LiveStreamScreen: React.FC = () => {
     lastTapAt: number;
   } | null>(null);
 
-  const handleChangeGiftPlaybackMode = useCallback((nextMode: GiftPlaybackMode) => {
-    giftPlaybackModeRef.current = nextMode;
-    setGiftPlaybackMode(nextMode);
-    try {
-      localStorage.setItem('alphamate_party_gift_playback_mode', nextMode);
-    } catch {
-      // ignore storage errors
-    }
-    if (nextMode === 'all') {
-      setActiveGiftAnimations((current) => {
-        const next = [...current];
-        while (next.length < 3 && giftQueueRef.current.length > 0) {
-          const queued = giftQueueRef.current.shift();
-          if (queued && !next.some((item) => item.id === queued.id)) {
-            const now = Date.now();
-            liveGiftStartedAtRef.current.set(queued.id, now);
-            liveGiftHeartbeatsRef.current.set(queued.id, now);
-            next.push(queued);
-          }
-        }
-        return next;
-      });
-    }
-  }, []);
-
   const enqueueLiveGiftAnimation = useCallback(
-    (incoming: ActiveGiftEvent, options?: { immediate?: boolean }) => {
+    (incoming: ActiveGiftEvent) => {
       // Proactively ensure media is in persistent Device Cache + RAM Blob URL for 0ms playback
       void import('../services/giftMediaCache').then(({ downloadGiftToLocalCache }) => {
         void downloadGiftToLocalCache(incoming.gift);
@@ -400,28 +370,14 @@ export const LiveStreamScreen: React.FC = () => {
         if (current.some((item) => item.id === incoming.id)) return current;
         const maxConcurrent = getMaxConcurrentLiveGifts();
         const now = Date.now();
-        if (options?.immediate) {
-          liveGiftStartedAtRef.current.set(incoming.id, now);
-          liveGiftHeartbeatsRef.current.set(incoming.id, now);
-          const immediateCap = Math.max(maxConcurrent, 2);
-          if (current.length < immediateCap) {
-            return [...current, incoming];
-          }
-          const evicted = current[0];
-          if (evicted) {
-            liveGiftStartedAtRef.current.delete(evicted.id);
-            liveGiftHeartbeatsRef.current.delete(evicted.id);
-            liveGiftDurationMapRef.current.delete(evicted.id);
-          }
-          return [...current.slice(1), incoming];
-        }
         if (current.length < maxConcurrent) {
           liveGiftStartedAtRef.current.set(incoming.id, now);
           liveGiftHeartbeatsRef.current.set(incoming.id, now);
           return [...current, incoming];
         }
+        // Strictly queue behind the currently playing gift (FIFO up to 200 simultaneous gifts)
         if (!giftQueueRef.current.some((item) => item.id === incoming.id)) {
-          giftQueueRef.current = [...giftQueueRef.current, incoming].slice(0, 25);
+          giftQueueRef.current = [...giftQueueRef.current, incoming].slice(0, 200);
         }
         return current;
       });
@@ -1170,6 +1126,7 @@ export const LiveStreamScreen: React.FC = () => {
     trackTick: multiGuestTrackTick,
   } = useMultiGuestRtc({
     enabled: isMultiGuestStageActive && Boolean(activeStream?.id),
+    parentStreamId: activeStream?.id,
     guests: liveGuests,
     currentUserId: myEffectiveUid,
   });
@@ -1228,15 +1185,72 @@ export const LiveStreamScreen: React.FC = () => {
     }
   }, [liveGuests, selectedGuestForHostControl]);
 
+  // Cache WebSocket-delivered Guest RTC metadata so slightly older Firestore snapshots NEVER wipe
+  // a Guest's active sfuSessionId / agoraChannelName / publishedTracks (prevents connect/disconnect churn!)
+  const guestRtcSignalCacheRef = useRef<
+    Map<
+      string,
+      {
+        publishStreamId?: string;
+        rtcEngine?: RtcEngineId;
+        sfuSessionId?: string;
+        agoraChannelName?: string;
+        publishedTracks?: any[];
+        isMicOn?: boolean;
+        isVideoOn?: boolean;
+        sentAtMs: number;
+      }
+    >
+  >(new Map());
+
+  const myActiveGuestRtcAnnounceRef = useRef<(() => void) | null>(null);
+
   // Real-time Firestore subscription to Solo Live Guest slots (slot_0 .. slot_7)
   useEffect(() => {
     const streamId = activeStream?.id;
+    guestRtcSignalCacheRef.current.clear();
     if (!streamId) {
       setLiveGuests([]);
       return;
     }
     const unsub = subscribeToLiveGuests(streamId, (guests) => {
-      setLiveGuests(guests);
+      const presentUids = new Set(guests.map((g) => g.userId));
+      // Prune cache entries for guests who are no longer seated
+      guestRtcSignalCacheRef.current.forEach((_val, cachedUid) => {
+        if (!presentUids.has(cachedUid)) {
+          guestRtcSignalCacheRef.current.delete(cachedUid);
+        }
+      });
+
+      const merged = guests.map((g) => {
+        const cached = guestRtcSignalCacheRef.current.get(g.userId);
+        if (!cached) return g;
+        // Merge cached WebSocket RTC fields whenever Firestore snapshot is missing them or older than WS signal
+        const firestoreHasRtc = Boolean(
+          g.sfuSessionId || g.agoraChannelName || (g.publishedTracks && g.publishedTracks.length > 0)
+        );
+        const wsIsNewer = cached.sentAtMs > (g.updatedAtMs || 0);
+        if (!firestoreHasRtc || wsIsNewer) {
+          return {
+            ...g,
+            ...(cached.publishStreamId ? { publishStreamId: cached.publishStreamId } : {}),
+            ...(cached.rtcEngine ? { rtcEngine: cached.rtcEngine } : {}),
+            ...(cached.sfuSessionId ? { sfuSessionId: cached.sfuSessionId } : {}),
+            ...(cached.agoraChannelName ? { agoraChannelName: cached.agoraChannelName } : {}),
+            ...(cached.publishedTracks && cached.publishedTracks.length > 0
+              ? { publishedTracks: cached.publishedTracks }
+              : {}),
+            ...(wsIsNewer && typeof cached.isMicOn === 'boolean' && !g.hostMicLocked
+              ? { isMicOn: cached.isMicOn }
+              : {}),
+            ...(wsIsNewer && typeof cached.isVideoOn === 'boolean' && !g.hostCameraLocked
+              ? { isVideoOn: cached.isVideoOn }
+              : {}),
+          };
+        }
+        return g;
+      });
+      setLiveGuests(merged);
     });
     return () => unsub();
   }, [activeStream?.id]);
@@ -1412,25 +1426,29 @@ export const LiveStreamScreen: React.FC = () => {
         agoraChannelName: meta.agoraChannelName,
         publishedTracks: meta.publishedTracks,
       };
-      realtimeSocket.sendRoomSignal('live', streamId, {
-        type: 'multi_guest_rtc_ready',
-        userId: myEffectiveUid,
-        slotIndex: slotIdx,
-        publishStreamId,
-        rtcEngine: meta.rtcEngine,
-        sfuSessionId: meta.sfuSessionId,
-        agoraChannelName: meta.agoraChannelName,
-        publishedTracks: meta.publishedTracks,
-        ...(typeof meta.isMicOn === 'boolean' ? { isMicOn: meta.isMicOn } : {}),
-        ...(typeof meta.isVideoOn === 'boolean' ? { isVideoOn: meta.isVideoOn } : {}),
-        sentAtMs: Date.now(),
-      });
+      const sendNow = () => {
+        if (cancelled || !publishedRtcSnapshot?.rtcEngine) return;
+        realtimeSocket.sendRoomSignal('live', streamId, {
+          type: 'multi_guest_rtc_ready',
+          userId: myEffectiveUid,
+          slotIndex: slotIdx,
+          publishStreamId,
+          rtcEngine: publishedRtcSnapshot.rtcEngine,
+          sfuSessionId: publishedRtcSnapshot.sfuSessionId,
+          agoraChannelName: publishedRtcSnapshot.agoraChannelName,
+          publishedTracks: publishedRtcSnapshot.publishedTracks,
+          ...(typeof meta.isMicOn === 'boolean' ? { isMicOn: meta.isMicOn } : {}),
+          ...(typeof meta.isVideoOn === 'boolean' ? { isVideoOn: meta.isVideoOn } : {}),
+          sentAtMs: Date.now(),
+        });
+      };
+      myActiveGuestRtcAnnounceRef.current = sendNow;
+      sendNow();
     };
 
     const startGuestPublisher = async () => {
       try {
-        const preferredGuestEngine =
-          resolvedHostRtcEngineRef.current || activeStream.rtcEngine;
+        const preferredGuestEngine = resolvedHostRtcEngineRef.current;
         const result = await liveRtcRouter.startSoloLiveHost({
           streamId: publishStreamId,
           hostId: myEffectiveUid,
@@ -1553,20 +1571,40 @@ export const LiveStreamScreen: React.FC = () => {
       );
     }, GUEST_HEARTBEAT_INTERVAL_MS);
 
+    const unsubWsGuestReconnect = realtimeSocket.onConnectionChange((status) => {
+      if (!cancelled && status === 'connected' && myActiveGuestRtcAnnounceRef.current) {
+        myActiveGuestRtcAnnounceRef.current();
+      }
+    });
+
     const handleGuestPageHide = () => {
+      realtimeSocket.sendRoomSignal('live', streamId, {
+        type: 'multi_guest_left',
+        userId: myEffectiveUid,
+        slotIndex: slotIdx,
+        sentAtMs: Date.now(),
+      });
       void liveRtcRouter.stopHostBroadcast(publishStreamId, true).catch(() => {});
     };
     window.addEventListener('pagehide', handleGuestPageHide);
 
     return () => {
       cancelled = true;
+      myActiveGuestRtcAnnounceRef.current = null;
+      unsubWsGuestReconnect();
       recoveryTimers.forEach((t) => window.clearTimeout(t));
       window.clearInterval(hbTimer);
       window.removeEventListener('pagehide', handleGuestPageHide);
+      realtimeSocket.sendRoomSignal('live', streamId, {
+        type: 'multi_guest_left',
+        userId: myEffectiveUid,
+        slotIndex: slotIdx,
+        sentAtMs: Date.now(),
+      });
       setMyLocalGuestStream(null);
       void liveRtcRouter.stopHostBroadcast(publishStreamId).catch(() => {});
     };
-  }, [isHost, activeStream?.id, activeStream?.rtcEngine, myGuestPublishId, myGuestSlotIndex, myEffectiveUid]);
+  }, [isHost, activeStream?.id, myGuestPublishId, myGuestSlotIndex, myEffectiveUid]);
 
   // Enforce Server-Backed Host Mic & Camera Locks immediately on local Guest hardware tracks
   const prevHostMicLockedRef = useRef<boolean>(false);
@@ -1721,6 +1759,13 @@ export const LiveStreamScreen: React.FC = () => {
       isMicOn: nextMic,
       sentAtMs: Date.now(),
     });
+    realtimeSocket.sendRoomSignal('live', activeStream.id, {
+      type: 'multi_guest_media_state',
+      userId: myEffectiveUid,
+      slotIndex: myGuestSeat.slotIndex,
+      isMicOn: nextMic,
+      sentAtMs: Date.now(),
+    });
     await updateOwnGuestSeatState(activeStream.id, myGuestSeat.slotIndex, { isMicOn: nextMic }).catch(() => {});
     showToast(nextMic ? 'Guest Mic On 🎙️' : 'Guest Mic Muted 🔇');
   };
@@ -1737,6 +1782,13 @@ export const LiveStreamScreen: React.FC = () => {
     realtimeSocket.sendRoomSignal('live', activeStream.id, {
       type: 'live_media_state',
       scope: 'guest',
+      userId: myEffectiveUid,
+      slotIndex: myGuestSeat.slotIndex,
+      isVideoOn: nextCam,
+      sentAtMs: Date.now(),
+    });
+    realtimeSocket.sendRoomSignal('live', activeStream.id, {
+      type: 'multi_guest_media_state',
       userId: myEffectiveUid,
       slotIndex: myGuestSeat.slotIndex,
       isVideoOn: nextCam,
@@ -1763,6 +1815,12 @@ export const LiveStreamScreen: React.FC = () => {
     if (!activeStream?.id || !myGuestSeat) return;
     const slotIdx = myGuestSeat.slotIndex;
     const pubId = myGuestSeat.publishStreamId;
+    realtimeSocket.sendRoomSignal('live', activeStream.id, {
+      type: 'multi_guest_left',
+      userId: myEffectiveUid,
+      slotIndex: slotIdx,
+      sentAtMs: Date.now(),
+    });
     await removeLiveGuestSlot(activeStream.id, slotIdx);
     await liveRtcRouter.stopHostBroadcast(pubId).catch(() => {});
     setMyLocalGuestStream(null);
@@ -4060,29 +4118,102 @@ export const LiveStreamScreen: React.FC = () => {
         ev.signal.userId
       ) {
         const sig = ev.signal;
+        const targetUid = String(sig.userId);
+        const sentAtMs = Number(sig.sentAtMs || Date.now());
+        const prevCached = guestRtcSignalCacheRef.current.get(targetUid);
+        guestRtcSignalCacheRef.current.set(targetUid, {
+          ...prevCached,
+          ...(sig.publishStreamId ? { publishStreamId: String(sig.publishStreamId) } : {}),
+          ...(sig.rtcEngine === 'agora' || sig.rtcEngine === 'cloudflare_sfu'
+            ? { rtcEngine: sig.rtcEngine }
+            : {}),
+          ...(typeof sig.sfuSessionId === 'string' && sig.sfuSessionId
+            ? { sfuSessionId: sig.sfuSessionId }
+            : {}),
+          ...(typeof sig.agoraChannelName === 'string' && sig.agoraChannelName
+            ? { agoraChannelName: sig.agoraChannelName }
+            : {}),
+          ...(Array.isArray(sig.publishedTracks) && sig.publishedTracks.length > 0
+            ? { publishedTracks: sig.publishedTracks }
+            : {}),
+          ...(typeof sig.isMicOn === 'boolean' ? { isMicOn: sig.isMicOn } : {}),
+          ...(typeof sig.isVideoOn === 'boolean' ? { isVideoOn: sig.isVideoOn } : {}),
+          sentAtMs: Math.max(sentAtMs, prevCached?.sentAtMs || 0),
+        });
         setLiveGuests((prev) =>
           prev.map((g) => {
-            if (g.userId !== sig.userId) return g;
+            if (g.userId !== targetUid) return g;
             return {
               ...g,
               ...(sig.publishStreamId ? { publishStreamId: String(sig.publishStreamId) } : {}),
               ...(sig.rtcEngine === 'agora' || sig.rtcEngine === 'cloudflare_sfu'
                 ? { rtcEngine: sig.rtcEngine }
                 : {}),
-              ...(typeof sig.sfuSessionId === 'string' ? { sfuSessionId: sig.sfuSessionId } : {}),
-              ...(typeof sig.agoraChannelName === 'string'
+              ...(typeof sig.sfuSessionId === 'string' && sig.sfuSessionId
+                ? { sfuSessionId: sig.sfuSessionId }
+                : {}),
+              ...(typeof sig.agoraChannelName === 'string' && sig.agoraChannelName
                 ? { agoraChannelName: sig.agoraChannelName }
                 : {}),
-              ...(Array.isArray(sig.publishedTracks) ? { publishedTracks: sig.publishedTracks } : {}),
+              ...(Array.isArray(sig.publishedTracks) && sig.publishedTracks.length > 0
+                ? { publishedTracks: sig.publishedTracks }
+                : {}),
               ...(typeof sig.isMicOn === 'boolean' && !g.hostMicLocked ? { isMicOn: sig.isMicOn } : {}),
               ...(typeof sig.isVideoOn === 'boolean' && !g.hostCameraLocked
                 ? { isVideoOn: sig.isVideoOn }
                 : {}),
               connectionStatus: 'connected',
-              updatedAtMs: Date.now(),
+              updatedAtMs: Math.max(sentAtMs, g.updatedAtMs || 0),
             };
           })
         );
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
+        ev.signal?.type === 'multi_guest_media_state' &&
+        ev.signal.userId
+      ) {
+        const sig = ev.signal;
+        const targetUid = String(sig.userId);
+        const sentAtMs = Number(sig.sentAtMs || Date.now());
+        const prevCached = guestRtcSignalCacheRef.current.get(targetUid);
+        if (prevCached) {
+          guestRtcSignalCacheRef.current.set(targetUid, {
+            ...prevCached,
+            ...(typeof sig.isMicOn === 'boolean' ? { isMicOn: sig.isMicOn } : {}),
+            ...(typeof sig.isVideoOn === 'boolean' ? { isVideoOn: sig.isVideoOn } : {}),
+            sentAtMs: Math.max(sentAtMs, prevCached.sentAtMs),
+          });
+        }
+        setLiveGuests((prev) =>
+          prev.map((g) => {
+            if (g.userId !== targetUid) return g;
+            return {
+              ...g,
+              ...(typeof sig.isMicOn === 'boolean' && !g.hostMicLocked ? { isMicOn: sig.isMicOn } : {}),
+              ...(typeof sig.isVideoOn === 'boolean' && !g.hostCameraLocked
+                ? { isVideoOn: sig.isVideoOn }
+                : {}),
+              updatedAtMs: Math.max(sentAtMs, g.updatedAtMs || 0),
+            };
+          })
+        );
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
+        ev.signal?.type === 'multi_guest_left' &&
+        ev.signal.userId
+      ) {
+        guestRtcSignalCacheRef.current.delete(String(ev.signal.userId));
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
+        ev.signal?.type === 'multi_guest_rtc_sync_request'
+      ) {
+        // If we are an active local Guest publisher, immediately re-announce our live RTC metadata
+        if (myActiveGuestRtcAnnounceRef.current) {
+          myActiveGuestRtcAnnounceRef.current();
+        }
       } else if (
         ev.type === 'room:signal' &&
         ev.roomId === streamId &&
@@ -5290,6 +5421,10 @@ export const LiveStreamScreen: React.FC = () => {
   const handleSendSelectedGift = (customMultiplier?: number, overrideGift?: Gift) => {
     if (!activeStream?.id) return;
     const giftToSend = overrideGift || selectedGift;
+    if (!giftToSend) {
+      showToast('No gifts are available right now.');
+      return;
+    }
     const qty = customMultiplier || giftQuantityMultiplier;
     const unitCost = giftToSend.costInCoins ?? giftToSend.coins;
 
@@ -5422,22 +5557,19 @@ export const LiveStreamScreen: React.FC = () => {
       });
     });
 
-    // Trigger Scoped Gift Banner / Animation IMMEDIATELY (0ms queue wait) when sender presses Send
-    enqueueLiveGiftAnimation(
-      {
-        id: giftEventId,
-        gift: hydratedGiftToSend,
-        senderName: currentUser.displayName,
-        senderAvatar: currentUser.avatar,
-        senderVipTier: currentUser.vipTier ?? 0,
-        recipientName,
-        comboCount: nextCombo,
-        quantity: qty * succeededTargets.length,
-        timestamp: now,
-        streamId: activeStream.id,
-      },
-      { immediate: true }
-    );
+    // Enqueue Gift Animation strictly one-by-one (starts immediately if idle, otherwise plays next in FIFO order)
+    enqueueLiveGiftAnimation({
+      id: giftEventId,
+      gift: hydratedGiftToSend,
+      senderName: currentUser.displayName,
+      senderAvatar: currentUser.avatar,
+      senderVipTier: currentUser.vipTier ?? 0,
+      recipientName,
+      comboCount: nextCombo,
+      quantity: qty * succeededTargets.length,
+      timestamp: now,
+      streamId: activeStream.id,
+    });
 
     const giftChatText = `sent ${giftToSend.name} ${qty > 1 ? `x${qty} ` : ''}to ${recipientName}! ${giftToSend.icon} (+${totalActualCoins.toLocaleString()} 💰)${
       nextCombo > 1 ? ` [Combo x${nextCombo} 🔥]` : ''
@@ -7951,7 +8083,6 @@ export const LiveStreamScreen: React.FC = () => {
         onToggleSelectAll={isMultiGuestStageActive ? handleToggleSelectAllGiftRecipients : undefined}
         quantityMultiplier={giftQuantityMultiplier}
         playbackMode={giftPlaybackMode}
-        onChangePlaybackMode={handleChangeGiftPlaybackMode}
         onSelectGift={setSelectedGift}
         onSelectQuantity={setGiftQuantityMultiplier}
         onSend={(opts) => {

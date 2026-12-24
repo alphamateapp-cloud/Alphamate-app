@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { useApp } from '../context/AppContext';
 import { PullToRefresh } from '../components/common/PullToRefresh';
-import { safeImageSrc } from '../utils/imageHd';
+import { DEFAULT_AVATAR_URL, handleAvatarImgError, safeImageSrc } from '../utils/imageHd';
 import {
   ArrowLeft,
   Bell,
@@ -514,8 +514,10 @@ export const NotificationsScreen: React.FC = () => {
                     {safeImageSrc(n.senderAvatar) && !isAdmin ? (
                       <div className="relative shrink-0">
                         <img
-                          src={safeImageSrc(n.senderAvatar)}
-                          alt={n.senderName || 'User'}
+                          src={safeImageSrc(n.senderAvatar, DEFAULT_AVATAR_URL)}
+                          alt=""
+                          referrerPolicy="no-referrer"
+                          onError={(e) => handleAvatarImgError(e)}
                           className="w-10 h-10 rounded-full object-cover border border-[#A855F7]/40"
                         />
                         <div className="absolute -bottom-1 -right-1 w-5 h-5 rounded-full bg-[#1B1033] border border-white/15 flex items-center justify-center">

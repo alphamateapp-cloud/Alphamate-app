@@ -2163,7 +2163,6 @@ export const FeatureManagementModule: React.FC<{
     { key: 'giftStore', label: 'In-App Store', desc: 'Enable frames, rides, and cosmetic store' },
     { key: 'giftAnimations', label: 'Gift Animations', desc: 'Play WebM, SVG, and MP4 gift animations in rooms' },
     { key: 'agencySystem', label: 'Agency System', desc: 'Enable host agencies and recruitment center' },
-    { key: 'dailyRewards', label: 'Daily Rewards', desc: 'Enable daily login check-in and tasks' },
     { key: 'leaderboards', label: 'Rankings & Leaderboards', desc: 'Show live wealth, charm, and star charts' },
     { key: 'voiceChat', label: 'Real-Time Voice Engine', desc: 'Enable microphone & voice seat audio' },
   ];

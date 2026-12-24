@@ -120,6 +120,7 @@ export const UserProfileScreen: React.FC = () => {
     hostAgencyMembership,
     followingUserIds,
     followerUserIds,
+    openSearchWithTab,
   } = useApp();
 
   const liveFollowingCount = Math.max(followingUserIds.length, 0);
@@ -984,7 +985,7 @@ export const UserProfileScreen: React.FC = () => {
               ========================================================================= */}
           <div className="grid grid-cols-5 gap-1 mt-4 pt-4 border-t border-[#A855F7]/20 text-center">
             <button
-              onClick={() => setCurrentScreen('search')}
+              onClick={() => openSearchWithTab('following')}
               className="p-1 rounded-xl hover:bg-white/5 transition-colors cursor-pointer"
             >
               <div className="text-sm sm:text-base font-black text-white tabular-nums">
@@ -996,7 +997,7 @@ export const UserProfileScreen: React.FC = () => {
             </button>
 
             <button
-              onClick={() => setCurrentScreen('search')}
+              onClick={() => openSearchWithTab('followers')}
               className="p-1 rounded-xl hover:bg-white/5 transition-colors cursor-pointer"
             >
               <div className="text-sm sm:text-base font-black text-white tabular-nums">
@@ -1008,7 +1009,7 @@ export const UserProfileScreen: React.FC = () => {
             </button>
 
             <button
-              onClick={() => setCurrentScreen('search')}
+              onClick={() => openSearchWithTab('friends')}
               className="p-1 rounded-xl hover:bg-white/5 transition-colors cursor-pointer"
             >
               <div className="text-sm sm:text-base font-black text-emerald-300 tabular-nums">

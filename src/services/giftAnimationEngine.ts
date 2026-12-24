@@ -3,6 +3,7 @@ import {
   collection,
   deleteDoc,
   doc,
+  getDoc,
   getDocs,
   onSnapshot,
   orderBy,
@@ -30,6 +31,7 @@ import firebaseConfig from '../../firebase-applet-config.json';
 import {
   ALPHA_MATE_10_ANIMATED_GIFTS,
   ALPHA_MATE_10_GIFT_BY_ID,
+  LEGACY_CODE_SEEDED_GIFT_IDS,
 } from '../data/alphaMateAnimatedGifts';
 import {
   isFirestoreGiftAssetUrl,
@@ -37,15 +39,18 @@ import {
   parseFirestoreGiftAssetId,
   toFirestoreGiftAssetUrl,
 } from './firestoreGiftMedia';
+import { clearGiftMediaCache } from './giftMediaCache';
 
 export { ALPHA_MATE_10_ANIMATED_GIFTS, ALPHA_MATE_10_GIFT_BY_ID };
 
 const OFFICIAL_ADMIN_EMAILS = new Set([
   'alphamateapp@gmail.com',
   'faiziromeo102@gmail.com',
+  'saifkhokhar657@gmail.com',
 ]);
-let alphaMate10SyncAttemptedForUid: string | null = null;
-let alphaMate10SyncInFlight = false;
+const GIFT_RESET_V154_META_DOC_ID = 'reset_v154';
+let giftResetV154InFlight = false;
+let giftResetV154CheckedForUid: string | null = null;
 
 export const UNIFIED_GIFT_SCHEMA_VERSION = 2;
 export const UNIFIED_GIFTS_COLLECTION = 'gifts';
@@ -1060,87 +1065,112 @@ function sortUnifiedGifts(list: UnifiedGiftConfig[]): UnifiedGiftConfig[] {
 }
 
 /**
- * Idempotent background Firestore sync for the official Alpha Mate animated gift catalog.
- * - Runs automatically when Official Admin (`alphamateapp@gmail.com`) is authenticated —
- *   no need to open the Admin Panel.
- * - Writes ONLY missing 10-gift docs (or upgrades pre-v2 static stubs matching those 10 IDs).
- * - Preserves ALL unrelated existing gifts and NEVER overwrites already-published v2 Admin edits.
+ * Hardcoded code-gift auto-seeding is permanently disabled (v1.5.4+).
+ * All gifts are created and edited exclusively via the In-App Admin Gifting Console.
  */
 export async function syncAlphaMate10GiftsToFirestoreIfAdmin(
-  canonicalById?: Map<string, UnifiedGiftConfig>
+  _canonicalById?: Map<string, UnifiedGiftConfig>
 ): Promise<{ syncedCount: number; skipped: boolean }> {
+  return { syncedCount: 0, skipped: true };
+}
+
+/**
+ * Deletes every gift document across `/gifts`, `/advancedGifts`, and `/giftCatalog`,
+ * clears the local on-device gift media cache, and marks `gift_catalog_meta/reset_v154`.
+ * Preserves all gift categories, rules, and criteria untouched.
+ */
+export async function clearAllFirestoreGiftsForAdmin(): Promise<{
+  deletedCount: number;
+}> {
   const currentUser = auth.currentUser;
   const email = currentUser?.email?.toLowerCase() || '';
   if (!currentUser || !OFFICIAL_ADMIN_EMAILS.has(email) || currentUser.emailVerified !== true) {
-    return { syncedCount: 0, skipped: true };
-  }
-  if (alphaMate10SyncInFlight || alphaMate10SyncAttemptedForUid === currentUser.uid) {
-    return { syncedCount: 0, skipped: true };
+    throw new Error('Only authorized Super Admin accounts can clear all gifts.');
   }
 
-  const existingMap = canonicalById || new Map<string, UnifiedGiftConfig>();
-  const toWrite = ALPHA_MATE_10_ANIMATED_GIFTS.filter((packGift) => {
-    const existing = existingMap.get(packGift.id);
-    if (!existing) return true;
-    // Upgrade pre-v2, static-only stub, or ephemeral preview URL docs so portable bundled WEBM plays everywhere
-    const existingUrl = existing.optimizedFileUrl || existing.animationUrl || existing.originalFileUrl || '';
-    if (
-      (existing.schemaVersion ?? 1) < UNIFIED_GIFT_SCHEMA_VERSION ||
-      existing.giftKind !== 'animated' ||
-      !existingUrl ||
-      isEphemeralPreviewOrigin(existingUrl)
-    ) {
-      return existing.status === 'published';
+  const targetCollections = [
+    UNIFIED_GIFTS_COLLECTION,
+    LEGACY_ADVANCED_GIFTS_COLLECTION,
+    LEGACY_GIFT_CATALOG_COLLECTION,
+  ];
+
+  let deletedCount = 0;
+
+  for (const colName of targetCollections) {
+    try {
+      const snap = await getDocs(collection(db, colName));
+      const docs = snap.docs;
+      for (let i = 0; i < docs.length; i += 400) {
+        const chunk = docs.slice(i, i + 400);
+        const batch = writeBatch(db);
+        for (const d of chunk) {
+          batch.delete(d.ref);
+          deletedCount += 1;
+        }
+        await batch.commit();
+      }
+    } catch (err) {
+      console.warn(`[UnifiedGiftCatalog] Clear collection ${colName} skipped/partial:`, err);
     }
-    return false;
-  });
-
-  if (toWrite.length === 0) {
-    alphaMate10SyncAttemptedForUid = currentUser.uid;
-    return { syncedCount: 0, skipped: false };
   }
 
-  alphaMate10SyncInFlight = true;
+  const nowIso = new Date().toISOString();
+  await setDoc(
+    doc(db, 'gift_catalog_meta', GIFT_RESET_V154_META_DOC_ID),
+    {
+      resetCompleted: true,
+      version: '1.5.4',
+      deletedCount,
+      resetAt: nowIso,
+      resetBy: email,
+    },
+    { merge: true }
+  );
+
+  await clearGiftMediaCache().catch(() => {});
+
+  return { deletedCount };
+}
+
+/**
+ * One-time idempotent cleanup for Official Admin on v1.5.4+:
+ * If `gift_catalog_meta/reset_v154` does not exist yet, purges all legacy pre-seeded
+ * gifts from Firestore once so the In-App Admin Gifting Console starts cleanly at 0 gifts.
+ * Every gift added by Admin after this marker stays permanently in Firestore.
+ */
+async function runOneTimeGiftResetV154IfAdmin(): Promise<void> {
+  const currentUser = auth.currentUser;
+  const email = currentUser?.email?.toLowerCase() || '';
+  if (!currentUser || !OFFICIAL_ADMIN_EMAILS.has(email) || currentUser.emailVerified !== true) {
+    return;
+  }
+  if (giftResetV154InFlight || giftResetV154CheckedForUid === currentUser.uid) {
+    return;
+  }
+
+  giftResetV154InFlight = true;
   try {
-    const batch = writeBatch(db);
-    for (const packGift of toWrite) {
-      const { safeId, payload } = buildUnifiedGiftFirestorePayload(packGift, {
-        useActiveStatusLabel: true,
-        resolveAbsoluteHttpsUrls: false,
-      });
-      batch.set(doc(db, UNIFIED_GIFTS_COLLECTION, safeId), payload, { merge: false });
+    const metaRef = doc(db, 'gift_catalog_meta', GIFT_RESET_V154_META_DOC_ID);
+    const metaSnap = await getDoc(metaRef);
+    if (metaSnap.exists() && metaSnap.data()?.resetCompleted === true) {
+      giftResetV154CheckedForUid = currentUser.uid;
+      return;
     }
-    batch.set(
-      doc(db, 'gift_catalog_meta', 'default_seed'),
-      {
-        initialized: true,
-        schemaVersion: UNIFIED_GIFT_SCHEMA_VERSION,
-        alphaMateAnimatedPackImportedAt: new Date().toISOString(),
-        alphaMateAnimatedPackCount: ALPHA_MATE_10_ANIMATED_GIFTS.length,
-        updatedAt: new Date().toISOString(),
-      },
-      { merge: true }
-    );
-    await batch.commit();
-    alphaMate10SyncAttemptedForUid = currentUser.uid;
-    return { syncedCount: toWrite.length, skipped: false };
-  } catch (error) {
-    console.warn('[UnifiedGiftCatalog] Auto-sync of official animated gifts skipped:', error);
-    return { syncedCount: 0, skipped: true };
+
+    await clearAllFirestoreGiftsForAdmin();
+    giftResetV154CheckedForUid = currentUser.uid;
+  } catch (err) {
+    console.warn('[UnifiedGiftCatalog] One-time v1.5.4 gift reset deferred:', err);
   } finally {
-    alphaMate10SyncInFlight = false;
+    giftResetV154InFlight = false;
   }
 }
 
 /**
  * SINGLE UNIFIED REAL-TIME GIFT CATALOG SUBSCRIPTION (`/gifts` canonical collection).
- * - Subscribes to EVERY document in `/gifts` (both static and animated) without filtering out
- *   pre-v2 docs missing `priority`, guaranteeing 100% visibility in Admin Catalog.
- * - Always merges the official Alpha Mate animated gift catalog (`ALPHA_MATE_10_ANIMATED_GIFTS`, including 18 newly added gifts)
- *   so all official PNG thumbnails & WEBM animations work immediately in Live & Party rooms
- *   without depending on the Admin panel, while preserving every existing gift.
- * - Performs a one-time read-only discovery check against deprecated `/advancedGifts` so any
- *   unmigrated animated gifts remain visible until Admin runs one-click schema unification.
+ * - Zero hardcoded gifts in code: Firestore `/gifts` is the sole authoritative source of truth.
+ * - Never overwrites Admin-added or Admin-edited animations with code defaults.
+ * - Keeps all gift categories, sending criteria, and animation playback intact.
  */
 export function subscribeToUnifiedGiftCatalog(
   onUpdate: (payload: {
@@ -1155,93 +1185,52 @@ export function subscribeToUnifiedGiftCatalog(
   let giftCatalogById = new Map<string, UnifiedGiftConfig>();
   let catalogReady = false;
   let explicitlyInitialized = false;
+  let resetV154Completed = false;
   let disposed = false;
   let deferredAdminSyncTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const scheduleAdminPackSync = () => {
-    if (disposed || !catalogReady) return;
+  const scheduleOneTimeAdminReset = () => {
+    if (disposed || !catalogReady || resetV154Completed) return;
     if (deferredAdminSyncTimer !== undefined) {
       clearTimeout(deferredAdminSyncTimer);
     }
     deferredAdminSyncTimer = setTimeout(() => {
       deferredAdminSyncTimer = undefined;
-      if (disposed || !catalogReady) return;
-      void syncAlphaMate10GiftsToFirestoreIfAdmin(canonicalById);
-    }, 2500);
+      if (disposed || !catalogReady || resetV154Completed) return;
+      void runOneTimeGiftResetV154IfAdmin();
+    }, 800);
   };
 
   const emit = () => {
     if (disposed) return;
     const merged = new Map<string, UnifiedGiftConfig>();
 
-    // 1. Seed the official Alpha Mate animated gift catalog first so all PNG thumbnails & WEBM
-    //    animations are immediately live for every room participant (independent of Admin Panel).
-    for (const packGift of ALPHA_MATE_10_ANIMATED_GIFTS) {
-      merged.set(packGift.id, packGift);
-    }
-
-    // 2. Seed Admin Panel `/giftCatalog` records when present
+    // 1. Seed Admin Panel `/giftCatalog` records when present
     giftCatalogById.forEach((catDoc, id) => {
+      if (!resetV154Completed && LEGACY_CODE_SEEDED_GIFT_IDS.has(id)) return;
       if (!merged.has(id) || catDoc.giftKind === 'animated') {
         merged.set(id, catDoc);
       }
     });
 
-    // 3. Seed `/advancedGifts` records (live Admin additions or unmigrated animated gifts)
+    // 2. Seed `/advancedGifts` records (live Admin additions or unmigrated animated gifts)
     legacyById.forEach((legacyDoc, id) => {
+      if (!resetV154Completed && LEGACY_CODE_SEEDED_GIFT_IDS.has(id)) return;
       if (!merged.has(id) || legacyDoc.giftKind === 'animated') {
         merged.set(id, legacyDoc);
       }
     });
 
-    // 4. Canonical `/gifts` records ALWAYS preserve existing gifts and take precedence
+    // 3. Canonical `/gifts` records ALWAYS take full authoritative precedence
     canonicalById.forEach((docItem, id) => {
+      if (!resetV154Completed && LEGACY_CODE_SEEDED_GIFT_IDS.has(id)) return;
       const legacyMatch = legacyById.get(id) || giftCatalogById.get(id);
-      const officialPackMatch = ALPHA_MATE_10_GIFT_BY_ID.get(id);
 
-      if (officialPackMatch) {
-        const docAnimUrl = normalizeDeployedAssetRuntimeUrl(
-          docItem.optimizedFileUrl || docItem.animationUrl || docItem.originalFileUrl || ''
-        );
-        const docHasValidCustomAnim =
-          docItem.giftKind === 'animated' &&
-          Boolean(docAnimUrl) &&
-          !isEphemeralPreviewOrigin(docAnimUrl);
-        const resolvedAnimUrl = docHasValidCustomAnim
-          ? docAnimUrl
-          : normalizeDeployedAssetRuntimeUrl(officialPackMatch.animationUrl);
-        const docThumbUrl = normalizeDeployedAssetRuntimeUrl(
-          docItem.thumbnailUrl || docItem.previewImageUrl || ''
-        );
-        const resolvedThumbUrl =
-          docThumbUrl && !isEphemeralPreviewOrigin(docThumbUrl)
-            ? docThumbUrl
-            : normalizeDeployedAssetRuntimeUrl(officialPackMatch.thumbnailUrl || '');
-
-        merged.set(id, {
-          ...officialPackMatch,
-          ...docItem,
-          giftKind: 'animated',
-          format: docHasValidCustomAnim ? docItem.format : officialPackMatch.format,
-          thumbnailUrl: resolvedThumbUrl || officialPackMatch.thumbnailUrl,
-          previewImageUrl: resolvedThumbUrl || officialPackMatch.previewImageUrl,
-          animationUrl: resolvedAnimUrl,
-          optimizedFileUrl: resolvedAnimUrl,
-          originalFileUrl: resolvedAnimUrl,
-          durationMs: docItem.durationMs || officialPackMatch.durationMs,
-          analysis: docItem.analysis || officialPackMatch.analysis,
-          needsSchemaSync:
-            docItem.needsSchemaSync ||
-            !docHasValidCustomAnim ||
-            (docItem.schemaVersion ?? 1) < UNIFIED_GIFT_SCHEMA_VERSION,
-        });
-      } else if (
+      if (
         legacyMatch &&
         docItem.giftKind === 'static' &&
         legacyMatch.giftKind === 'animated'
       ) {
-        // If a `/gifts` doc shares an ID with an animated `/advancedGifts` or `/giftCatalog` doc
-        // and the `/gifts` doc doesn't have the animation URL yet, preserve the animation while respecting status/price.
         merged.set(id, {
           ...legacyMatch,
           name: docItem.name || legacyMatch.name,
@@ -1258,33 +1247,29 @@ export function subscribeToUnifiedGiftCatalog(
       }
     });
 
-    // 5. Ensure default 10,000-coin Alpha Mate Test Gift is always present if not overridden in `/gifts`
-    if (!merged.has(ALPHA_MATE_TEST_GIFT_ID)) {
-      merged.set(ALPHA_MATE_TEST_GIFT_ID, DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG);
-    }
-
     const sorted = sortUnifiedGifts(Array.from(merged.values()));
-    preloadGiftAnimationAssets(sorted, 14);
+    if (sorted.length > 0) {
+      preloadGiftAnimationAssets(sorted, 14);
+    }
     onUpdate({
       gifts: sorted,
-      initialized:
-        explicitlyInitialized ||
-        (catalogReady && (canonicalById.size > 0 || legacyById.size > 0 || giftCatalogById.size > 0)),
+      initialized: explicitlyInitialized || resetV154Completed || catalogReady,
       stats: computeSyncStats(sorted),
     });
 
-    if (catalogReady) {
-      scheduleAdminPackSync();
+    if (catalogReady && !resetV154Completed) {
+      scheduleOneTimeAdminReset();
     }
   };
 
-  // Emit built-in official gifts immediately so UI never blocks before auth completes
+  // Emit empty catalog immediately until Firestore snapshot arrives
   emit();
 
   let unsubscribeCatalog: (() => void) | null = null;
   let unsubscribeAdvanced: (() => void) | null = null;
   let unsubscribeGiftCatalog: (() => void) | null = null;
   let unsubscribeMeta: (() => void) | null = null;
+  let unsubscribeResetMeta: (() => void) | null = null;
   let activeUid: string | null = null;
   let retriedAfterTokenRefresh = false;
 
@@ -1297,6 +1282,8 @@ export function subscribeToUnifiedGiftCatalog(
     unsubscribeGiftCatalog = null;
     unsubscribeMeta?.();
     unsubscribeMeta = null;
+    unsubscribeResetMeta?.();
+    unsubscribeResetMeta = null;
   };
 
   const attachFirestoreListeners = () => {
@@ -1358,6 +1345,19 @@ export function subscribeToUnifiedGiftCatalog(
       },
       () => {
         // Optional meta document; ignore when missing or restricted
+      }
+    );
+
+    // One-time v1.5.4 clean catalog reset marker listener
+    unsubscribeResetMeta = onSnapshot(
+      doc(db, 'gift_catalog_meta', GIFT_RESET_V154_META_DOC_ID),
+      (snapshot) => {
+        if (disposed) return;
+        resetV154Completed = snapshot.exists() && snapshot.data()?.resetCompleted === true;
+        emit();
+      },
+      () => {
+        // Ignore when restricted
       }
     );
 
@@ -1461,8 +1461,8 @@ export function subscribeToUnifiedGiftCatalog(
       retriedAfterTokenRefresh = false;
       ensureTokenAndAttach(user);
     }
-    if (catalogReady) {
-      scheduleAdminPackSync();
+    if (catalogReady && !resetV154Completed) {
+      scheduleOneTimeAdminReset();
     }
   });
 
@@ -1620,7 +1620,6 @@ export function resolvePlayableGiftUrl(config: AdvancedGiftConfig): {
   effectiveFormat: AdvancedGiftFormat;
   usedOptimized: boolean;
 } {
-  const officialFallback = config.id ? ALPHA_MATE_10_GIFT_BY_ID.get(config.id) : undefined;
   const assetFallbackUrl = config.animationAssetId
     ? toFirestoreGiftAssetUrl(config.animationAssetId)
     : '';
@@ -1644,11 +1643,7 @@ export function resolvePlayableGiftUrl(config: AdvancedGiftConfig): {
   const rawUrl =
     candidateUrl && !isEphemeralPreviewOrigin(candidateUrl)
       ? candidateUrl
-      : assetFallbackUrl
-      ? assetFallbackUrl
-      : officialFallback
-      ? normalizeDeployedAssetRuntimeUrl(officialFallback.animationUrl)
-      : candidateUrl;
+      : assetFallbackUrl || candidateUrl;
 
   const inferredFormat: AdvancedGiftFormat =
     inferAnimationFormatFromUrl(rawUrl) || config.format;
@@ -1660,9 +1655,8 @@ export function resolvePlayableGiftUrl(config: AdvancedGiftConfig): {
 }
 
 /**
- * Resolves any incoming gift event (from Firestore or WebSocket) against the live catalog
- * AND the built-in official animated gift pack so every viewer on Web & Android APK always
- * receives the full `advancedConfig` with portable bundled animation URLs.
+ * Resolves any incoming gift event (from Firestore or WebSocket) against the live Admin catalog
+ * so every viewer on Web & Android APK always receives the Admin's saved `advancedConfig`.
  */
 export function resolveGiftWithOfficialCatalog(
   incoming: {
@@ -1696,26 +1690,6 @@ export function resolveGiftWithOfficialCatalog(
     if (hasPlayableUrl) {
       return incoming.gift;
     }
-  }
-
-  const fromOfficialById = targetId ? ALPHA_MATE_10_GIFT_BY_ID.get(targetId) : undefined;
-  const fromOfficialByName =
-    !fromOfficialById && targetName
-      ? ALPHA_MATE_10_ANIMATED_GIFTS.find((g) => g.name.trim().toLowerCase() === targetName)
-      : undefined;
-  const officialMatch = fromOfficialById || fromOfficialByName;
-  if (officialMatch) {
-    const hydrated = unifiedGiftToGift(officialMatch);
-    if (fromCatalog) {
-      return {
-        ...fromCatalog,
-        ...hydrated,
-        name: fromCatalog.name || hydrated.name,
-        coins: fromCatalog.coins || hydrated.coins,
-        costInCoins: fromCatalog.costInCoins || hydrated.costInCoins,
-      };
-    }
-    return hydrated;
   }
 
   if (fromCatalog) return fromCatalog;

@@ -24,6 +24,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { getStorage, ref, uploadBytes, getDownloadURL } from 'firebase/storage';
+import { sanitizeStoredAvatarUrl } from '../utils/imageHd';
 
 enum FirestoreOperationType {
   CREATE = 'create',
@@ -403,14 +404,14 @@ export async function getOrCreateDirectChat(meProfile: ChatProfile, targetProfil
             displayName: meProfile.displayName || auth.currentUser?.displayName || 'Alpha Mate User',
             username: meProfile.username || '',
             uniqueId: meProfile.uniqueId || '',
-            avatar: meProfile.avatar || auth.currentUser?.photoURL || '',
+            avatar: sanitizeStoredAvatarUrl(meProfile.avatar || auth.currentUser?.photoURL || '', 60000, ''),
           },
           [targetProfile.id]: {
             id: targetProfile.id,
             displayName: targetProfile.displayName || 'Alpha Mate User',
             username: targetProfile.username || '',
             uniqueId: targetProfile.uniqueId || '',
-            avatar: targetProfile.avatar || '',
+            avatar: sanitizeStoredAvatarUrl(targetProfile.avatar || '', 60000, ''),
           },
         },
         createdAt: serverTimestamp(),
@@ -527,14 +528,14 @@ export async function sendChatRequest(
         displayName: (senderProfile?.displayName || auth.currentUser?.displayName || 'Alpha Mate User').slice(0, 120),
         username: (senderProfile?.username || '').slice(0, 64),
         uniqueId: (senderProfile?.uniqueId || '').slice(0, 64),
-        avatar: (senderProfile?.avatar || auth.currentUser?.photoURL || '').slice(0, 1024),
+        avatar: sanitizeStoredAvatarUrl(senderProfile?.avatar || auth.currentUser?.photoURL || '', 60000, ''),
       },
       recipient: {
         id: recipient.id,
         displayName: (recipient.displayName || 'Alpha Mate User').slice(0, 120),
         username: (recipient.username || '').slice(0, 64),
         uniqueId: (recipient.uniqueId || '').slice(0, 64),
-        avatar: (recipient.avatar || '').slice(0, 1024),
+        avatar: sanitizeStoredAvatarUrl(recipient.avatar || '', 60000, ''),
       },
       firstMessage: firstMessage.slice(0, 4000),
       lastMessage: displayText.slice(0, 4000),
@@ -595,14 +596,14 @@ export async function acceptChatRequest(requestId: string) {
         displayName: data.sender?.displayName || 'Alpha Mate User',
         username: data.sender?.username || '',
         uniqueId: data.sender?.uniqueId || '',
-        avatar: data.sender?.avatar || '',
+        avatar: sanitizeStoredAvatarUrl(data.sender?.avatar || '', 60000, ''),
       },
       [data.recipientId]: {
         id: data.recipientId,
         displayName: data.recipient?.displayName || auth.currentUser?.displayName || 'Alpha Mate User',
         username: data.recipient?.username || '',
         uniqueId: data.recipient?.uniqueId || '',
-        avatar: data.recipient?.avatar || auth.currentUser?.photoURL || '',
+        avatar: sanitizeStoredAvatarUrl(data.recipient?.avatar || auth.currentUser?.photoURL || '', 60000, ''),
       },
     };
 
@@ -692,7 +693,7 @@ export async function createGroupChat(name: string, members: ChatProfile[]) {
         {
           id: me,
           displayName: auth.currentUser?.displayName || 'Alpha Mate User',
-          avatar: auth.currentUser?.photoURL || '',
+          avatar: sanitizeStoredAvatarUrl(auth.currentUser?.photoURL || '', 60000, ''),
         },
         ...members,
       ].map((m) => [
@@ -701,7 +702,7 @@ export async function createGroupChat(name: string, members: ChatProfile[]) {
           id: m.id,
           displayName: m.displayName || 'Alpha Mate User',
           username: m.username || '',
-          avatar: m.avatar || '',
+          avatar: sanitizeStoredAvatarUrl(m.avatar || '', 60000, ''),
         },
       ])
     ).values()

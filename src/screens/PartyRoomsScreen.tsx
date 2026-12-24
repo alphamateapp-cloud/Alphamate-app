@@ -396,13 +396,19 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
   // Modals & Drawers
   const [showGiftDrawer, setShowGiftDrawer] = useState(false);
-  const [selectedGift, setSelectedGift] = useState<Gift>(() => publishedCatalogGifts[0] || VIRTUAL_GIFTS[0]);
+  const [selectedGift, setSelectedGift] = useState<Gift | null>(() => publishedCatalogGifts[0] || null);
   const publishedCatalogGiftsRef = useRef<Gift[]>(publishedCatalogGifts);
   // Keep the selected gift synchronized when Admin adds, edits, pauses, or removes gifts live.
   useEffect(() => {
     publishedCatalogGiftsRef.current = publishedCatalogGifts;
-    if (!publishedCatalogGifts.length) return;
-    setSelectedGift((current) => publishedCatalogGifts.find((gift) => gift.id === current.id) || publishedCatalogGifts[0]);
+    if (!publishedCatalogGifts.length) {
+      setSelectedGift(null);
+      return;
+    }
+    setSelectedGift((current) =>
+      (current && publishedCatalogGifts.find((gift) => gift.id === current.id)) ||
+      publishedCatalogGifts[0]
+    );
   }, [publishedCatalogGifts]);
   const [giftRecipientUser, setGiftRecipientUser] = useState<User | null>(null);
   const [selectedGiftRecipientIds, setSelectedGiftRecipientIds] = useState<string[]>([]);
@@ -1061,7 +1067,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         return [...current, incoming];
       }
       if (!partyGiftQueueRef.current.some((item) => item.id === incoming.id)) {
-        partyGiftQueueRef.current = [...partyGiftQueueRef.current, incoming].slice(0, 25);
+        partyGiftQueueRef.current = [...partyGiftQueueRef.current, incoming].slice(0, 200);
       }
       return current;
     });
@@ -5498,6 +5504,10 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   // Send Virtual Gift to 1, multiple, or ALL selected seated users (validated upfront, accurate per-recipient settlement)
   const handleSendSelectedGift = (options?: FastGiftSendOptions) => {
     if (!activePartyRoom?.id) return;
+    if (!selectedGift) {
+      showToast('No gifts are available right now.');
+      return;
+    }
     const giftCost = selectedGift.costInCoins ?? selectedGift.coins;
 
     // Resolve target recipients from multi-select seated bar, or direct Action Sheet target

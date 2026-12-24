@@ -24,6 +24,8 @@ export interface AgoraLiveSubscribeResult {
 interface ActiveAgoraHostSession {
   streamId: string;
   hostId: string;
+  parentStreamId?: string;
+  isGuestPublisher?: boolean;
   channelName: string;
   uid: number;
   client: any;
@@ -35,12 +37,16 @@ interface ActiveAgoraHostSession {
   isMicOn: boolean;
   mediaStream: MediaStream;
   closed: boolean;
+  reconnecting?: boolean;
   statsTimer: ReturnType<typeof setInterval> | null;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
   onConnectionStateChange?: (state: ConnectionState) => void;
+  onReconnected?: (result: AgoraLivePublishResult) => void;
 }
 
 interface ActiveAgoraViewerSession {
   streamId: string;
+  parentStreamId?: string;
   channelName: string;
   uid: number;
   client: any;
@@ -49,7 +55,10 @@ interface ActiveAgoraViewerSession {
   mediaStream: MediaStream;
   muted: boolean;
   closed: boolean;
+  reconnecting?: boolean;
   statsTimer: ReturnType<typeof setInterval> | null;
+  reconnectTimer: ReturnType<typeof setTimeout> | null;
+  audioHealthTimer: ReturnType<typeof setInterval> | null;
   onConnectionStateChange?: (state: ConnectionState) => void;
   onTrackAdded?: (track: MediaStreamTrack, stream: MediaStream) => void;
 }
@@ -255,6 +264,7 @@ class AgoraLiveEngine {
       isGuestPublisher = false,
       onLocalStreamReady,
       onConnectionStateChange,
+      onReconnected,
     } = params;
 
     await this.stopHostBroadcast(streamId);
@@ -271,6 +281,8 @@ class AgoraLiveEngine {
       const session: ActiveAgoraHostSession = {
         streamId,
         hostId,
+        parentStreamId,
+        isGuestPublisher,
         channelName: payload.channelName,
         uid: Number(payload.uid),
         client,
@@ -282,21 +294,132 @@ class AgoraLiveEngine {
         isMicOn,
         mediaStream,
         closed: false,
+        reconnecting: false,
         statsTimer: null,
+        reconnectTimer: null,
         onConnectionStateChange,
+        onReconnected,
       };
       this.hostSessions.set(streamId, session);
 
-      client.on('connection-state-change', (curState: string, _prev: string, reason?: string) => {
+      const clearHostReconnectTimer = () => {
+        if (session.reconnectTimer) {
+          clearTimeout(session.reconnectTimer);
+          session.reconnectTimer = null;
+        }
+      };
+
+      const ensurePublishedTracksAlive = async () => {
+        if (session.closed || client.connectionState !== 'CONNECTED') return;
+        const activeTracks = [
+          session.localAudioTrack,
+          session.customVideoTrack || session.localVideoTrack,
+        ].filter(Boolean);
+        if (activeTracks.length === 0) return;
+        const alreadyPublished = Array.isArray(client.localTracks) ? client.localTracks : [];
+        const missing = activeTracks.filter((tr) => !alreadyPublished.includes(tr));
+        if (missing.length > 0) {
+          try {
+            await client.publish(missing);
+          } catch (pubErr) {
+            console.warn('[AgoraLiveEngine] Re-publish after reconnect warning:', pubErr);
+          }
+        }
+        if (session.localAudioTrack) {
+          await session.localAudioTrack.setMuted(!session.isMicOn).catch(() => {});
+        }
+      };
+
+      const triggerHostRejoin = async () => {
+        if (session.closed || session.reconnecting) return;
+        session.reconnecting = true;
+        clearHostReconnectTimer();
+        onConnectionStateChange?.('reconnecting');
+        try {
+          const fresh = await this.fetchLiveToken(streamId, true, true, parentStreamId);
+          if (session.closed) return;
+          if (client.connectionState !== 'DISCONNECTED') {
+            await client.leave().catch(() => {});
+          }
+          if (session.closed) return;
+          await client.setClientRole('host');
+          await client.join(fresh.appId, fresh.channelName, fresh.token, Number(fresh.uid));
+          session.channelName = fresh.channelName;
+          session.uid = Number(fresh.uid);
+          if (session.closed) {
+            await client.leave().catch(() => {});
+            return;
+          }
+          await ensurePublishedTracksAlive();
+          this.rebuildMediaStream(
+            mediaStream,
+            session.customVideoTrack || session.localVideoTrack,
+            session.localAudioTrack
+          );
+          onConnectionStateChange?.('connected');
+          session.onReconnected?.({
+            stream: mediaStream,
+            channelName: fresh.channelName,
+            uid: Number(fresh.uid),
+            isVideoOn: Boolean((session.customVideoTrack || session.localVideoTrack) && session.isVideoOn),
+            isMicOn: Boolean(session.localAudioTrack && session.isMicOn),
+          });
+        } catch (rejoinErr) {
+          console.warn('[AgoraLiveEngine] Host/Guest rejoin attempt failed, retrying shortly:', rejoinErr);
+          if (!session.closed) {
+            session.reconnectTimer = setTimeout(() => {
+              session.reconnectTimer = null;
+              void triggerHostRejoin();
+            }, 3000);
+          }
+        } finally {
+          session.reconnecting = false;
+        }
+      };
+
+      client.on('connection-state-change', (curState: string, prevState: string, reason?: string) => {
         if (session.closed) return;
         if (curState === 'CONNECTED') {
+          clearHostReconnectTimer();
           onConnectionStateChange?.('connected');
+          if (prevState === 'RECONNECTING' || prevState === 'DISCONNECTED') {
+            void ensurePublishedTracksAlive().then(() => {
+              if (!session.closed) {
+                session.onReconnected?.({
+                  stream: mediaStream,
+                  channelName: session.channelName,
+                  uid: session.uid,
+                  isVideoOn: Boolean(
+                    (session.customVideoTrack || session.localVideoTrack) && session.isVideoOn
+                  ),
+                  isMicOn: Boolean(session.localAudioTrack && session.isMicOn),
+                });
+              }
+            });
+          }
         } else if (curState === 'CONNECTING') {
           onConnectionStateChange?.('connecting');
         } else if (curState === 'RECONNECTING') {
           onConnectionStateChange?.('reconnecting');
+          if (!session.reconnectTimer && !session.reconnecting) {
+            // If Agora stays stuck in RECONNECTING > 7.5s, perform a clean token + channel rejoin
+            session.reconnectTimer = setTimeout(() => {
+              session.reconnectTimer = null;
+              if (!session.closed && client.connectionState !== 'CONNECTED') {
+                void triggerHostRejoin();
+              }
+            }, 7500);
+          }
         } else if (curState === 'DISCONNECTED' && reason !== 'LEAVE') {
-          onConnectionStateChange?.('disconnected');
+          onConnectionStateChange?.('reconnecting');
+          if (!session.reconnectTimer && !session.reconnecting) {
+            session.reconnectTimer = setTimeout(() => {
+              session.reconnectTimer = null;
+              if (!session.closed && client.connectionState !== 'CONNECTED') {
+                void triggerHostRejoin();
+              }
+            }, 900);
+          }
         }
       });
 
@@ -440,6 +563,14 @@ class AgoraLiveEngine {
       session.localVideoTrack = localVideoTrack;
 
       if (localAudioTrack) {
+        try {
+          localAudioTrack.setVolume?.(100);
+          if (typeof localAudioTrack.setEnabled === 'function') {
+            await localAudioTrack.setEnabled(true).catch(() => {});
+          }
+        } catch {
+          // ignore
+        }
         await localAudioTrack.setMuted(!isMicOn).catch(() => {});
       }
       if (localVideoTrack) {
@@ -756,6 +887,10 @@ class AgoraLiveEngine {
       clearInterval(session.statsTimer);
       session.statsTimer = null;
     }
+    if (session.reconnectTimer) {
+      clearTimeout(session.reconnectTimer);
+      session.reconnectTimer = null;
+    }
 
     try {
       if (session.localAudioTrack) {
@@ -806,6 +941,7 @@ class AgoraLiveEngine {
   public async subscribeToRemoteBroadcast(
     streamId: string,
     options: {
+      parentStreamId?: string;
       isVideoOn?: boolean;
       isMicOn?: boolean;
       onConnectionStateChange?: (state: ConnectionState) => void;
@@ -818,13 +954,14 @@ class AgoraLiveEngine {
     try {
       const [AgoraRTC, payload] = await Promise.all([
         this.loadAgoraSdk(),
-        this.fetchLiveToken(streamId, false, false),
+        this.fetchLiveToken(streamId, false, false, options.parentStreamId),
       ]);
 
       const client = AgoraRTC.createClient({ mode: 'live', codec: 'vp8' });
       const mediaStream = new MediaStream();
       const session: ActiveAgoraViewerSession = {
         streamId,
+        parentStreamId: options.parentStreamId,
         channelName: payload.channelName,
         uid: Number(payload.uid),
         client,
@@ -833,19 +970,58 @@ class AgoraLiveEngine {
         mediaStream,
         muted: this.desiredViewerMutedByStream.get(streamId) === true,
         closed: false,
+        reconnecting: false,
         statsTimer: null,
+        reconnectTimer: null,
+        audioHealthTimer: null,
         onConnectionStateChange: options.onConnectionStateChange,
         onTrackAdded: options.onTrackAdded,
       };
       this.viewerSessions.set(streamId, session);
 
-      const handleRemotePublished = async (user: any, mediaType: 'video' | 'audio') => {
-        if (session.closed) return;
+      const clearViewerReconnectTimer = () => {
+        if (session.reconnectTimer) {
+          clearTimeout(session.reconnectTimer);
+          session.reconnectTimer = null;
+        }
+      };
+
+      const subscribeInFlight = new Set<string>();
+
+      const handleRemotePublished = async (
+        user: any,
+        mediaType: 'video' | 'audio',
+        attempt = 0
+      ): Promise<void> => {
+        if (session.closed || !user) return;
+        const flightKey = `${String(user.uid)}:${mediaType}`;
+        if (attempt === 0 && subscribeInFlight.has(flightKey)) return;
+        subscribeInFlight.add(flightKey);
         try {
           await client.subscribe(user, mediaType);
-        } catch {
+        } catch (subErr) {
+          subscribeInFlight.delete(flightKey);
+          if (session.closed) return;
+          // Retry transient subscribe failures (critical so Guest audio is NEVER permanently dropped!)
+          if (attempt < 3) {
+            const delayMs = attempt === 0 ? 350 : attempt === 1 ? 900 : 1800;
+            setTimeout(() => {
+              if (session.closed) return;
+              const liveRemotes = Array.isArray(client.remoteUsers) ? client.remoteUsers : [];
+              const freshUser = liveRemotes.find((u: any) => String(u?.uid) === String(user.uid)) || user;
+              if (
+                (mediaType === 'audio' && freshUser?.hasAudio) ||
+                (mediaType === 'video' && freshUser?.hasVideo)
+              ) {
+                void handleRemotePublished(freshUser, mediaType, attempt + 1);
+              }
+            }, delayMs);
+          } else {
+            console.warn(`[AgoraLiveEngine] Failed to subscribe ${mediaType} on ${streamId}:`, subErr);
+          }
           return;
         }
+        subscribeInFlight.delete(flightKey);
         if (session.closed) return;
 
         if (mediaType === 'video' && user.videoTrack) {
@@ -883,8 +1059,8 @@ class AgoraLiveEngine {
               user.audioTrack.stop?.();
             } else {
               user.audioTrack.play();
-              // Verify playback actually started after a short tick (mobile WebView / Android audio-route race)
-              setTimeout(() => {
+              // Verify playback actually started after short ticks (mobile WebView / Android audio-route race)
+              const verifyPlay = () => {
                 if (session.closed || session.muted || this.desiredViewerMutedByStream.get(streamId) === true) return;
                 if (session.remoteAudioTrack === user.audioTrack && !user.audioTrack.isPlaying) {
                   try {
@@ -894,7 +1070,9 @@ class AgoraLiveEngine {
                     // ignore
                   }
                 }
-              }, 350);
+              };
+              setTimeout(verifyPlay, 300);
+              setTimeout(verifyPlay, 1100);
             }
           } catch {
             if (typeof window !== 'undefined') {
@@ -915,28 +1093,114 @@ class AgoraLiveEngine {
         }
       };
 
-      client.on('connection-state-change', (curState: string, _prev: string, reason?: string) => {
+      const sweepRemoteUsers = async () => {
+        if (session.closed || client.connectionState !== 'CONNECTED') return;
+        const remotes = Array.isArray(client.remoteUsers) ? [...client.remoteUsers] : [];
+        for (const remoteUser of remotes) {
+          if (session.closed) break;
+          if (remoteUser?.hasAudio && (!session.remoteAudioTrack || !remoteUser.audioTrack)) {
+            await handleRemotePublished(remoteUser, 'audio');
+          }
+          if (remoteUser?.hasVideo && (!session.remoteVideoTrack || !remoteUser.videoTrack)) {
+            await handleRemotePublished(remoteUser, 'video');
+          }
+        }
+      };
+
+      const triggerViewerRejoin = async () => {
+        if (session.closed || session.reconnecting) return;
+        session.reconnecting = true;
+        clearViewerReconnectTimer();
+        options.onConnectionStateChange?.('reconnecting');
+        try {
+          const fresh = await this.fetchLiveToken(streamId, false, true, options.parentStreamId);
+          if (session.closed) return;
+          if (client.connectionState !== 'DISCONNECTED') {
+            await client.leave().catch(() => {});
+          }
+          if (session.closed) return;
+          session.remoteVideoTrack = null;
+          session.remoteAudioTrack = null;
+          await client.setClientRole('audience');
+          await client.join(fresh.appId, fresh.channelName, fresh.token, Number(fresh.uid));
+          session.channelName = fresh.channelName;
+          session.uid = Number(fresh.uid);
+          if (session.closed) {
+            await client.leave().catch(() => {});
+            return;
+          }
+          await sweepRemoteUsers();
+          options.onConnectionStateChange?.('connected');
+        } catch (rejoinErr) {
+          console.warn(`[AgoraLiveEngine] Viewer rejoin failed for ${streamId}, retrying:`, rejoinErr);
+          if (!session.closed) {
+            session.reconnectTimer = setTimeout(() => {
+              session.reconnectTimer = null;
+              void triggerViewerRejoin();
+            }, 3000);
+          }
+        } finally {
+          session.reconnecting = false;
+        }
+      };
+
+      client.on('connection-state-change', (curState: string, prevState: string, reason?: string) => {
         if (session.closed) return;
         if (curState === 'CONNECTED') {
+          clearViewerReconnectTimer();
           options.onConnectionStateChange?.('connected');
+          if (prevState === 'RECONNECTING' || prevState === 'DISCONNECTED') {
+            void sweepRemoteUsers();
+            this.resumeViewerAudio(streamId, false);
+          }
         } else if (curState === 'CONNECTING') {
           options.onConnectionStateChange?.('connecting');
         } else if (curState === 'RECONNECTING') {
           options.onConnectionStateChange?.('reconnecting');
+          if (!session.reconnectTimer && !session.reconnecting) {
+            // Never stay stuck in RECONNECTING forever: cleanly rejoin after 7s
+            session.reconnectTimer = setTimeout(() => {
+              session.reconnectTimer = null;
+              if (!session.closed && client.connectionState !== 'CONNECTED') {
+                void triggerViewerRejoin();
+              }
+            }, 7000);
+          }
         } else if (curState === 'DISCONNECTED' && reason !== 'LEAVE') {
-          options.onConnectionStateChange?.('disconnected');
+          options.onConnectionStateChange?.('reconnecting');
+          if (!session.reconnectTimer && !session.reconnecting) {
+            session.reconnectTimer = setTimeout(() => {
+              session.reconnectTimer = null;
+              if (!session.closed && client.connectionState !== 'CONNECTED') {
+                void triggerViewerRejoin();
+              }
+            }, 900);
+          }
         }
       });
 
       client.on('token-privilege-will-expire', () => {
         if (session.closed) return;
-        this.fetchLiveToken(streamId, false, true)
+        this.fetchLiveToken(streamId, false, true, options.parentStreamId)
           .then((fresh) => {
             if (!session.closed && fresh?.token) {
               return client.renewToken(fresh.token);
             }
           })
           .catch(() => {});
+      });
+
+      client.on('user-joined', (user: any) => {
+        if (session.closed) return;
+        setTimeout(() => {
+          if (session.closed) return;
+          if (user?.hasAudio && !session.remoteAudioTrack) {
+            void handleRemotePublished(user, 'audio');
+          }
+          if (user?.hasVideo && !session.remoteVideoTrack) {
+            void handleRemotePublished(user, 'video');
+          }
+        }, 250);
       });
 
       client.on('user-published', (user: any, mediaType: 'video' | 'audio') => {
@@ -972,17 +1236,38 @@ class AgoraLiveEngine {
         throw new Error('Viewer subscription cancelled.');
       }
 
-      // Immediately subscribe to any host tracks already published before viewer joined
-      const existingRemotes = Array.isArray(client.remoteUsers) ? [...client.remoteUsers] : [];
-      for (const remoteUser of existingRemotes) {
-        if (session.closed) break;
-        if (remoteUser?.hasVideo) {
-          await handleRemotePublished(remoteUser, 'video');
+      // Immediately subscribe to any host/guest tracks already published before viewer joined
+      await sweepRemoteUsers();
+      setTimeout(() => {
+        void sweepRemoteUsers();
+      }, 400);
+      setTimeout(() => {
+        void sweepRemoteUsers();
+      }, 1500);
+
+      // Ongoing audio health watchdog: heals silently paused Android/WebView audio & late-published audio tracks
+      session.audioHealthTimer = setInterval(() => {
+        if (session.closed || client.connectionState !== 'CONNECTED') return;
+        const isMuted = session.muted || this.desiredViewerMutedByStream.get(streamId) === true;
+        if (!isMuted) {
+          if (session.remoteAudioTrack) {
+            if (!session.remoteAudioTrack.isPlaying) {
+              try {
+                session.remoteAudioTrack.setVolume?.(100);
+                session.remoteAudioTrack.play?.();
+              } catch {
+                // ignore
+              }
+            }
+          } else {
+            const remotes = Array.isArray(client.remoteUsers) ? client.remoteUsers : [];
+            const audioUser = remotes.find((u: any) => u?.hasAudio);
+            if (audioUser) {
+              void handleRemotePublished(audioUser, 'audio');
+            }
+          }
         }
-        if (remoteUser?.hasAudio) {
-          await handleRemotePublished(remoteUser, 'audio');
-        }
-      }
+      }, 2500);
 
       options.onConnectionStateChange?.('connected');
       rtcEngineManager.reportTelemetry({
@@ -1094,6 +1379,14 @@ class AgoraLiveEngine {
     if (session.statsTimer) {
       clearInterval(session.statsTimer);
       session.statsTimer = null;
+    }
+    if (session.reconnectTimer) {
+      clearTimeout(session.reconnectTimer);
+      session.reconnectTimer = null;
+    }
+    if (session.audioHealthTimer) {
+      clearInterval(session.audioHealthTimer);
+      session.audioHealthTimer = null;
     }
 
     try {

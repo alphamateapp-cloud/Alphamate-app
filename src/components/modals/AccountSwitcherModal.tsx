@@ -1,5 +1,6 @@
 import React, { useState } from 'react';
 import { useApp } from '../../context/AppContext';
+import { DEFAULT_AVATAR_URL, handleAvatarImgError, safeImageSrc } from '../../utils/imageHd';
 import {
   X,
   Plus,
@@ -144,12 +145,10 @@ export const AccountSwitcherModal: React.FC = () => {
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="relative w-12 h-12 rounded-full p-0.5 bg-gradient-to-tr from-[#7928CA] to-[#EC4899] shrink-0">
                       <img
-                        src={
-                          acc.avatar ||
-                          'https://images.unsplash.com/photo-1535713875002-d1d0cf377fde?auto=format&fit=crop&w=200&q=80'
-                        }
-                        alt={acc.displayName}
+                        src={safeImageSrc(acc.avatar, DEFAULT_AVATAR_URL)}
+                        alt=""
                         referrerPolicy="no-referrer"
+                        onError={(e) => handleAvatarImgError(e)}
                         className="w-full h-full rounded-full object-cover bg-[#09070F]"
                       />
                       {isCurrent && (

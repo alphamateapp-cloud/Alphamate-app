@@ -163,6 +163,10 @@ export function normalizeWhatsAppNumber(raw: unknown, displayFallback?: unknown)
     digits = digits.slice(2);
   }
   digits = digits.replace(/[^0-9]/g, '');
+  // Auto-convert Pakistani local 11-digit mobile numbers (03XXXXXXXXX) to E.164 (923XXXXXXXXX)
+  if (/^03\d{9}$/.test(digits)) {
+    digits = `92${digits.slice(1)}`;
+  }
 
   // International phone numbers must have between 8 and 15 digits (ITU-T E.164)
   const isValid = digits.length >= 8 && digits.length <= 15 && !/^0+$/.test(digits);

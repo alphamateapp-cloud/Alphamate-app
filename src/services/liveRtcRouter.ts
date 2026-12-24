@@ -323,6 +323,7 @@ class LiveRtcRouter {
     streamId: string,
     host: any,
     options: {
+      parentStreamId?: string;
       rtcEngine?: RtcEngineId;
       sfuSessionId?: string;
       publishedTracks?: LiveRouterPublishedTrack[];
@@ -342,6 +343,7 @@ class LiveRtcRouter {
       this.viewerEngineByStream.set(streamId, 'agora');
 
       const res = await agoraLiveEngine.subscribeToRemoteBroadcast(streamId, {
+        parentStreamId: options.parentStreamId,
         isVideoOn: options.isVideoOn,
         isMicOn: options.isMicOn,
         onConnectionStateChange: options.onConnectionStateChange,
@@ -365,6 +367,7 @@ class LiveRtcRouter {
       streamId,
       host,
       {
+        parentStreamId: options.parentStreamId,
         sfuSessionId: options.sfuSessionId || '',
         publishedTracks: options.publishedTracks || [],
         isVideoOn: options.isVideoOn,

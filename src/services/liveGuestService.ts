@@ -13,7 +13,7 @@ import {
 import { auth, db } from './firebase';
 import { realtimeSocket } from './realtimeSocket';
 import { LiveStream, RtcEngineId, User } from '../types';
-import { DEFAULT_AVATAR_URL, safeImageSrc } from '../utils/imageHd';
+import { DEFAULT_AVATAR_URL, sanitizeStoredAvatarUrl } from '../utils/imageHd';
 import type { LiveRouterPublishedTrack } from './liveRtcRouter';
 
 export const MAX_LIVE_GUEST_SLOTS = 8;
@@ -87,8 +87,7 @@ function sanitizeShortString(value: unknown, maxLen: number, fallback = ''): str
 }
 
 function sanitizeSafeAvatar(value: unknown): string {
-  const safe = safeImageSrc(typeof value === 'string' ? value : '', DEFAULT_AVATAR_URL);
-  return (safe || DEFAULT_AVATAR_URL).slice(0, 2048);
+  return sanitizeStoredAvatarUrl(typeof value === 'string' ? value : '', 2048, DEFAULT_AVATAR_URL);
 }
 
 function shortStableHash(input: string): string {

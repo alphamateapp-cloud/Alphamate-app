@@ -16,6 +16,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onSearchClick, onNotificationsCl
   const {
     setCurrentScreen,
     setActiveTab,
+    openSearchWithTab,
     unreadNotificationsCount,
     customLogoUrl,
   } = useApp();
@@ -48,7 +49,7 @@ export const TopBar: React.FC<TopBarProps> = ({ onSearchClick, onNotificationsCl
         {/* Search Icon */}
         <button
           type="button"
-          onClick={onSearchClick || (() => setCurrentScreen('search'))}
+          onClick={onSearchClick || (() => openSearchWithTab('all'))}
           className="w-8.5 h-8.5 sm:w-9 sm:h-9 rounded-full bg-white/90 dark:bg-[#1A1133]/85 backdrop-blur-md border border-[#7928CA]/20 dark:border-white/10 flex items-center justify-center text-[#5E5278] dark:text-zinc-300 hover:text-[#140D26] dark:hover:text-white hover:border-[#A855F7]/50 active:scale-95 transition-all cursor-pointer shadow-md shadow-purple-900/10 dark:shadow-black/30"
           title={t('nav.search')}
           aria-label={t('nav.search')}

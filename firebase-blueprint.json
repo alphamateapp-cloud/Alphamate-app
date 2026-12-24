@@ -1029,7 +1029,7 @@
     },
     "CoinPurchaseOrder": {
       "title": "CoinPurchaseOrder",
-      "description": "Direct PKR Coin Purchase order via EasyPaisa, JazzCash, or Bank Transfer at Rs. 2.50 per coin",
+      "description": "Direct PKR Coin Purchase order via WhatsApp Manual Verification or online methods at Rs. 2.50 per coin",
       "type": "object",
       "properties": {
         "id": { "type": "string", "maxLength": 128 },
@@ -1040,14 +1040,20 @@
         "bonusCoins": { "type": "number" },
         "ratePerCoinPkr": { "type": "number" },
         "totalPkr": { "type": "number" },
-        "paymentMethod": { "type": "string", "enum": ["easypaisa", "jazzcash", "bank_transfer"] },
+        "paymentMethod": { "type": "string", "enum": ["whatsapp_manual", "easypaisa", "jazzcash", "bank_transfer"] },
         "paymentNumber": { "type": "string", "maxLength": 64 },
         "accountHolderName": { "type": "string", "maxLength": 128 },
         "bankName": { "type": "string", "maxLength": 128 },
         "transactionReference": { "type": "string", "maxLength": 128 },
+        "whatsappNumber": { "type": "string", "maxLength": 64 },
         "status": { "type": "string", "enum": ["pending", "approved", "rejected"] },
+        "approvedBy": { "type": "string", "maxLength": 128 },
+        "approvedAt": { "type": "string", "format": "date-time" },
+        "rejectedReason": { "type": "string", "maxLength": 300 },
         "createdAt": { "type": "string", "format": "date-time" },
-        "createdAtMs": { "type": "number" }
+        "createdAtMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedAtMs": { "type": "number" }
       },
       "required": ["id", "userId", "userDisplayName", "userUniqueId", "coins", "bonusCoins", "ratePerCoinPkr", "totalPkr", "paymentMethod", "paymentNumber", "accountHolderName", "status", "createdAt", "createdAtMs"]
     },

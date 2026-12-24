@@ -682,9 +682,12 @@ export function registerRtcEngineRoutes(
         rawParentStreamId && isValidResourceId(rawParentStreamId) ? rawParentStreamId : '';
 
       // Verify Live Stream state & role (check parent stream for Solo Live Guests too)
-      const lookupStreamId = parentStreamId || streamId;
-      let streamDoc = await fetchFirestoreDocument('liveStreams', lookupStreamId, idToken).catch(() => null);
-      if (!streamDoc && !wantPublish) {
+      const isGuestChannel = String(streamId).startsWith('lg_');
+      const lookupStreamId = parentStreamId || (isGuestChannel ? '' : streamId);
+      let streamDoc = lookupStreamId
+        ? await fetchFirestoreDocument('liveStreams', lookupStreamId, idToken).catch(() => null)
+        : null;
+      if (!streamDoc && !wantPublish && lookupStreamId && !isGuestChannel) {
         await new Promise((r) => setTimeout(r, 300));
         streamDoc = await fetchFirestoreDocument('liveStreams', lookupStreamId, idToken).catch(() => null);
       }
@@ -705,12 +708,12 @@ export function registerRtcEngineRoutes(
       const safeUid = String(uid || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 36);
       const isOwnGuestPublishChannel =
         Boolean(parentStreamId) &&
-        String(streamId).startsWith('lg_') &&
+        isGuestChannel &&
         (String(streamId).endsWith(`_${uid}`) ||
-          (Boolean(safeUid) && String(streamId).includes(`_${safeUid.slice(0, 24)}`)));
+          (Boolean(safeUid) && String(streamId).includes(`_${safeUid.slice(0, 20)}`)));
       const isHostUser =
         hostId === uid ||
-        (!parentStreamId && (!streamDoc && wantPublish)) ||
+        (!parentStreamId && !isGuestChannel && (!streamDoc && wantPublish)) ||
         streamId === `live_host_${uid}`;
       const canPublish = wantPublish && (isHostUser || isOwnGuestPublishChannel);
       const agoraRole = canPublish ? RtcRole.PUBLISHER : RtcRole.SUBSCRIBER;

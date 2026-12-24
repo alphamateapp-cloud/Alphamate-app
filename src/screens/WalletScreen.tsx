@@ -14,10 +14,18 @@ import {
   formatPkr,
 } from '../utils/numberFormat';
 import {
+  DEFAULT_RECHARGE_WHATSAPP_NUMBER,
   submitCoinPurchaseOrderFirestore,
   subscribeToMyCoinPurchaseOrders,
+  subscribeToRechargeWhatsAppConfig,
   type CoinPurchaseOrderRecord,
+  type RechargeWhatsAppConfig,
 } from '../services/firebase';
+import {
+  buildWhatsAppUrl,
+  normalizeWhatsAppNumber,
+  openExternalWhatsApp,
+} from '../services/agencySyncService';
 import {
   cancelMyPendingWithdrawal,
   getWithdrawalStatusMeta,
@@ -31,22 +39,28 @@ import {
   ArrowLeft,
   Coins,
   ShieldCheck,
-  CreditCard,
   ChevronRight,
   CheckCircle2,
   History,
-  Sparkles,
   ArrowDownLeft,
   ArrowUpRight,
   Repeat,
   AlertCircle,
   Building2,
   Lock,
-  Wallet,
-  Zap,
-  Info,
   Clock,
+  MessageCircle,
+  X,
+  Check,
+  ExternalLink,
 } from 'lucide-react';
+
+const SectionLabel: React.FC<{ title: string; rightText?: string }> = ({ title, rightText }) => (
+  <div className="px-4 pt-5 pb-2 flex items-center justify-between gap-2">
+    <h2 className="text-[11px] font-semibold uppercase tracking-wider text-zinc-500">{title}</h2>
+    {rightText && <span className="text-[11px] text-zinc-400 tabular-nums">{rightText}</span>}
+  </div>
+);
 
 export const WalletScreen: React.FC = () => {
   const {
@@ -63,8 +77,6 @@ export const WalletScreen: React.FC = () => {
     userKyc,
     myWithdrawals,
     walletInitialTab,
-    giftTransactions,
-    simulateDemoHostGift,
     refreshScope,
   } = useApp();
   const scrollContainerRef = useRef<HTMLDivElement>(null);
@@ -89,30 +101,38 @@ export const WalletScreen: React.FC = () => {
   const isKycApproved = effectiveKycStatus === 'approved';
   const kycStatusMeta = getKycStatusMeta(effectiveKycStatus);
 
-  // PKR Coin Purchase state (Official unified rate: Rs. 2.50 per coin)
-  const [selectedPackage, setSelectedPackage] = useState<{
-    coins: number;
-    pricePkr: number;
-    bonus: number;
-    popular?: boolean;
-    bestValue?: boolean;
-  }>({
-    coins: 1000,
-    pricePkr: calculateCoinPricePkr(1000),
-    bonus: 50,
-    popular: true,
+  // Official Recharge WhatsApp Config from Super Admin (`app_settings/global_config`)
+  const [rechargeWaConfig, setRechargeWaConfig] = useState<RechargeWhatsAppConfig>({
+    whatsAppNumber: DEFAULT_RECHARGE_WHATSAPP_NUMBER,
+    label: 'Alpha Mate Official Coin Desk',
+    note: 'Pay to the official account shared on WhatsApp and send your payment screenshot to receive your coins.',
   });
+
+  useEffect(() => {
+    const unsub = subscribeToRechargeWhatsAppConfig(setRechargeWaConfig);
+    return () => unsub();
+  }, []);
+
+  const parsedWaContact = normalizeWhatsAppNumber(rechargeWaConfig.whatsAppNumber);
+
+  // Coin Purchase state (Official unified rate: Rs. 2.50 per coin)
+  const coinPackages = [
+    { coins: 100, pricePkr: calculateCoinPricePkr(100), bonus: 0 },
+    { coins: 500, pricePkr: calculateCoinPricePkr(500), bonus: 15 },
+    { coins: 1000, pricePkr: calculateCoinPricePkr(1000), bonus: 50, tag: 'Popular' },
+    { coins: 2500, pricePkr: calculateCoinPricePkr(2500), bonus: 150 },
+    { coins: 5000, pricePkr: calculateCoinPricePkr(5000), bonus: 400, tag: 'Best Value' },
+    { coins: 10000, pricePkr: calculateCoinPricePkr(10000), bonus: 1000 },
+  ];
+
+  const [selectedPackage, setSelectedPackage] = useState(coinPackages[2]);
   const [customCoinsInput, setCustomCoinsInput] = useState<string>('');
-  const [paymentMethod, setPaymentMethod] = useState<'EasyPaisa' | 'JazzCash' | 'Bank Transfer'>('EasyPaisa');
-  const [payerNumber, setPayerNumber] = useState('');
-  const [payerName, setPayerName] = useState(currentUser.displayName || '');
-  const [payerBankName, setPayerBankName] = useState('Meezan Bank Limited');
-  const [payerTrxId, setPayerTrxId] = useState('');
   const [isSubmittingPurchase, setIsSubmittingPurchase] = useState(false);
   const [purchaseError, setPurchaseError] = useState<string | null>(null);
   const [purchaseSuccess, setPurchaseSuccess] = useState<string | null>(null);
   const [myPurchaseOrders, setMyPurchaseOrders] = useState<CoinPurchaseOrderRecord[]>([]);
-  const [showCheckoutModal, setShowCheckoutModal] = useState(false);
+  const [showWhatsAppSheet, setShowWhatsAppSheet] = useState(false);
+  const [lastCreatedOrder, setLastCreatedOrder] = useState<CoinPurchaseOrderRecord | null>(null);
 
   useEffect(() => {
     const unsub = subscribeToMyCoinPurchaseOrders(setMyPurchaseOrders);
@@ -132,33 +152,21 @@ export const WalletScreen: React.FC = () => {
   const [withdrawError, setWithdrawError] = useState<string | null>(null);
   const [withdrawSuccess, setWithdrawSuccess] = useState<string | null>(null);
 
-  // Exchange Diamonds to Coins state (1 Diamond = 1 Coin, both Rs. 2.50 PKR)
+  // Exchange Diamonds to Coins state (1 Diamond = 1 Coin, Rs. 2.50 PKR each)
   const [exchangeAmount, setExchangeAmount] = useState<number>(100);
   const [isProcessingExchange, setIsProcessingExchange] = useState(false);
   const [exchangeFeedback, setExchangeFeedback] = useState<{ message: string; isError: boolean } | null>(null);
 
-  // Global toast
+  // Toast
   const [toastMessage, setToastMessage] = useState<string | null>(null);
   const showToast = (msg: string) => {
     setToastMessage(msg);
     setTimeout(() => setToastMessage(null), 3500);
   };
 
-  const coinPackages = [
-    { coins: 100, pricePkr: calculateCoinPricePkr(100), bonus: 0 },
-    { coins: 500, pricePkr: calculateCoinPricePkr(500), bonus: 15 },
-    { coins: 1000, pricePkr: calculateCoinPricePkr(1000), bonus: 50, popular: true },
-    { coins: 2500, pricePkr: calculateCoinPricePkr(2500), bonus: 150 },
-    { coins: 5000, pricePkr: calculateCoinPricePkr(5000), bonus: 400, bestValue: true },
-    { coins: 10000, pricePkr: calculateCoinPricePkr(10000), bonus: 1000 },
-  ];
-
-  const effectivePurchaseCoins = (() => {
-    const parsedCustom = Math.floor(Number(customCoinsInput) || 0);
-    return parsedCustom >= 10 ? parsedCustom : selectedPackage.coins;
-  })();
-  const effectivePurchaseBonus =
-    Math.floor(Number(customCoinsInput) || 0) >= 10 ? 0 : selectedPackage.bonus;
+  const parsedCustomCoins = Math.floor(Number(customCoinsInput) || 0);
+  const effectivePurchaseCoins = parsedCustomCoins >= 10 ? parsedCustomCoins : selectedPackage.coins;
+  const effectivePurchaseBonus = parsedCustomCoins >= 10 ? 0 : selectedPackage.bonus;
   const effectivePurchasePkr = calculateCoinPricePkr(effectivePurchaseCoins);
 
   const PAKISTANI_BANKS = [
@@ -199,8 +207,6 @@ export const WalletScreen: React.FC = () => {
   const coinsPkrValue = calculateCoinPricePkr(coins);
   const diamondsPkrValue = calculateDiamondValuePkr(diamonds);
   const heldDiamondsPkrValue = calculateDiamondValuePkr(effectiveHeldDiamonds);
-  const totalEarningsDiamonds = Math.max(0, diamonds) + effectiveHeldDiamonds;
-  const totalEarningsPkrValue = calculateDiamondValuePkr(totalEarningsDiamonds);
 
   const isEligibleForWithdraw = diamonds >= MIN_WITHDRAWAL_DIAMONDS;
   const safeWithdrawDiamonds = Math.max(0, Math.floor(Number(withdrawDiamondsAmount) || 0));
@@ -209,31 +215,52 @@ export const WalletScreen: React.FC = () => {
   const safeExchangeAmount = Math.max(0, Math.floor(Number(exchangeAmount) || 0));
   const exchangePkrValue = calculateDiamondValuePkr(safeExchangeAmount);
 
-  const handleCheckout = () => {
-    setPurchaseError(null);
-    setPurchaseSuccess(null);
-    setShowCheckoutModal(true);
+  const hasApprovedCoinSellers = officialCoinSellerProfiles.length > 0;
+
+  const buildOrderWhatsAppMessage = (orderId: string) => {
+    const totalCreditCoins = effectivePurchaseCoins + effectivePurchaseBonus;
+    const bonusLine =
+      effectivePurchaseBonus > 0
+        ? `Bonus Coins: +${effectivePurchaseBonus.toLocaleString()} Coins`
+        : null;
+    const orderTime = new Date().toLocaleString();
+    return [
+      'Assalam-o-Alaikum! Alpha Mate Coin Purchase Order',
+      '--------------------------------',
+      `Order ID: #${orderId.slice(-6).toUpperCase()}`,
+      `Full Order Ref: ${orderId}`,
+      `User Name: ${currentUser.displayName}`,
+      `User ID: ${currentUser.uniqueId}`,
+      `Coins Package: ${effectivePurchaseCoins.toLocaleString()} Coins`,
+      ...(bonusLine ? [bonusLine] : []),
+      `Total Coins to Credit: ${totalCreditCoins.toLocaleString()} Coins`,
+      `Rate: Rs. ${COIN_RATE_PKR.toFixed(2)} / Coin`,
+      `Total Payable Amount: ${formatPkr(effectivePurchasePkr)}`,
+      `Date & Time: ${orderTime}`,
+      '--------------------------------',
+      'Please share payment account details so I can pay and send the payment slip for coin approval.',
+    ].join('\n');
   };
 
-  const handleSubmitCoinPurchase = async (e: React.FormEvent) => {
-    e.preventDefault();
+  const handleOpenBuyNow = () => {
     setPurchaseError(null);
     setPurchaseSuccess(null);
-
+    setLastCreatedOrder(null);
     if (effectivePurchaseCoins < 10) {
       setPurchaseError('Minimum purchase is 10 Coins (Rs. 25).');
       return;
     }
-    if (!payerNumber.trim() || payerNumber.trim().length < 7) {
+    setShowWhatsAppSheet(true);
+  };
+
+  const handleContinueOnWhatsApp = async () => {
+    setPurchaseError(null);
+    setPurchaseSuccess(null);
+
+    if (!parsedWaContact.isValid || !rechargeWaConfig.whatsAppNumber) {
       setPurchaseError(
-        paymentMethod === 'Bank Transfer'
-          ? 'Please enter your Bank Account Number or IBAN.'
-          : `Please enter your ${paymentMethod} mobile number (e.g. 03001234567).`
+        'Official WhatsApp coin desk number has not been set yet by Admin. Please try again shortly.'
       );
-      return;
-    }
-    if (!payerName.trim()) {
-      setPurchaseError('Please enter the Account Holder Name.');
       return;
     }
 
@@ -244,35 +271,38 @@ export const WalletScreen: React.FC = () => {
         bonusCoins: effectivePurchaseBonus,
         ratePerCoinPkr: COIN_RATE_PKR,
         totalPkr: effectivePurchasePkr,
-        paymentMethod,
-        paymentNumber: payerNumber.trim(),
-        accountHolderName: payerName.trim(),
-        bankName: paymentMethod === 'Bank Transfer' ? payerBankName : undefined,
-        transactionReference: payerTrxId.trim() || undefined,
+        paymentMethod: 'whatsapp_manual',
+        paymentNumber: parsedWaContact.display || rechargeWaConfig.whatsAppNumber,
+        accountHolderName: currentUser.displayName || 'Alpha Mate User',
+        whatsappNumber: parsedWaContact.display || rechargeWaConfig.whatsAppNumber,
         userDisplayName: currentUser.displayName,
         userUniqueId: currentUser.uniqueId,
       });
+
       setMyPurchaseOrders((prev) => [order, ...prev.filter((x) => x.id !== order.id)]);
-      setPurchaseSuccess(
-        `Order #${order.id.slice(-6).toUpperCase()} submitted for ${formatGiftNumber(
-          effectivePurchaseCoins
-        )} Coins (${formatPkr(effectivePurchasePkr)}) via ${paymentMethod}! Coins will be credited once verified.`
+      setLastCreatedOrder(order);
+
+      const waUrl = buildWhatsAppUrl(
+        rechargeWaConfig.whatsAppNumber,
+        buildOrderWhatsAppMessage(order.id)
       );
-      setPayerTrxId('');
-      showToast(`Coin order submitted (${formatPkr(effectivePurchasePkr)})!`);
+      if (waUrl) {
+        openExternalWhatsApp(waUrl);
+      }
+
+      setPurchaseSuccess(
+        `Order #${order.id.slice(-6).toUpperCase()} created! Send your payment slip on WhatsApp — Admin will approve and credit ${formatGiftNumber(
+          effectivePurchaseCoins + effectivePurchaseBonus
+        )} Coins to your wallet.`
+      );
+      showToast(`Order #${order.id.slice(-6).toUpperCase()} opened on WhatsApp!`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : 'Could not submit coin purchase order.';
+      const msg = err instanceof Error ? err.message : 'Could not create coin purchase order.';
       setPurchaseError(msg);
     } finally {
       setIsSubmittingPurchase(false);
     }
   };
-
-  const approvedCoinSellerStock = officialCoinSellerProfiles.reduce(
-    (sum, a) => sum + (a.agencyBalance || 0),
-    0
-  );
-  const hasApprovedCoinSellers = officialCoinSellerProfiles.length > 0;
 
   // Withdraw Handler (Unified Rs. 2.50 PKR per Diamond)
   const handleSubmitWithdrawal = async (e: React.FormEvent) => {
@@ -335,7 +365,6 @@ export const WalletScreen: React.FC = () => {
         accountNumber: accountNumber.trim(),
         bankName: finalBank ? `${finalBank}${branchCity ? ` (${branchCity.trim()})` : ''}` : '',
       });
-      // Immediately lock held diamonds in local state so they cannot be exchanged
       syncWalletHoldState(created.nextDiamonds, created.nextHeldDiamonds);
       setWithdrawSuccess(
         `Withdrawal ${created.id} (${safeWithdrawDiamonds.toLocaleString()} 💎 = ${formatPkr(
@@ -363,10 +392,11 @@ export const WalletScreen: React.FC = () => {
     try {
       const res = await cancelMyPendingWithdrawal(requestId);
       syncWalletHoldState(res.nextDiamonds, res.nextHeldDiamonds);
-      const msg = `Cancelled request — ${res.refundedDiamonds.toLocaleString()} 💎 (${formatPkr(
-        calculateDiamondValuePkr(res.refundedDiamonds)
-      )}) returned to your Available balance for exchange or withdrawal.`;
-      setWithdrawSuccess(msg);
+      setWithdrawSuccess(
+        `Cancelled request — ${res.refundedDiamonds.toLocaleString()} 💎 (${formatPkr(
+          calculateDiamondValuePkr(res.refundedDiamonds)
+        )}) returned to your Available balance.`
+      );
       showToast(`${res.refundedDiamonds.toLocaleString()} 💎 released back to Available!`);
     } catch (err: any) {
       setWithdrawError(err?.message || 'Unable to cancel this pending withdrawal.');
@@ -375,7 +405,7 @@ export const WalletScreen: React.FC = () => {
     }
   };
 
-  // Exchange Diamonds to Coins Handler (1 Diamond = 1 Coin, Rs. 2.50 PKR each — Strictly Available Non-Held Balance Only)
+  // Exchange Diamonds to Coins Handler (1 Diamond = 1 Coin — Strictly Available Non-Held Balance Only)
   const handleExecuteExchange = async () => {
     setExchangeFeedback(null);
     if (safeExchangeAmount < MIN_EXCHANGE_DIAMONDS) {
@@ -391,7 +421,7 @@ export const WalletScreen: React.FC = () => {
       setExchangeFeedback({
         message:
           effectiveHeldDiamonds > 0
-            ? `Cannot exchange locked withdrawal diamonds. Available for exchange: ${diamonds.toLocaleString()} 💎 (${effectiveHeldDiamonds.toLocaleString()} 💎 are currently on hold for pending withdrawal).`
+            ? `Cannot exchange locked withdrawal diamonds. Available for exchange: ${diamonds.toLocaleString()} 💎 (${effectiveHeldDiamonds.toLocaleString()} 💎 on hold).`
             : `Insufficient diamonds balance. Available: ${diamonds.toLocaleString()} 💎.`,
         isError: true,
       });
@@ -419,7 +449,6 @@ export const WalletScreen: React.FC = () => {
     }
   };
 
-  // Filtered transactions
   const filteredTransactions = transactions.filter((tx) => {
     if (historyFilter === 'all') return true;
     if (historyFilter === 'recharge') return tx.type === 'recharge';
@@ -431,24 +460,24 @@ export const WalletScreen: React.FC = () => {
   });
 
   const withdrawPresets = [
-    { label: '400 💎', sub: 'Rs. 1,000', value: 400 },
-    { label: '1,000 💎', sub: 'Rs. 2,500', value: 1000 },
-    { label: '2,000 💎', sub: 'Rs. 5,000', value: 2000 },
-    { label: '4,000 💎', sub: 'Rs. 10,000', value: 4000 },
-    { label: 'All 💎', sub: formatPkr(diamondsPkrValue), value: diamonds },
+    { label: '400 💎', value: 400 },
+    { label: '1,000 💎', value: 1000 },
+    { label: '2,000 💎', value: 2000 },
+    { label: '4,000 💎', value: 4000 },
+    { label: 'All', value: diamonds },
   ];
 
   const exchangePresets = [
-    { label: '50 💎', sub: 'Rs. 125', value: 50 },
-    { label: '100 💎', sub: 'Rs. 250', value: 100 },
-    { label: '500 💎', sub: 'Rs. 1,250', value: 500 },
-    { label: 'All 💎', sub: formatPkr(diamondsPkrValue), value: diamonds },
+    { label: '50 💎', value: 50 },
+    { label: '100 💎', value: 100 },
+    { label: '500 💎', value: 500 },
+    { label: 'All', value: diamonds },
   ];
 
   return (
     <div
       ref={scrollContainerRef}
-      className="relative w-full h-full min-h-screen pb-32 bg-[#09070F] text-white overflow-y-auto select-none"
+      className="relative w-full h-full min-h-screen pb-28 bg-[#0B0914] text-white overflow-y-auto select-none"
     >
       <PullToRefresh
         scrollContainerRef={scrollContainerRef}
@@ -458,918 +487,465 @@ export const WalletScreen: React.FC = () => {
 
       {/* Toast Feedback */}
       {toastMessage && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] px-4 py-2.5 rounded-2xl bg-[#1E0F36]/95 border border-[#A855F7]/40 text-white text-xs font-bold shadow-2xl backdrop-blur-md flex items-center gap-2">
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 max-w-[92vw] px-4 py-2.5 rounded-xl bg-[#18142B]/95 border border-white/15 text-white text-xs font-semibold shadow-2xl backdrop-blur-md flex items-center gap-2">
           <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
           <span className="truncate">{toastMessage}</span>
         </div>
       )}
 
-      {/* Top Header Bar */}
-      <div className="sticky top-0 z-30 w-full bg-[#0E061B]/95 backdrop-blur-xl border-b border-[#A855F7]/20 px-4 py-3 flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5 min-w-0">
+      {/* Clean Sticky Header (Matching SettingsScreen) */}
+      <header className="sticky top-0 z-30 h-14 px-4 flex items-center justify-between border-b border-white/[0.06] bg-[#0B0914]/95 backdrop-blur-xl">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={navigateBack}
-            className="w-10 h-10 rounded-full bg-white/5 hover:bg-white/10 flex items-center justify-center text-zinc-300 hover:text-white transition-colors cursor-pointer shrink-0"
+            className="w-9 h-9 rounded-full flex items-center justify-center text-zinc-300 hover:text-white active:bg-white/[0.06] transition-colors cursor-pointer shrink-0"
             aria-label="Go back"
           >
-            <ArrowLeft className="w-4 h-4" />
+            <ArrowLeft className="w-5 h-5" />
           </button>
           <div className="min-w-0">
-            <h1 className="text-sm sm:text-base font-black text-white truncate">Alpha Wallet</h1>
-            <p className="text-[11px] text-zinc-400 truncate">1 Coin = 1 💎 = Rs. {COIN_RATE_PKR.toFixed(2)} PKR</p>
+            <h1 className="text-base font-bold tracking-tight text-white truncate">Alpha Wallet</h1>
           </div>
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          <span className="text-[11px] text-zinc-400 tabular-nums hidden sm:inline">
+            1 Coin = 1 💎 = Rs. {COIN_RATE_PKR.toFixed(2)}
+          </span>
           <RefreshScopeButton scope="wallet" compact title="Refresh wallet balances" />
-          <div className="hidden xs:flex sm:flex items-center gap-1 text-[11px] text-emerald-300 font-semibold whitespace-nowrap">
-            <ShieldCheck className="w-3.5 h-3.5 shrink-0" />
-            <span>Secured</span>
-          </div>
         </div>
-      </div>
+      </header>
 
-      {/* Main Responsive Content Container */}
-      <div className="w-full max-w-3xl mx-auto">
-        {/* Dual Balance Hero Section */}
-        <div className="p-4 space-y-3">
-          <div className="relative rounded-3xl p-4 sm:p-5 overflow-hidden bg-gradient-to-b from-[#230D42] via-[#16082C] to-[#0D041A] border border-[#A855F7]/35 shadow-2xl shadow-[#7928CA]/20">
-            <div className="absolute -top-12 -right-12 w-36 h-36 rounded-full bg-[#EC4899]/20 blur-3xl pointer-events-none" />
-            <div className="absolute -bottom-12 -left-12 w-36 h-36 rounded-full bg-[#7928CA]/25 blur-3xl pointer-events-none" />
-
-            {/* Header Row */}
-            <div className="relative z-10 flex flex-wrap items-center justify-between gap-2 mb-3.5">
-              <span className="text-xs font-bold text-purple-200 flex items-center gap-1.5 min-w-0">
-                <Wallet className="w-4 h-4 text-amber-400 shrink-0" />
-                <span className="truncate">Treasury Balances</span>
-              </span>
-              <span className="text-[11px] font-mono font-bold text-amber-300 whitespace-nowrap tabular-nums">
-                1 Coin = 1 💎 = Rs. {COIN_RATE_PKR.toFixed(2)}
-              </span>
+      <div className="w-full max-w-2xl mx-auto">
+        {/* Clean Full-Width Balance Summary Strip (No nested boxes) */}
+        <section className="grid grid-cols-2 border-b border-white/[0.06]">
+          <div className="px-4 py-4 border-r border-white/[0.06] min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+              <Coins className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span className="truncate">Gifting Coins</span>
             </div>
-
-            {/* Two Main Balance Cards — Clean Single Action Button Per Card (Zero Crowding/Overlap) */}
-            <div className="relative z-10 grid grid-cols-2 gap-3">
-              {/* Card 1: Gifting Coins Wallet */}
-              <div className="p-3.5 rounded-2xl bg-black/45 border border-amber-400/30 backdrop-blur-md flex flex-col justify-between min-w-0">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 mb-1.5 min-w-0">
-                    <div className="w-6 h-6 rounded-full bg-amber-400 flex items-center justify-center text-black shrink-0">
-                      <Coins className="w-3.5 h-3.5 fill-current text-black" />
-                    </div>
-                    <span className="text-xs font-bold text-amber-300 truncate">Coins</span>
-                  </div>
-
-                  <div className="text-xl sm:text-2xl font-black font-mono tabular-nums text-white tracking-tight truncate">
-                    {formatGiftNumber(coins)}
-                  </div>
-                  <div className="text-[11px] font-mono tabular-nums text-amber-200/90 font-semibold mt-0.5 truncate">
-                    ≈ {formatPkr(coinsPkrValue)}
-                  </div>
-                  <p className="text-[10px] text-zinc-400 mt-0.5 truncate">
-                    Gifting Wallet · Rs. {COIN_RATE_PKR.toFixed(2)}
-                  </p>
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('recharge')}
-                  className="mt-3 w-full min-h-[42px] px-3 py-2 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 text-black font-black text-xs shadow cursor-pointer hover:brightness-110 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <Zap className="w-3.5 h-3.5 fill-current shrink-0" />
-                  <span className="truncate">Buy Coins</span>
-                </button>
-              </div>
-
-              {/* Card 2: Earnings Diamonds Wallet */}
-              <div className="p-3.5 rounded-2xl bg-black/45 border border-[#EC4899]/35 backdrop-blur-md flex flex-col justify-between min-w-0">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-1.5 mb-1.5 min-w-0">
-                    <div className="w-6 h-6 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] flex items-center justify-center text-white shrink-0">
-                      <span className="text-xs leading-none">💎</span>
-                    </div>
-                    <span className="text-xs font-bold text-pink-300 truncate">Earnings</span>
-                  </div>
-
-                  <div className="text-xl sm:text-2xl font-black font-mono tabular-nums text-[#EC4899] tracking-tight truncate">
-                    {formatGiftNumber(diamonds)}
-                  </div>
-                  <div className="text-[11px] font-mono tabular-nums text-emerald-400 font-bold mt-0.5 truncate">
-                    Available · {formatPkr(diamondsPkrValue)}
-                  </div>
-
-                  {effectiveHeldDiamonds > 0 ? (
-                    <div className="mt-1 flex items-center gap-1 text-[10px] font-mono tabular-nums text-amber-300 font-semibold truncate">
-                      <Lock className="w-3 h-3 shrink-0" />
-                      <span className="truncate">
-                        {formatGiftNumber(effectiveHeldDiamonds)} 💎 ({formatPkr(heldDiamondsPkrValue)}) on hold
-                      </span>
-                    </div>
-                  ) : (
-                    <p className="text-[10px] text-zinc-400 mt-0.5 truncate">
-                      1,000 💎 = Rs. 2,500 · Rs. {DIAMOND_RATE_PKR.toFixed(2)}/💎
-                    </p>
-                  )}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('withdraw')}
-                  className="mt-3 w-full min-h-[42px] px-3 py-2 rounded-xl bg-gradient-to-r from-emerald-500 to-teal-600 text-white font-black text-xs shadow cursor-pointer hover:brightness-110 active:scale-[0.98] transition-all flex items-center justify-center gap-1.5 whitespace-nowrap"
-                >
-                  <ArrowDownLeft className="w-3.5 h-3.5 shrink-0" />
-                  <span className="truncate">Withdraw</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Dedicated Full-Width Coin Exchange Bar (Clean spacing, zero button overlap) */}
-            <div className="relative z-10 mt-3 p-3 rounded-2xl bg-gradient-to-r from-[#7928CA]/35 via-[#A855F7]/20 to-[#EC4899]/35 border border-[#EC4899]/40 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-amber-400 to-pink-500 text-black flex items-center justify-center shrink-0 shadow">
-                  <Repeat className="w-4 h-4 stroke-[2.5]" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-black text-white truncate">
-                    Coin Exchange (1 💎 = 1 Coin)
-                  </div>
-                  <p className="text-[11px] text-purple-200/90 truncate">
-                    Exchangeable: {formatGiftNumber(diamonds)} 💎 ({formatPkr(diamondsPkrValue)})
-                    {effectiveHeldDiamonds > 0 ? ` · ${formatGiftNumber(effectiveHeldDiamonds)} 💎 locked` : ''}
-                  </p>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab('exchange')}
-                className="min-h-[40px] px-4 py-2 rounded-xl bg-amber-400 hover:bg-amber-300 text-black text-xs font-black shrink-0 whitespace-nowrap cursor-pointer active:scale-95 transition-all"
-              >
-                Exchange
-              </button>
-            </div>
+            <p className="mt-1.5 text-2xl font-bold text-white tabular-nums tracking-tight truncate">
+              {formatGiftNumber(coins)}
+            </p>
+            <p className="mt-0.5 text-[11px] text-amber-300/90 font-medium tabular-nums truncate">
+              ≈ {formatPkr(coinsPkrValue)}
+            </p>
           </div>
 
-          {/* Official Agency Center Banner */}
+          <div className="px-4 py-4 min-w-0">
+            <div className="flex items-center gap-1.5 text-[11px] font-medium text-zinc-400">
+              <span className="text-xs leading-none">💎</span>
+              <span className="truncate">Available Diamonds</span>
+            </div>
+            <p className="mt-1.5 text-2xl font-bold text-white tabular-nums tracking-tight truncate">
+              {formatGiftNumber(diamonds)}
+            </p>
+            <p className="mt-0.5 text-[11px] text-cyan-300/90 font-medium tabular-nums truncate">
+              ≈ {formatPkr(diamondsPkrValue)}
+            </p>
+            {effectiveHeldDiamonds > 0 && (
+              <p className="mt-1 text-[10px] text-amber-300 font-medium flex items-center gap-1 tabular-nums">
+                <Lock className="w-3 h-3 shrink-0" />
+                <span className="truncate">
+                  {effectiveHeldDiamonds.toLocaleString()} 💎 on hold ({formatPkr(heldDiamondsPkrValue)})
+                </span>
+              </p>
+            )}
+          </div>
+        </section>
+
+        {/* Optional Single Flat Row for Official Agencies (only when active sellers exist) */}
+        {hasApprovedCoinSellers && (
           <button
             type="button"
             onClick={() => setCurrentScreen('agency_management')}
-            className="w-full p-3.5 rounded-2xl bg-gradient-to-r from-[#2B1405] via-[#1B0A2E] to-[#120524] border border-amber-400/35 hover:border-amber-400 transition-all flex items-center justify-between gap-3 shadow-md cursor-pointer group active:scale-[0.99] text-left"
+            className="w-full px-4 py-3 flex items-center justify-between gap-3 border-b border-white/[0.06] active:bg-white/[0.03] transition-colors cursor-pointer text-left"
           >
-            <div className="flex items-center gap-3 min-w-0 flex-1">
-              <div className="w-10 h-10 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0 border border-amber-400/30">
-                <Building2 className="w-4 h-4" />
-              </div>
-              <div className="min-w-0 flex-1">
-                <div className="text-xs font-black text-white group-hover:text-amber-300 transition-colors truncate">
-                  {hasApprovedCoinSellers
-                    ? 'Buy Coins from Official Agency'
-                    : 'Official Agency Center · Apply'}
-                </div>
-                <p className="text-[11px] text-zinc-400 truncate mt-0.5">
-                  {hasApprovedCoinSellers
-                    ? `${officialCoinSellerProfiles.length} Verified · Stock: ${formatGiftNumber(approvedCoinSellerStock)} Coins`
-                    : 'Apply for Coin Seller or Host Agency'}
-                </p>
-              </div>
-            </div>
-            <ChevronRight className="w-4 h-4 text-zinc-400 group-hover:text-white shrink-0" />
-          </button>
-
-          {/* 60/40 Gift Split Economy Summary Card */}
-          <div className="p-4 rounded-2xl bg-[#140929] border border-pink-500/25 space-y-3">
-            <div className="flex items-start justify-between gap-2">
+            <div className="flex items-center gap-3 min-w-0">
+              <Building2 className="w-4 h-4 text-amber-400 shrink-0" />
               <div className="min-w-0">
-                <h3 className="text-xs font-black text-white flex items-center gap-1.5">
-                  <Sparkles className="w-3.5 h-3.5 text-pink-400 shrink-0" />
-                  <span>60% Host Earnings / 40% App Split</span>
-                </h3>
-                <p className="text-[11px] text-zinc-400 mt-0.5 leading-relaxed">
-                  Every gift deducts <strong className="text-amber-300">40% App Share</strong> and credits{' '}
-                  <strong className="text-pink-300">60% Diamonds</strong> (Rs. {DIAMOND_RATE_PKR.toFixed(2)} each) to
-                  the recipient&apos;s Earnings Wallet.
+                <p className="text-[13px] font-medium text-zinc-100 truncate">
+                  Official Coin Seller Agencies
+                </p>
+                <p className="text-[11px] text-zinc-500 truncate">
+                  {officialCoinSellerProfiles.length} verified agency seller
+                  {officialCoinSellerProfiles.length === 1 ? '' : 's'} available
                 </p>
               </div>
-              <span className="text-[11px] font-mono font-black text-pink-300 whitespace-nowrap shrink-0">
-                60 / 40
-              </span>
             </div>
-
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="p-2.5 rounded-xl bg-black/35 border border-white/5 min-w-0">
-                <div className="text-[10px] text-zinc-400 truncate">Total Gifts</div>
-                <div className="text-xs font-mono tabular-nums font-black text-white truncate mt-0.5">
-                  {formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.totalCoins || 0), 0))}
-                </div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-black/35 border border-pink-500/20 min-w-0">
-                <div className="text-[10px] text-pink-300 truncate">Host 60% 💎</div>
-                <div className="text-xs font-mono tabular-nums font-black text-pink-300 truncate mt-0.5">
-                  +{formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.hostDiamonds || 0), 0))}
-                </div>
-              </div>
-              <div className="p-2.5 rounded-xl bg-black/35 border border-amber-400/20 min-w-0">
-                <div className="text-[10px] text-amber-300 truncate">App 40%</div>
-                <div className="text-xs font-mono tabular-nums font-black text-amber-300 truncate mt-0.5">
-                  {formatGiftNumber(giftTransactions.reduce((acc, g) => acc + (g.appShareCoins || 0), 0))}
-                </div>
-              </div>
-            </div>
-
-            {/* Demo Host Gift Test Buttons — Stacked cleanly in 3-column grid so zero overflow */}
-            <div className="pt-2.5 border-t border-white/10 space-y-2">
-              <div className="flex items-center justify-between text-[11px] text-zinc-400">
-                <span className="font-semibold text-zinc-300">Quick 60/40 Split Test</span>
-                <span className="font-mono text-[10px]">100 Coins → 60 💎 (Rs. 150)</span>
-              </div>
-              <div className="grid grid-cols-3 gap-2">
-                {[100, 500, 1000].map((amt) => {
-                  const hostEarn = Math.round(amt * 0.6);
-                  return (
-                    <button
-                      key={amt}
-                      type="button"
-                      onClick={() => {
-                        const res = simulateDemoHostGift(amt, `Demo ${amt} Gift`);
-                        showToast(res.message);
-                      }}
-                      className="min-h-[42px] px-2 py-1.5 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] hover:brightness-110 text-white font-bold cursor-pointer active:scale-95 transition-all flex flex-col items-center justify-center leading-tight"
-                    >
-                      <span className="text-[11px] font-black font-mono tabular-nums whitespace-nowrap">
-                        {amt} → +{hostEarn} 💎
-                      </span>
-                      <span className="text-[9.5px] text-white/85 font-mono tabular-nums whitespace-nowrap">
-                        {formatPkr(calculateDiamondValuePkr(hostEarn))}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-        </div>
-
-        {/* Navigation Sub-Tabs — 4 Equal Columns, Stacked Icon + Crisp Label (Zero Overlap/Overflow) */}
-        <div className="px-4">
-          <div className="grid grid-cols-4 gap-1 p-1 rounded-2xl bg-[#140929] border border-white/10">
-            {(
-              [
-                { id: 'recharge', label: 'Top Up', icon: Coins },
-                { id: 'withdraw', label: 'Withdraw', icon: ArrowDownLeft },
-                { id: 'exchange', label: 'Exchange', icon: Repeat },
-                { id: 'history', label: 'Records', icon: History },
-              ] as const
-            ).map((tab) => {
-              const isActive = activeTab === tab.id;
-              const TabIcon = tab.icon;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`min-h-[50px] px-1.5 py-2 rounded-xl transition-all flex flex-col items-center justify-center gap-1 cursor-pointer ${
-                    isActive
-                      ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white shadow-md font-black'
-                      : 'text-zinc-400 hover:text-white font-semibold'
-                  }`}
-                >
-                  <TabIcon className="w-4 h-4 shrink-0" />
-                  <span className="text-[11px] leading-none whitespace-nowrap truncate max-w-full">
-                    {tab.label}
-                  </span>
-                </button>
-              );
-            })}
-          </div>
-        </div>
-
-        {/* =========================================================================
-            TAB 1: BUY COINS (PKR 2.50 / COIN — EASYPAISA, JAZZCASH, BANK TRANSFER)
-            ========================================================================= */}
-        {activeTab === 'recharge' && (
-          <div className="p-4 space-y-4">
-            {/* Official Coin Rate Strip */}
-            <div className="p-3.5 rounded-2xl bg-gradient-to-r from-emerald-500/15 via-purple-500/15 to-amber-500/15 border border-emerald-400/35 flex items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-xl bg-amber-400/20 border border-amber-400/40 flex items-center justify-center text-amber-300 shrink-0">
-                  <Coins className="w-4 h-4" />
-                </div>
-                <div className="min-w-0">
-                  <div className="text-xs font-black text-white truncate">
-                    Official Rate: Rs. {COIN_RATE_PKR.toFixed(2)} / Coin
-                  </div>
-                  <p className="text-[11px] text-zinc-300 mt-0.5 truncate">
-                    EasyPaisa, JazzCash &amp; Bank Transfer
-                  </p>
-                </div>
-              </div>
-              <span className="text-xs font-mono font-black text-emerald-300 whitespace-nowrap shrink-0">
-                Rs. 2.50
-              </span>
-            </div>
-
-            {/* Coin Packages Grid */}
-            <div>
-              <div className="flex items-center justify-between gap-2 mb-2.5">
-                <h3 className="text-xs font-black text-zinc-200">Select Coin Package</h3>
-                <span className="text-[11px] text-emerald-300 font-semibold whitespace-nowrap">
-                  1 Coin = Rs. {COIN_RATE_PKR.toFixed(2)}
-                </span>
-              </div>
-
-              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-                {coinPackages.map((pkg, idx) => {
-                  const isSelected = !customCoinsInput && selectedPackage.coins === pkg.coins;
-                  return (
-                    <button
-                      key={idx}
-                      type="button"
-                      onClick={() => {
-                        setCustomCoinsInput('');
-                        setSelectedPackage(pkg);
-                      }}
-                      className={`relative p-3.5 rounded-2xl border text-left transition-all cursor-pointer flex flex-col justify-between min-h-[104px] ${
-                        isSelected
-                          ? 'bg-[#2A114D] border-amber-400 shadow-lg shadow-amber-500/15'
-                          : 'bg-white/[0.04] border-white/10 hover:border-white/25'
-                      }`}
-                    >
-                      {pkg.popular && (
-                        <span className="absolute -top-2 right-2 px-2 py-0.5 rounded-md bg-gradient-to-r from-amber-400 to-rose-500 text-black text-[9px] font-black shadow whitespace-nowrap">
-                          Popular
-                        </span>
-                      )}
-                      {pkg.bestValue && (
-                        <span className="absolute -top-2 right-2 px-2 py-0.5 rounded-md bg-gradient-to-r from-emerald-400 to-teal-500 text-black text-[9px] font-black shadow whitespace-nowrap">
-                          Best Value
-                        </span>
-                      )}
-
-                      <div className="flex items-center gap-2 mb-2 min-w-0">
-                        <div className="w-7 h-7 rounded-full bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
-                          <Coins className="w-4 h-4 fill-current" />
-                        </div>
-                        <div className="min-w-0">
-                          <div className="text-base font-black font-mono tabular-nums text-white truncate">
-                            {formatGiftNumber(pkg.coins)}
-                          </div>
-                          {pkg.bonus > 0 && (
-                            <div className="text-[10px] font-bold text-emerald-400 font-mono tabular-nums truncate">
-                              +{pkg.bonus} Bonus
-                            </div>
-                          )}
-                        </div>
-                      </div>
-
-                      <div className="pt-2 border-t border-white/10 flex items-center justify-between gap-1">
-                        <span className="text-xs font-black text-amber-300 font-mono tabular-nums truncate">
-                          {formatPkr(pkg.pricePkr)}
-                        </span>
-                        <span className="text-[10px] font-bold text-emerald-300 shrink-0">PKR</span>
-                      </div>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Custom Coin Amount Calculator */}
-            <div className="p-4 rounded-2xl bg-[#140929] border border-white/10 space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-bold text-zinc-200">Custom Coins Amount</label>
-                <span className="text-xs font-mono tabular-nums font-black text-amber-300 whitespace-nowrap">
-                  Total: {formatPkr(effectivePurchasePkr)}
-                </span>
-              </div>
-              <input
-                type="number"
-                min={10}
-                step={10}
-                value={customCoinsInput}
-                onChange={(e) => setCustomCoinsInput(e.target.value)}
-                placeholder="e.g. 200, 1500, 20000"
-                className="w-full h-11 px-3.5 rounded-xl bg-black/40 border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-mono tabular-nums font-bold text-white"
-              />
-            </div>
-
-            {/* Payment Method Selector */}
-            <div>
-              <h3 className="text-xs font-bold text-zinc-200 mb-2">Payment Method</h3>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { id: 'EasyPaisa', label: 'EasyPaisa', accent: 'from-emerald-600 to-green-500' },
-                    { id: 'JazzCash', label: 'JazzCash', accent: 'from-rose-600 to-amber-500' },
-                    { id: 'Bank Transfer', label: 'Bank', accent: 'from-blue-600 to-indigo-500' },
-                  ] as const
-                ).map((m) => {
-                  const isSelected = paymentMethod === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setPaymentMethod(m.id)}
-                      className={`min-h-[44px] px-2.5 py-2 rounded-xl text-center text-xs font-black border transition-all cursor-pointer active:scale-95 flex items-center justify-center whitespace-nowrap ${
-                        isSelected
-                          ? `bg-gradient-to-r ${m.accent} text-white border-white/40 shadow-lg`
-                          : 'bg-white/5 border-white/10 text-zinc-300 hover:text-white'
-                      }`}
-                    >
-                      <span className="truncate">{m.label}</span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Buy Coins Primary CTA */}
-            <button
-              type="button"
-              onClick={handleCheckout}
-              className="w-full min-h-[48px] px-4 py-3 rounded-2xl bg-gradient-to-r from-amber-400 via-pink-500 to-[#7928CA] hover:brightness-110 text-white font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg shadow-pink-500/25 transition-all cursor-pointer active:scale-[0.98]"
-            >
-              <CreditCard className="w-4 h-4 shrink-0" />
-              <span className="truncate">
-                Buy {formatGiftNumber(effectivePurchaseCoins)} Coins · {formatPkr(effectivePurchasePkr)}
-              </span>
-            </button>
-
-            {/* User's Submitted Coin Purchase Orders */}
-            {myPurchaseOrders.length > 0 && (
-              <div className="pt-3 border-t border-white/10 space-y-2">
-                <div className="flex items-center justify-between">
-                  <span className="text-xs font-bold text-amber-300">
-                    My Coin Orders ({myPurchaseOrders.length})
-                  </span>
-                </div>
-                {myPurchaseOrders.slice(0, 6).map((ord) => (
-                  <div
-                    key={ord.id}
-                    className="p-3 rounded-2xl bg-[#150C28] border border-white/10 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-black text-white truncate">
-                        {formatGiftNumber(ord.coins)} Coins
-                        {ord.bonusCoins ? ` (+${ord.bonusCoins})` : ''} · {ord.paymentMethod}
-                      </div>
-                      <div className="text-[11px] text-zinc-400 font-mono truncate">
-                        {ord.paymentNumber} · {ord.accountHolderName}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0">
-                      <div className="text-xs font-mono tabular-nums font-black text-amber-300">
-                        {formatPkr(ord.totalPkr)}
-                      </div>
-                      <span
-                        className={`text-[10px] font-bold capitalize ${
-                          ord.status === 'approved'
-                            ? 'text-emerald-400'
-                            : ord.status === 'rejected'
-                            ? 'text-rose-400'
-                            : 'text-amber-300'
-                        }`}
-                      >
-                        {ord.status}
-                      </span>
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-          </div>
+            <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
+          </button>
         )}
 
-        {/* =========================================================================
-            TAB 2: WITHDRAW DIAMONDS (MANDATORY KYC GATE + Rs. 2.50 PKR PER DIAMOND)
-            ========================================================================= */}
-        {activeTab === 'withdraw' && !isKycApproved && (
-          <div className="p-4 space-y-4">
-            <div className="p-5 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-4">
-              <div className="flex items-start gap-3">
-                <div className="w-10 h-10 rounded-xl bg-amber-500/20 flex items-center justify-center shrink-0">
-                  <Lock className="w-5 h-5 text-amber-400" />
-                </div>
-                <div className="space-y-1.5">
-                  <h3 className="text-sm font-bold text-amber-300">
-                    KYC Verification Required
-                  </h3>
-                  <p className="text-xs text-zinc-200 leading-relaxed">
-                    {KYC_REQUIRED_WITHDRAWAL_MESSAGE}
-                  </p>
-                  <p className="text-[11px] text-zinc-400">
-                    Current KYC Status:{' '}
-                    <span className={`font-semibold ${kycStatusMeta.colorClass}`}>
-                      {kycStatusMeta.label}
-                    </span>
-                  </p>
-                </div>
-              </div>
+        {/* Full-Width Underline Tab Navigation */}
+        <nav className="grid grid-cols-4 border-b border-white/[0.06] sticky top-14 z-20 bg-[#0B0914]/95 backdrop-blur-xl">
+          {(
+            [
+              { id: 'recharge', label: 'Top Up' },
+              { id: 'withdraw', label: 'Withdraw' },
+              { id: 'exchange', label: 'Exchange' },
+              { id: 'history', label: 'Records' },
+            ] as const
+          ).map((tab) => {
+            const active = activeTab === tab.id;
+            return (
               <button
+                key={tab.id}
                 type="button"
-                onClick={() => setCurrentScreen('kyc_verification')}
-                className="w-full h-11 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-sm font-bold cursor-pointer"
-              >
-                Complete KYC
-              </button>
-            </div>
-          </div>
-        )}
-
-        {activeTab === 'withdraw' && isKycApproved && (
-          <form onSubmit={handleSubmitWithdrawal} className="p-4 space-y-4">
-            <div className="flex items-center justify-between gap-2 px-3.5 py-2.5 rounded-xl bg-emerald-500/10 border border-emerald-500/30">
-              <span className="text-xs font-semibold text-emerald-300 flex items-center gap-1.5">
-                <ShieldCheck className="w-4 h-4 shrink-0" />
-                KYC Verified · Withdrawals Unlocked
-              </span>
-              <button
-                type="button"
-                onClick={() => setCurrentScreen('withdrawal')}
-                className="text-[11px] font-bold text-white underline cursor-pointer"
-              >
-                Full History ({myWithdrawals.length})
-              </button>
-            </div>
-            {/* Status & Eligibility Card */}
-            <div className="p-4 rounded-2xl bg-gradient-to-r from-[#170B28] via-[#100720] to-[#0A0314] border border-[#EC4899]/30 space-y-2.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-xs font-black text-white flex items-center gap-1.5">
-                  <span className="text-sm leading-none">💎</span>
-                  <span>Diamond Cash Out (PKR)</span>
-                </span>
-                <span className="text-[11px] font-mono font-bold text-emerald-400 whitespace-nowrap">
-                  1 💎 = Rs. {DIAMOND_RATE_PKR.toFixed(2)} PKR
-                </span>
-              </div>
-
-              <p className="text-[11px] text-zinc-300 leading-relaxed">
-                Your Earnings Diamonds carry the exact same value as Coins:{' '}
-                <strong className="text-white">Rs. {DIAMOND_RATE_PKR.toFixed(2)} PKR per Diamond</strong>. Withdraw
-                directly to JazzCash, EasyPaisa, or any Pakistani Bank Account.
-              </p>
-
-              <div
-                className={`p-3 rounded-xl border text-xs flex items-start gap-2 ${
-                  isEligibleForWithdraw
-                    ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200'
-                    : 'bg-rose-500/15 border-rose-500/30 text-rose-200'
+                onClick={() => setActiveTab(tab.id)}
+                className={`relative h-11 text-[13px] font-semibold transition-colors cursor-pointer ${
+                  active ? 'text-white' : 'text-zinc-500 hover:text-zinc-300'
                 }`}
               >
-                <Info className="w-4 h-4 shrink-0 mt-0.5" />
-                <span>
-                  {isEligibleForWithdraw
-                    ? `Eligible! Available: ${diamonds.toLocaleString()} 💎 (${formatPkr(diamondsPkrValue)}). Minimum cash out is ${MIN_WITHDRAWAL_DIAMONDS} 💎 (${formatPkr(MIN_WITHDRAWAL_PKR)}).`
-                    : `Minimum withdrawal is ${MIN_WITHDRAWAL_DIAMONDS.toLocaleString()} 💎 (${formatPkr(MIN_WITHDRAWAL_PKR)}). You need ${(MIN_WITHDRAWAL_DIAMONDS - diamonds).toLocaleString()} more 💎.`}
-                </span>
-              </div>
-            </div>
+                {tab.label}
+                {active && (
+                  <span className="absolute bottom-0 left-3 right-3 h-0.5 rounded-full bg-amber-400" />
+                )}
+              </button>
+            );
+          })}
+        </nav>
 
-            {/* Available vs Held Breakdown Strip */}
-            <div className="grid grid-cols-3 gap-2">
-              <div className="p-3 rounded-xl bg-emerald-500/10 border border-emerald-500/25">
-                <p className="text-[10px] text-emerald-300 font-semibold">Available</p>
-                <p className="text-xs font-mono tabular-nums font-black text-white mt-0.5">
-                  {diamonds.toLocaleString()} 💎
-                </p>
-                <p className="text-[10px] font-mono tabular-nums text-emerald-400">
-                  {formatPkr(diamondsPkrValue)}
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-amber-500/10 border border-amber-500/25">
-                <p className="text-[10px] text-amber-300 font-semibold">On Hold</p>
-                <p className="text-xs font-mono tabular-nums font-black text-amber-300 mt-0.5">
-                  {effectiveHeldDiamonds.toLocaleString()} 💎
-                </p>
-                <p className="text-[10px] font-mono tabular-nums text-amber-200/80">
-                  {formatPkr(heldDiamondsPkrValue)}
-                </p>
-              </div>
-              <div className="p-3 rounded-xl bg-white/[0.04] border border-white/10">
-                <p className="text-[10px] text-zinc-400 font-semibold">Total</p>
-                <p className="text-xs font-mono tabular-nums font-black text-white mt-0.5">
-                  {totalEarningsDiamonds.toLocaleString()} 💎
-                </p>
-                <p className="text-[10px] font-mono tabular-nums text-zinc-400">
-                  {formatPkr(totalEarningsPkrValue)}
-                </p>
-              </div>
-            </div>
+        {/* ====================================================================
+            TAB 1: TOP UP (WHATSAPP MANUAL PURCHASE + DISABLED ONLINE GATEWAYS)
+           ==================================================================== */}
+        {activeTab === 'recharge' && (
+          <div>
+            <SectionLabel
+              title="Coin Packages"
+              rightText={`Rs. ${COIN_RATE_PKR.toFixed(2)} / Coin`}
+            />
 
-            {/* Amount to Withdraw (Two-Way Diamonds ↔ PKR Converter at Rs. 2.50 / 💎) */}
-            <div className="space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-bold text-zinc-200">Withdrawal Amount (Diamonds ↔ PKR)</label>
-                <span className="text-[11px] font-mono tabular-nums font-bold text-emerald-400 whitespace-nowrap">
-                  1,000 💎 = Rs. 2,500
-                </span>
-              </div>
-
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <div>
-                  <span className="text-[10px] text-zinc-400 block mb-1">Diamonds (💎)</span>
-                  <div className="relative">
-                    <span className="text-sm absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">💎</span>
-                    <input
-                      type="number"
-                      min={MIN_WITHDRAWAL_DIAMONDS}
-                      max={Math.max(MIN_WITHDRAWAL_DIAMONDS, diamonds)}
-                      step={10}
-                      value={withdrawDiamondsAmount || ''}
-                      onChange={(e) => setWithdrawDiamondsAmount(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                      placeholder={String(MIN_WITHDRAWAL_DIAMONDS)}
-                      className="w-full h-12 pl-9 pr-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-sm font-mono tabular-nums font-bold text-white"
-                    />
-                  </div>
-                </div>
-                <div>
-                  <span className="text-[10px] text-zinc-400 block mb-1">Exact Payout (PKR @ Rs. 2.50 / 💎)</span>
-                  <div className="relative">
-                    <span className="text-xs font-mono font-bold text-emerald-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none">
-                      Rs.
-                    </span>
-                    <input
-                      type="number"
-                      min={MIN_WITHDRAWAL_PKR}
-                      step={25}
-                      value={estimatedPkrPayout || ''}
-                      onChange={(e) => {
-                        const rawPkr = Number(e.target.value);
-                        setWithdrawDiamondsAmount(calculateDiamondsFromPkr(rawPkr));
-                      }}
-                      placeholder={String(MIN_WITHDRAWAL_PKR)}
-                      className="w-full h-12 pl-10 pr-3 rounded-xl bg-emerald-500/10 border border-emerald-400/35 focus:border-emerald-400 focus:outline-none text-sm font-mono tabular-nums font-black text-emerald-300"
-                    />
-                  </div>
-                </div>
-              </div>
-
-              {/* Quick Diamond Presets (Clean responsive grid, zero overflow) */}
-              <div className="grid grid-cols-3 sm:grid-cols-5 gap-2 pt-1">
-                {withdrawPresets.map((preset) => {
-                  const isSelected = safeWithdrawDiamonds === preset.value && preset.value > 0;
+            {/* Clean Selectable Coin Package Boxes Grid */}
+            <div className="px-4 pb-3 border-b border-white/[0.06]">
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+                {coinPackages.map((pkg) => {
+                  const isSelected = parsedCustomCoins < 10 && selectedPackage.coins === pkg.coins;
                   return (
                     <button
-                      key={preset.label}
+                      key={pkg.coins}
                       type="button"
-                      onClick={() => setWithdrawDiamondsAmount(preset.value)}
-                      className={`min-h-[46px] px-2 py-1.5 rounded-xl border transition-all cursor-pointer flex flex-col items-center justify-center leading-tight ${
+                      onClick={() => {
+                        setSelectedPackage(pkg);
+                        setCustomCoinsInput('');
+                        setPurchaseError(null);
+                      }}
+                      className={`relative rounded-2xl p-3.5 text-left transition-all cursor-pointer active:scale-[0.98] border ${
                         isSelected
-                          ? 'bg-emerald-500 text-black border-emerald-400 shadow font-black'
-                          : 'bg-white/5 hover:bg-white/10 text-zinc-200 border-white/10 font-bold'
+                          ? 'bg-gradient-to-b from-amber-500/[0.16] to-amber-500/[0.05] border-amber-400 shadow-[0_0_0_1px_rgba(251,191,36,0.35)]'
+                          : 'bg-[#141124] border-white/[0.08] hover:border-white/[0.18]'
                       }`}
                     >
-                      <span className="text-[11px] font-mono tabular-nums whitespace-nowrap">{preset.label}</span>
-                      <span
-                        className={`text-[9.5px] font-mono tabular-nums whitespace-nowrap mt-0.5 ${
-                          isSelected ? 'text-black/80' : 'text-zinc-400'
+                      {/* Top row: Tag or Selected check */}
+                      <div className="flex items-center justify-between gap-1 min-h-[18px] mb-2">
+                        {pkg.tag ? (
+                          <span
+                            className={`text-[10px] font-bold uppercase tracking-wide ${
+                              isSelected ? 'text-amber-300' : 'text-amber-400/90'
+                            }`}
+                          >
+                            {pkg.tag}
+                          </span>
+                        ) : (
+                          <span />
+                        )}
+                        <span
+                          className={`w-4 h-4 rounded-full border flex items-center justify-center shrink-0 transition-colors ${
+                            isSelected
+                              ? 'border-amber-400 bg-amber-400 text-black'
+                              : 'border-white/20 bg-transparent'
+                          }`}
+                        >
+                          {isSelected && <Check className="w-2.5 h-2.5 stroke-[3]" />}
+                        </span>
+                      </div>
+
+                      {/* Coin Amount */}
+                      <div className="flex items-center gap-1.5">
+                        <Coins className="w-4 h-4 text-amber-400 shrink-0" />
+                        <span className="text-[17px] font-extrabold text-white tabular-nums tracking-tight">
+                          {pkg.coins.toLocaleString()}
+                        </span>
+                      </div>
+
+                      {/* Bonus Line */}
+                      <p className="mt-0.5 text-[11px] font-semibold tabular-nums min-h-[16px]">
+                        {pkg.bonus > 0 ? (
+                          <span className="text-emerald-400">
+                            +{pkg.bonus.toLocaleString()} Bonus Coins
+                          </span>
+                        ) : (
+                          <span className="text-zinc-500">Standard Pack</span>
+                        )}
+                      </p>
+
+                      {/* Price Footer */}
+                      <div
+                        className={`mt-3 pt-2 border-t flex items-center justify-between ${
+                          isSelected ? 'border-amber-400/25' : 'border-white/[0.06]'
                         }`}
                       >
-                        {preset.sub}
-                      </span>
+                        <span className="text-[10px] uppercase tracking-wider text-zinc-500 font-semibold">
+                          Price
+                        </span>
+                        <span
+                          className={`text-[13px] font-bold tabular-nums ${
+                            isSelected ? 'text-amber-300' : 'text-zinc-100'
+                          }`}
+                        >
+                          {formatPkr(pkg.pricePkr)}
+                        </span>
+                      </div>
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {/* Live Pakistani Rupee (PKR) Payout & Hold Breakdown Card */}
-            <div className="p-4 rounded-2xl bg-[#140A28] border border-amber-400/30 space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-bold text-zinc-300">Net Payout (PKR)</span>
-                <span className="text-base font-mono tabular-nums font-black text-amber-300 whitespace-nowrap">
-                  {formatPkr(estimatedPkrPayout)}
-                </span>
+            {/* Custom Amount Divider Row */}
+            <div className="px-4 py-3.5 flex items-center justify-between gap-3 border-b border-white/[0.06]">
+              <div className="min-w-0 flex-1">
+                <label
+                  htmlFor="custom-coins-input"
+                  className="block text-[13px] font-medium text-zinc-200"
+                >
+                  Custom Amount
+                </label>
+                <p className="text-[11px] text-zinc-500">Minimum 10 Coins (Rs. 25)</p>
               </div>
-
-              <div className="px-3 py-2 rounded-xl bg-black/40 border border-white/10 flex items-center justify-between text-[11px] font-mono tabular-nums">
-                <span className="text-zinc-300">
-                  {safeWithdrawDiamonds.toLocaleString()} 💎 × Rs. {DIAMOND_RATE_PKR.toFixed(2)}
-                </span>
-                <span className="font-black text-emerald-400">= {formatPkr(estimatedPkrPayout)}</span>
-              </div>
-
-              <p className="text-[11px] text-zinc-400 pt-0.5 leading-relaxed">
-                Upon submission, <strong className="text-amber-300">{safeWithdrawDiamonds.toLocaleString()} 💎</strong>{' '}
-                are placed <strong className="text-white">On Hold</strong> and cannot be exchanged until payout completes.
-                Your remaining available balance remains exchangeable. If rejected or cancelled, held diamonds return automatically.
-              </p>
-            </div>
-
-            {/* Withdrawal Channel Selector — 3 Supported Channels */}
-            <div className="space-y-2">
-              <label className="text-xs font-bold text-zinc-200 block">Withdrawal Channel</label>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    { id: 'JazzCash', label: 'JazzCash' },
-                    { id: 'EasyPaisa', label: 'EasyPaisa' },
-                    { id: 'Bank', label: 'Bank Account' },
-                  ] as const
-                ).map((m) => {
-                  const isSelected = withdrawMethod === m.id;
-                  return (
-                    <button
-                      key={m.id}
-                      type="button"
-                      onClick={() => setWithdrawMethod(m.id)}
-                      className={`min-h-[44px] px-3 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center whitespace-nowrap ${
-                        isSelected
-                          ? 'bg-gradient-to-r from-emerald-600 to-teal-600 border-emerald-400 text-white shadow font-black'
-                          : 'bg-white/5 border-white/10 text-zinc-300 hover:text-white'
-                      }`}
-                    >
-                      <span className="truncate">{m.label}</span>
-                    </button>
-                  );
-                })}
+              <div className="flex items-center gap-2.5 shrink-0">
+                <input
+                  id="custom-coins-input"
+                  type="number"
+                  min={10}
+                  inputMode="numeric"
+                  value={customCoinsInput}
+                  onChange={(e) => {
+                    setCustomCoinsInput(e.target.value);
+                    setPurchaseError(null);
+                  }}
+                  placeholder="e.g. 750"
+                  className="w-28 h-9 px-3 rounded-lg bg-white/[0.05] border border-white/[0.1] text-right text-sm font-semibold text-white placeholder:text-zinc-600 focus:outline-none focus:border-amber-400/60 tabular-nums"
+                />
+                {parsedCustomCoins >= 10 && (
+                  <span className="text-xs font-bold text-amber-300 tabular-nums whitespace-nowrap">
+                    {formatPkr(calculateCoinPricePkr(parsedCustomCoins))}
+                  </span>
+                )}
               </div>
             </div>
 
-            {/* Account Details Form */}
-            <div className="p-4 rounded-2xl bg-white/[0.04] border border-white/10 space-y-3">
-              {withdrawMethod === 'Bank' && (
-                <>
-                  <div>
-                    <label className="text-xs font-semibold text-zinc-300 block mb-1.5">
-                      Select Pakistani Bank
-                    </label>
-                    <select
-                      value={bankName}
-                      onChange={(e) => setBankName(e.target.value)}
-                      className="w-full h-11 px-3 rounded-xl bg-[#140929] border border-white/15 focus:border-emerald-400 text-xs text-white"
-                    >
-                      {PAKISTANI_BANKS.map((bank, idx) => (
-                        <option key={idx} value={bank}>
-                          {bank}
-                        </option>
-                      ))}
-                    </select>
+            {/* Payment Methods Section — Online Methods Visible But Disabled */}
+            <SectionLabel title="Payment Methods" />
+            <div className="border-t border-white/[0.06]">
+              {/* Active Official WhatsApp Recharge */}
+              <div className="px-4 py-3.5 flex items-center justify-between gap-3 border-b border-white/[0.06] bg-emerald-500/[0.05]">
+                <div className="flex items-center gap-3 min-w-0">
+                  <MessageCircle className="w-5 h-5 text-emerald-400 shrink-0" />
+                  <div className="min-w-0">
+                    <p className="text-[14px] font-semibold text-white truncate">
+                      {rechargeWaConfig.label || 'WhatsApp Official Recharge'}
+                    </p>
+                    <p className="text-[11px] text-zinc-400 truncate">
+                      {parsedWaContact.isValid
+                        ? `${parsedWaContact.display} · Pay & send slip on WhatsApp`
+                        : 'Manual coin recharge via Official WhatsApp Desk'}
+                    </p>
                   </div>
+                </div>
+                <span className="text-[11px] font-semibold text-emerald-400 shrink-0">Active</span>
+              </div>
 
-                  {bankName === 'Other / Custom Bank' && (
-                    <div>
-                      <label className="text-xs font-semibold text-zinc-300 block mb-1.5">Bank Name</label>
-                      <input
-                        type="text"
-                        value={customBankName}
-                        onChange={(e) => setCustomBankName(e.target.value)}
-                        placeholder="e.g. Dubai Islamic Bank Pakistan"
-                        className="w-full h-11 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs text-white"
-                      />
+              {/* Disabled Online Payment Gateways (Visible & Non-Selectable) */}
+              {(
+                [
+                  { id: 'easypaisa', name: 'EasyPaisa', subtitle: 'Automated online checkout' },
+                  { id: 'jazzcash', name: 'JazzCash', subtitle: 'Automated online checkout' },
+                  { id: 'bank', name: 'Bank Transfer', subtitle: 'Automated online checkout' },
+                ] as const
+              ).map((method) => (
+                <button
+                  key={method.id}
+                  type="button"
+                  disabled
+                  aria-disabled="true"
+                  className="w-full px-4 py-3 flex items-center justify-between gap-3 border-b border-white/[0.06] opacity-45 cursor-not-allowed text-left"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <Lock className="w-4 h-4 text-zinc-500 shrink-0" />
+                    <div className="min-w-0">
+                      <p className="text-[13px] font-medium text-zinc-300 truncate">{method.name}</p>
+                      <p className="text-[11px] text-zinc-500 truncate">{method.subtitle}</p>
                     </div>
-                  )}
-
-                  <div>
-                    <label className="text-xs font-semibold text-zinc-300 block mb-1.5">
-                      Branch Name / City (Optional)
-                    </label>
-                    <input
-                      type="text"
-                      value={branchCity}
-                      onChange={(e) => setBranchCity(e.target.value)}
-                      placeholder="e.g. Main Boulevard Lahore"
-                      className="w-full h-11 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs text-white"
-                    />
                   </div>
-                </>
-              )}
-
-              <div>
-                <label className="text-xs font-semibold text-zinc-300 block mb-1.5">
-                  Account Title (Beneficiary Name)
-                </label>
-                <input
-                  type="text"
-                  value={accountTitle}
-                  onChange={(e) => setAccountTitle(e.target.value)}
-                  placeholder="e.g. Muhammad Ali Khan"
-                  className="w-full h-11 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs text-white"
-                />
-              </div>
-
-              <div>
-                <label className="text-xs font-semibold text-zinc-300 block mb-1.5">
-                  {withdrawMethod === 'Bank'
-                    ? 'Account Number / IBAN (PKxx...)'
-                    : `${withdrawMethod} Mobile Number`}
-                </label>
-                <input
-                  type="text"
-                  value={accountNumber}
-                  onChange={(e) => setAccountNumber(e.target.value)}
-                  placeholder={
-                    withdrawMethod === 'Bank'
-                      ? 'PK36MEZN0000123456789012'
-                      : '03001234567'
-                  }
-                  className="w-full h-11 px-3 rounded-xl bg-white/5 border border-white/15 focus:border-emerald-400 focus:outline-none text-xs font-mono text-white"
-                />
-              </div>
+                  <span className="text-[11px] font-medium text-zinc-500 shrink-0">Unavailable</span>
+                </button>
+              ))}
             </div>
 
-            {/* Feedback */}
-            {withdrawError && (
-              <div className="p-3 rounded-xl bg-rose-500/20 border border-rose-500/40 text-rose-200 text-xs flex items-center gap-2">
-                <AlertCircle className="w-4 h-4 shrink-0 text-rose-400" />
-                <span>{withdrawError}</span>
+            {/* Inline Feedback */}
+            {purchaseError && (
+              <div className="px-4 py-3 border-b border-white/[0.06] bg-rose-500/10 flex items-start gap-2 text-xs text-rose-300">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{purchaseError}</span>
+              </div>
+            )}
+            {purchaseSuccess && (
+              <div className="px-4 py-3 border-b border-white/[0.06] bg-emerald-500/10 flex items-start gap-2 text-xs text-emerald-300">
+                <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{purchaseSuccess}</span>
               </div>
             )}
 
-            {withdrawSuccess && (
-              <div className="p-3 rounded-xl bg-emerald-500/20 border border-emerald-500/40 text-emerald-200 text-xs flex items-center gap-2">
-                <CheckCircle2 className="w-4 h-4 shrink-0 text-emerald-400" />
-                <span>{withdrawSuccess}</span>
+            {/* Buy Now CTA Bar */}
+            <div className="px-4 py-4 border-b border-white/[0.06]">
+              <div className="flex items-center justify-between text-xs text-zinc-400 mb-3">
+                <span>
+                  Selected:{' '}
+                  <strong className="text-white tabular-nums">
+                    {effectivePurchaseCoins.toLocaleString()} Coins
+                    {effectivePurchaseBonus > 0 ? ` + ${effectivePurchaseBonus.toLocaleString()} bonus` : ''}
+                  </strong>
+                </span>
+                <span className="text-white font-bold tabular-nums">
+                  {formatPkr(effectivePurchasePkr)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={handleOpenBuyNow}
+                className="w-full h-12 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 active:scale-[0.99] transition cursor-pointer"
+              >
+                <MessageCircle className="w-4 h-4" />
+                <span>Buy Now · {formatPkr(effectivePurchasePkr)}</span>
+              </button>
+            </div>
+
+            {/* My Coin Purchase Orders (Clean Divider Rows) */}
+            {myPurchaseOrders.length > 0 && (
+              <div>
+                <SectionLabel
+                  title="My Coin Orders"
+                  rightText={`${myPurchaseOrders.length} total`}
+                />
+                <div className="border-t border-white/[0.06]">
+                  {myPurchaseOrders.slice(0, 12).map((order) => (
+                    <div
+                      key={order.id}
+                      className="px-4 py-3.5 flex items-center justify-between gap-3 border-b border-white/[0.06]"
+                    >
+                      <div className="min-w-0">
+                        <p className="text-[13px] font-semibold text-white tabular-nums truncate">
+                          {Number(order.coins || 0).toLocaleString()} Coins
+                          {Number(order.bonusCoins || 0) > 0 && (
+                            <span className="text-emerald-400 font-medium">
+                              {' '}
+                              +{Number(order.bonusCoins).toLocaleString()}
+                            </span>
+                          )}
+                        </p>
+                        <p className="text-[11px] text-zinc-500 tabular-nums mt-0.5 truncate">
+                          #{order.id.slice(-6).toUpperCase()} · {formatPkr(Number(order.totalPkr || 0))} ·{' '}
+                          {order.createdAt ? new Date(order.createdAt).toLocaleDateString() : ''}
+                        </p>
+                        {order.status === 'rejected' && order.rejectedReason && (
+                          <p className="text-[11px] text-rose-400 mt-0.5 truncate">
+                            {order.rejectedReason}
+                          </p>
+                        )}
+                      </div>
+
+                      <span
+                        className={`text-[11px] font-semibold shrink-0 capitalize ${
+                          order.status === 'approved'
+                            ? 'text-emerald-400'
+                            : order.status === 'rejected'
+                            ? 'text-rose-400'
+                            : 'text-amber-400'
+                        }`}
+                      >
+                        {order.status === 'pending' ? 'Pending Approval' : order.status}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
+          </div>
+        )}
 
-            {/* Submit Withdrawal CTA */}
+        {/* ====================================================================
+            TAB 2: WITHDRAW EARNINGS (CLEAN FULL-WIDTH DIVIDER LAYOUT)
+           ==================================================================== */}
+        {activeTab === 'withdraw' && (
+          <div>
+            {/* KYC Verification Row */}
             <button
-              type="submit"
-              disabled={
-                !isEligibleForWithdraw ||
-                isProcessingWithdraw ||
-                safeWithdrawDiamonds < MIN_WITHDRAWAL_DIAMONDS ||
-                diamonds < safeWithdrawDiamonds
-              }
-              className={`w-full min-h-[48px] px-4 py-3 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all ${
-                !isEligibleForWithdraw ||
-                isProcessingWithdraw ||
-                safeWithdrawDiamonds < MIN_WITHDRAWAL_DIAMONDS ||
-                diamonds < safeWithdrawDiamonds
-                  ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-60'
-                  : 'bg-gradient-to-r from-emerald-500 via-teal-500 to-emerald-600 text-white shadow-emerald-500/25 hover:brightness-110 active:scale-[0.98] cursor-pointer'
-              }`}
+              type="button"
+              onClick={() => setCurrentScreen('kyc_verification')}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-3 border-b border-white/[0.06] active:bg-white/[0.03] transition-colors cursor-pointer text-left"
             >
-              <ArrowDownLeft className="w-4 h-4 shrink-0" />
-              <span className="truncate">
-                {isProcessingWithdraw
-                  ? 'Submitting Cash Out...'
-                  : `Withdraw ${safeWithdrawDiamonds.toLocaleString()} 💎 · ${formatPkr(estimatedPkrPayout)}`}
-              </span>
+              <div className="flex items-center gap-3 min-w-0">
+                <ShieldCheck
+                  className={`w-5 h-5 shrink-0 ${
+                    isKycApproved ? 'text-emerald-400' : 'text-amber-400'
+                  }`}
+                />
+                <div className="min-w-0">
+                  <p className="text-[13px] font-semibold text-white">
+                    KYC Verification · {kycStatusMeta.label}
+                  </p>
+                  <p className="text-[11px] text-zinc-400 truncate">
+                    {isKycApproved
+                      ? 'Verified account — withdrawals enabled.'
+                      : 'Complete KYC verification to unlock PKR payouts.'}
+                  </p>
+                </div>
+              </div>
+              <ChevronRight className="w-4 h-4 text-zinc-500 shrink-0" />
             </button>
 
-            {/* Active On-Hold Withdrawals List (Live from Firestore withdrawal_requests) */}
+            {/* Active Pending Hold Rows */}
             {activePendingWithdrawals.length > 0 && (
-              <div className="mt-4 pt-4 border-t border-white/10 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>Active Held Withdrawals ({activePendingWithdrawals.length})</span>
-                  </span>
-                  <span className="text-[11px] font-mono tabular-nums text-amber-200">
-                    {effectiveHeldDiamonds.toLocaleString()} 💎 ({formatPkr(heldDiamondsPkrValue)})
-                  </span>
-                </div>
-
-                <div className="space-y-2">
+              <div>
+                <SectionLabel
+                  title="Locked On Hold"
+                  rightText={`${effectiveHeldDiamonds.toLocaleString()} 💎 (${formatPkr(heldDiamondsPkrValue)})`}
+                />
+                <div className="border-t border-white/[0.06]">
                   {activePendingWithdrawals.map((req) => {
-                    const st = getWithdrawalStatusMeta(req.status);
-                    const reqDiamonds = Math.max(0, Math.floor(Number(req.amountDiamonds || 0)));
-                    const reqPkr = Number(req.amountPkr || calculateDiamondValuePkr(reqDiamonds));
+                    const meta = getWithdrawalStatusMeta(req.status);
+                    const isCancelling = cancellingWithdrawId === req.id;
                     return (
                       <div
                         key={req.id}
-                        className="p-3 rounded-2xl bg-[#170E28] border border-amber-400/30 space-y-2"
+                        className="px-4 py-3.5 flex items-center justify-between gap-3 border-b border-white/[0.06]"
                       >
-                        <div className="flex items-center justify-between gap-3">
-                          <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                            <div className="w-9 h-9 rounded-xl bg-amber-400/20 text-amber-300 flex items-center justify-center shrink-0">
-                              <Clock className="w-4 h-4" />
-                            </div>
-                            <div className="min-w-0 flex-1">
-                              <div className="text-xs font-bold text-white truncate">
-                                {WITHDRAWAL_METHOD_LABELS[req.paymentMethod] || req.paymentMethod} ·{' '}
-                                {req.maskedAccountNumber}
-                              </div>
-                              <p className="text-[11px] text-amber-200/80 mt-0.5 truncate">
-                                {reqDiamonds.toLocaleString()} 💎 locked on hold · Non-exchangeable
-                              </p>
-                            </div>
-                          </div>
-
-                          <div className="text-right shrink-0">
-                            <div className="text-xs font-black text-amber-300 font-mono tabular-nums whitespace-nowrap">
-                              {formatPkr(reqPkr)}
-                            </div>
-                            <span
-                              className={`inline-block mt-0.5 px-1.5 py-0.5 rounded text-[9px] font-bold border ${st.bgClass} ${st.borderClass} ${st.colorClass}`}
-                            >
-                              {st.label}
-                            </span>
-                          </div>
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold text-white tabular-nums">
+                            {Number(req.amountDiamonds || 0).toLocaleString()} 💎 ·{' '}
+                            {formatPkr(Number(req.amountPkr || 0))}
+                          </p>
+                          <p className="text-[11px] text-zinc-500 mt-0.5 truncate">
+                            {WITHDRAWAL_METHOD_LABELS[req.paymentMethod] || req.paymentMethod} ·{' '}
+                            {meta.label}
+                          </p>
                         </div>
 
-                        {req.status === 'pending' && (
+                        {req.status === 'pending' ? (
                           <button
                             type="button"
-                            disabled={cancellingWithdrawId === req.id}
+                            disabled={isCancelling}
                             onClick={() => handleCancelPendingFromWallet(req.id)}
-                            className="w-full h-9 rounded-xl bg-white/[0.06] hover:bg-white/[0.12] border border-white/10 text-[11px] font-semibold text-zinc-200 cursor-pointer disabled:opacity-50"
+                            className="h-8 px-3 rounded-lg bg-white/[0.07] hover:bg-white/[0.12] text-xs font-semibold text-amber-300 disabled:opacity-50 shrink-0 cursor-pointer"
                           >
-                            {cancellingWithdrawId === req.id
-                              ? 'Releasing Hold...'
-                              : 'Cancel Pending Request & Release Hold'}
+                            {isCancelling ? 'Releasing...' : 'Cancel & Release'}
                           </button>
+                        ) : (
+                          <span className="text-[11px] font-semibold text-amber-400 shrink-0">
+                            {meta.label}
+                          </span>
                         )}
                       </div>
                     );
@@ -1377,506 +953,557 @@ export const WalletScreen: React.FC = () => {
                 </div>
               </div>
             )}
-          </form>
-        )}
 
-        {/* =========================================================================
-            TAB 3: EXCHANGE DIAMONDS TO COINS (1:1 PARITY AT Rs. 2.50 PKR)
-            ========================================================================= */}
-        {activeTab === 'exchange' && (
-          <div className="p-4 space-y-4">
-            <div className="p-4 rounded-2xl bg-[#150A2B] border border-purple-400/30 space-y-1.5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h3 className="text-sm font-black text-white flex items-center gap-1.5">
-                  <Repeat className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>Exchange Diamonds to Coins</span>
-                </h3>
-                <span className="text-[11px] font-mono font-bold text-amber-300 whitespace-nowrap">
-                  1 💎 = 1 Coin (Rs. {COIN_RATE_PKR.toFixed(2)})
-                </span>
-              </div>
-              <p className="text-xs text-zinc-300 leading-relaxed">
-                Convert your <strong className="text-white">Available (non-held)</strong> Earnings Diamonds into
-                Gifting Coins instantly at exact <strong>1:1 parity</strong> (Rs. {COIN_RATE_PKR.toFixed(2)} each ·
-                1,000 💎 = Rs. 2,500).
-              </p>
-            </div>
+            {/* Withdrawal Form */}
+            <form onSubmit={handleSubmitWithdrawal}>
+              <SectionLabel
+                title="Withdraw Diamonds to PKR"
+                rightText={`Min ${MIN_WITHDRAWAL_DIAMONDS.toLocaleString()} 💎 = ${formatPkr(MIN_WITHDRAWAL_PKR)}`}
+              />
 
-            {effectiveHeldDiamonds > 0 && (
-              <div className="p-3.5 rounded-2xl bg-amber-500/10 border border-amber-500/35 space-y-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-xs font-bold text-amber-300 flex items-center gap-1.5">
-                    <Lock className="w-3.5 h-3.5 shrink-0" />
-                    <span>Held for Pending Withdrawal (Locked)</span>
-                  </span>
-                  <span className="text-xs font-mono tabular-nums font-black text-amber-300">
-                    {effectiveHeldDiamonds.toLocaleString()} 💎 ({formatPkr(heldDiamondsPkrValue)})
-                  </span>
-                </div>
-                <p className="text-[11px] text-zinc-300 leading-relaxed">
-                  Diamonds attached to a pending withdrawal cannot be exchanged. Only your remaining available balance (
-                  <strong className="text-emerald-300">
-                    {diamonds.toLocaleString()} 💎 · {formatPkr(diamondsPkrValue)}
-                  </strong>
-                  ) is exchangeable. If your withdrawal is rejected or cancelled, held diamonds automatically return here.
-                </p>
-              </div>
-            )}
+              <div className="border-t border-white/[0.06]">
+                {/* Amount Inputs */}
+                <div className="px-4 py-4 border-b border-white/[0.06] space-y-3">
+                  <div className="grid grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-[11px] text-zinc-400 mb-1">Diamonds (💎)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        inputMode="numeric"
+                        value={withdrawDiamondsAmount || ''}
+                        onChange={(e) => {
+                          setWithdrawDiamondsAmount(Math.max(0, Math.floor(Number(e.target.value) || 0)));
+                          setWithdrawError(null);
+                        }}
+                        className="w-full h-11 px-3 rounded-xl bg-white/[0.05] border border-white/[0.1] text-sm font-bold text-white tabular-nums focus:outline-none focus:border-cyan-400/60"
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-[11px] text-zinc-400 mb-1">Payout (PKR)</label>
+                      <input
+                        type="number"
+                        min={0}
+                        inputMode="decimal"
+                        value={estimatedPkrPayout || ''}
+                        onChange={(e) => {
+                          const pkr = Math.max(0, Number(e.target.value) || 0);
+                          setWithdrawDiamondsAmount(calculateDiamondsFromPkr(pkr));
+                          setWithdrawError(null);
+                        }}
+                        className="w-full h-11 px-3 rounded-xl bg-white/[0.05] border border-white/[0.1] text-sm font-bold text-emerald-300 tabular-nums focus:outline-none focus:border-emerald-400/60"
+                      />
+                    </div>
+                  </div>
 
-            <div className="space-y-2">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-xs font-bold text-zinc-200">Diamonds to Convert</label>
-                <span className="text-xs font-mono tabular-nums font-bold text-pink-300 whitespace-nowrap">
-                  Exchangeable: {diamonds.toLocaleString()} 💎
-                </span>
-              </div>
-
-              <div className="relative">
-                <span className="text-sm absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none">💎</span>
-                <input
-                  type="number"
-                  min={MIN_EXCHANGE_DIAMONDS}
-                  max={Math.max(MIN_EXCHANGE_DIAMONDS, diamonds)}
-                  step={10}
-                  value={exchangeAmount || ''}
-                  onChange={(e) => setExchangeAmount(Math.max(0, parseInt(e.target.value, 10) || 0))}
-                  placeholder="100"
-                  className="w-full h-12 pl-10 pr-28 rounded-xl bg-white/5 border border-white/15 focus:border-amber-400 focus:outline-none text-sm font-mono tabular-nums font-bold text-amber-300"
-                />
-                <span className="absolute right-3.5 top-1/2 -translate-y-1/2 text-xs font-mono tabular-nums font-bold text-zinc-300 pointer-events-none">
-                  {formatPkr(exchangePkrValue)}
-                </span>
-              </div>
-
-              {/* Quick Exchange Presets — 4 Equal Columns, Stacked Cleanly */}
-              <div className="grid grid-cols-4 gap-2 pt-1">
-                {exchangePresets.map((preset) => {
-                  const isSelected = safeExchangeAmount === preset.value && preset.value > 0;
-                  return (
-                    <button
-                      key={preset.label}
-                      type="button"
-                      onClick={() => setExchangeAmount(preset.value)}
-                      className={`min-h-[46px] px-2 py-1.5 rounded-xl border transition-all cursor-pointer flex flex-col items-center justify-center leading-tight ${
-                        isSelected
-                          ? 'bg-amber-400 text-black border-amber-300 font-black shadow'
-                          : 'bg-white/5 hover:bg-white/10 text-zinc-200 border-white/10 font-bold'
-                      }`}
-                    >
-                      <span className="text-[11px] font-mono tabular-nums whitespace-nowrap">{preset.label}</span>
-                      <span
-                        className={`text-[9.5px] font-mono tabular-nums whitespace-nowrap mt-0.5 ${
-                          isSelected ? 'text-black/80' : 'text-zinc-400'
+                  {/* Quick Presets */}
+                  <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                    {withdrawPresets.map((p) => (
+                      <button
+                        key={p.label}
+                        type="button"
+                        onClick={() => {
+                          setWithdrawDiamondsAmount(p.value);
+                          setWithdrawError(null);
+                        }}
+                        className={`h-8 px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                          safeWithdrawDiamonds === p.value && p.value > 0
+                            ? 'bg-cyan-500 text-slate-950'
+                            : 'bg-white/[0.06] text-zinc-300'
                         }`}
                       >
-                        {preset.sub}
-                      </span>
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Payout Method Row */}
+                <div className="px-4 py-3.5 border-b border-white/[0.06] space-y-2.5">
+                  <span className="block text-[11px] font-medium text-zinc-400">Payout Channel</span>
+                  <div className="grid grid-cols-3 gap-2">
+                    {(['JazzCash', 'EasyPaisa', 'Bank'] as const).map((m) => (
+                      <button
+                        key={m}
+                        type="button"
+                        onClick={() => setWithdrawMethod(m)}
+                        className={`h-10 rounded-xl text-xs font-semibold transition cursor-pointer ${
+                          withdrawMethod === m
+                            ? 'bg-white text-black'
+                            : 'bg-white/[0.05] text-zinc-300 border border-white/[0.08]'
+                        }`}
+                      >
+                        {m}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Bank Name (if Bank) */}
+                {withdrawMethod === 'Bank' && (
+                  <div className="px-4 py-3.5 border-b border-white/[0.06] space-y-2.5">
+                    <div>
+                      <label className="block text-[11px] text-zinc-400 mb-1">Bank Name</label>
+                      <select
+                        value={bankName}
+                        onChange={(e) => setBankName(e.target.value)}
+                        className="w-full h-11 px-3 rounded-xl bg-[#151226] border border-white/[0.1] text-sm text-white focus:outline-none focus:border-cyan-400/60"
+                      >
+                        {PAKISTANI_BANKS.map((bank) => (
+                          <option key={bank} value={bank}>
+                            {bank}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                    {bankName === 'Other / Custom Bank' && (
+                      <input
+                        type="text"
+                        value={customBankName}
+                        onChange={(e) => setCustomBankName(e.target.value)}
+                        placeholder="Enter bank name"
+                        className="w-full h-11 px-3 rounded-xl bg-white/[0.05] border border-white/[0.1] text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-cyan-400/60"
+                      />
+                    )}
+                    <input
+                      type="text"
+                      value={branchCity}
+                      onChange={(e) => setBranchCity(e.target.value)}
+                      placeholder="Branch / City (optional)"
+                      className="w-full h-11 px-3 rounded-xl bg-white/[0.05] border border-white/[0.1] text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-cyan-400/60"
+                    />
+                  </div>
+                )}
+
+                {/* Beneficiary Fields */}
+                <div className="px-4 py-3.5 border-b border-white/[0.06] space-y-2.5">
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      Account Holder Name
+                    </label>
+                    <input
+                      type="text"
+                      value={accountTitle}
+                      onChange={(e) => setAccountTitle(e.target.value)}
+                      placeholder="Full name as on account"
+                      className="w-full h-11 px-3 rounded-xl bg-white/[0.05] border border-white/[0.1] text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-cyan-400/60"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[11px] text-zinc-400 mb-1">
+                      {withdrawMethod === 'Bank'
+                        ? 'Bank Account Number / IBAN'
+                        : `${withdrawMethod} Mobile Number`}
+                    </label>
+                    <input
+                      type="text"
+                      value={accountNumber}
+                      onChange={(e) => setAccountNumber(e.target.value)}
+                      placeholder={
+                        withdrawMethod === 'Bank' ? 'PK00XXXX0000000000000000' : '03001234567'
+                      }
+                      className="w-full h-11 px-3 rounded-xl bg-white/[0.05] border border-white/[0.1] text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-cyan-400/60"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {withdrawError && (
+                <div className="px-4 py-3 border-b border-white/[0.06] bg-rose-500/10 flex items-start gap-2 text-xs text-rose-300">
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{withdrawError}</span>
+                </div>
+              )}
+              {withdrawSuccess && (
+                <div className="px-4 py-3 border-b border-white/[0.06] bg-emerald-500/10 flex items-start gap-2 text-xs text-emerald-300">
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{withdrawSuccess}</span>
+                </div>
+              )}
+
+              <div className="px-4 py-4 border-b border-white/[0.06]">
+                <button
+                  type="submit"
+                  disabled={isProcessingWithdraw || !isKycApproved || !isEligibleForWithdraw}
+                  className="w-full h-12 rounded-xl bg-cyan-500 hover:bg-cyan-400 text-slate-950 font-bold text-sm disabled:opacity-40 transition cursor-pointer"
+                >
+                  {isProcessingWithdraw
+                    ? 'Submitting Withdrawal...'
+                    : `Withdraw ${formatPkr(estimatedPkrPayout)}`}
+                </button>
+                <p className="mt-2 text-[11px] text-zinc-500 text-center">
+                  1 💎 = Rs. {DIAMOND_RATE_PKR.toFixed(2)} PKR · Requested diamonds lock on hold until paid or rejected.
+                </p>
+              </div>
+            </form>
+
+            {/* Recent Withdrawals Divider List */}
+            {myWithdrawals.length > 0 && (
+              <div>
+                <SectionLabel
+                  title="Withdrawal History"
+                  rightText={`${myWithdrawals.length} requests`}
+                />
+                <div className="border-t border-white/[0.06]">
+                  {myWithdrawals.slice(0, 10).map((w) => {
+                    const meta = getWithdrawalStatusMeta(w.status);
+                    return (
+                      <div
+                        key={w.id}
+                        className="px-4 py-3.5 flex items-center justify-between gap-3 border-b border-white/[0.06]"
+                      >
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-semibold text-white tabular-nums">
+                            {formatPkr(Number(w.amountPkr || 0))}{' '}
+                            <span className="text-zinc-400 font-normal">
+                              ({Number(w.amountDiamonds || 0).toLocaleString()} 💎)
+                            </span>
+                          </p>
+                          <p className="text-[11px] text-zinc-500 mt-0.5 truncate">
+                            {WITHDRAWAL_METHOD_LABELS[w.paymentMethod] || w.paymentMethod} ·{' '}
+                            {w.createdAt ? new Date(w.createdAt).toLocaleDateString() : ''}
+                          </p>
+                        </div>
+                        <span
+                          className={`text-[11px] font-semibold shrink-0 ${
+                            w.status === 'paid'
+                              ? 'text-emerald-400'
+                              : w.status === 'rejected' || w.status === 'cancelled'
+                              ? 'text-rose-400'
+                              : 'text-amber-400'
+                          }`}
+                        >
+                          {meta.label}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ====================================================================
+            TAB 3: EXCHANGE DIAMONDS TO COINS (1:1 RATE, AVAILABLE ONLY)
+           ==================================================================== */}
+        {activeTab === 'exchange' && (
+          <div>
+            <SectionLabel
+              title="Convert Diamonds to Coins"
+              rightText="1 💎 = 1 Coin"
+            />
+
+            <div className="border-t border-white/[0.06]">
+              {/* Available vs Held Info Row */}
+              <div className="px-4 py-3.5 flex items-center justify-between border-b border-white/[0.06]">
+                <span className="text-[13px] text-zinc-400">Available for Exchange</span>
+                <span className="text-[14px] font-bold text-white tabular-nums">
+                  {diamonds.toLocaleString()} 💎 ({formatPkr(diamondsPkrValue)})
+                </span>
+              </div>
+              {effectiveHeldDiamonds > 0 && (
+                <div className="px-4 py-3 flex items-center justify-between border-b border-white/[0.06] bg-amber-500/[0.05]">
+                  <span className="text-[12px] text-amber-300 flex items-center gap-1.5">
+                    <Lock className="w-3.5 h-3.5 shrink-0" />
+                    Held for Pending Withdrawal (Locked)
+                  </span>
+                  <span className="text-[12px] font-semibold text-amber-300 tabular-nums">
+                    {effectiveHeldDiamonds.toLocaleString()} 💎
+                  </span>
+                </div>
+              )}
+
+              {/* Amount Input + Presets */}
+              <div className="px-4 py-4 border-b border-white/[0.06] space-y-3">
+                <div>
+                  <label className="block text-[11px] text-zinc-400 mb-1">
+                    Diamonds to Convert (Min {MIN_EXCHANGE_DIAMONDS} 💎)
+                  </label>
+                  <input
+                    type="number"
+                    min={0}
+                    inputMode="numeric"
+                    value={exchangeAmount || ''}
+                    onChange={(e) => {
+                      setExchangeAmount(Math.max(0, Math.floor(Number(e.target.value) || 0)));
+                      setExchangeFeedback(null);
+                    }}
+                    className="w-full h-11 px-3 rounded-xl bg-white/[0.05] border border-white/[0.1] text-sm font-bold text-white tabular-nums focus:outline-none focus:border-amber-400/60"
+                  />
+                </div>
+
+                <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+                  {exchangePresets.map((p) => (
+                    <button
+                      key={p.label}
+                      type="button"
+                      onClick={() => {
+                        setExchangeAmount(p.value);
+                        setExchangeFeedback(null);
+                      }}
+                      className={`h-8 px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                        safeExchangeAmount === p.value && p.value > 0
+                          ? 'bg-amber-400 text-black'
+                          : 'bg-white/[0.06] text-zinc-300'
+                      }`}
+                    >
+                      {p.label}
                     </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* Conversion Preview Card */}
-            <div className="p-4 rounded-2xl bg-black/45 border border-white/10 grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-              <div className="text-center min-w-0">
-                <span className="text-[10px] text-zinc-400 block">From Earnings</span>
-                <span className="text-sm font-mono tabular-nums font-black text-[#EC4899] block truncate mt-0.5">
-                  -{safeExchangeAmount.toLocaleString()} 💎
-                </span>
-                <span className="text-[10px] font-mono tabular-nums text-zinc-400 block truncate">
-                  {formatPkr(exchangePkrValue)}
-                </span>
+                  ))}
+                </div>
               </div>
 
-              <div className="w-8 h-8 rounded-full bg-white/5 border border-white/10 flex items-center justify-center shrink-0">
-                <Repeat className="w-4 h-4 text-amber-300" />
-              </div>
-
-              <div className="text-center min-w-0">
-                <span className="text-[10px] text-zinc-400 block">To Gifting Wallet</span>
-                <span className="text-sm font-mono tabular-nums font-black text-amber-300 block truncate mt-0.5">
-                  +{safeExchangeAmount.toLocaleString()} Coins
-                </span>
-                <span className="text-[10px] font-mono tabular-nums text-emerald-400 block truncate">
-                  {formatPkr(exchangePkrValue)}
+              {/* Output Preview Row */}
+              <div className="px-4 py-3.5 flex items-center justify-between border-b border-white/[0.06]">
+                <span className="text-[13px] text-zinc-400">You Will Receive</span>
+                <span className="text-[15px] font-bold text-amber-400 tabular-nums">
+                  {safeExchangeAmount.toLocaleString()} Coins · {formatPkr(exchangePkrValue)}
                 </span>
               </div>
             </div>
 
             {exchangeFeedback && (
               <div
-                className={`p-3 rounded-xl border text-xs flex items-center gap-2 ${
+                className={`px-4 py-3 border-b border-white/[0.06] flex items-start gap-2 text-xs ${
                   exchangeFeedback.isError
-                    ? 'bg-rose-500/20 border-rose-500/40 text-rose-200'
-                    : 'bg-emerald-500/20 border-emerald-500/40 text-emerald-200'
+                    ? 'bg-rose-500/10 text-rose-300'
+                    : 'bg-emerald-500/10 text-emerald-300'
                 }`}
               >
                 {exchangeFeedback.isError ? (
-                  <AlertCircle className="w-4 h-4 text-rose-400 shrink-0" />
+                  <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
                 ) : (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-400 shrink-0" />
+                  <CheckCircle2 className="w-4 h-4 shrink-0 mt-0.5" />
                 )}
                 <span>{exchangeFeedback.message}</span>
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={handleExecuteExchange}
-              disabled={isProcessingExchange || safeExchangeAmount < MIN_EXCHANGE_DIAMONDS || diamonds < safeExchangeAmount}
-              className={`w-full min-h-[48px] px-4 py-3 rounded-2xl font-black text-xs sm:text-sm flex items-center justify-center gap-2 shadow-lg transition-all ${
-                isProcessingExchange || safeExchangeAmount < MIN_EXCHANGE_DIAMONDS || diamonds < safeExchangeAmount
-                  ? 'bg-zinc-800 text-zinc-500 cursor-not-allowed opacity-60'
-                  : 'bg-gradient-to-r from-amber-400 via-pink-500 to-[#7928CA] text-white shadow-purple-500/25 hover:brightness-110 active:scale-[0.98] cursor-pointer'
-              }`}
-            >
-              <Repeat className="w-4 h-4 shrink-0" />
-              <span className="truncate">
-                {isProcessingExchange
-                  ? 'Converting...'
-                  : `Convert ${safeExchangeAmount.toLocaleString()} 💎 → Coins`}
-              </span>
-            </button>
+            <div className="px-4 py-4 border-b border-white/[0.06]">
+              <button
+                type="button"
+                disabled={
+                  isProcessingExchange ||
+                  safeExchangeAmount < MIN_EXCHANGE_DIAMONDS ||
+                  diamonds < safeExchangeAmount
+                }
+                onClick={handleExecuteExchange}
+                className="w-full h-12 rounded-xl bg-amber-400 hover:bg-amber-300 text-black font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-40 transition cursor-pointer"
+              >
+                <Repeat className="w-4 h-4" />
+                <span>
+                  {isProcessingExchange
+                    ? 'Converting...'
+                    : `Convert ${safeExchangeAmount.toLocaleString()} 💎 → ${safeExchangeAmount.toLocaleString()} Coins`}
+                </span>
+              </button>
+            </div>
           </div>
         )}
 
-        {/* =========================================================================
-            TAB 4: TRANSACTION & WALLET RECORDS
-            ========================================================================= */}
+        {/* ====================================================================
+            TAB 4: RECORDS (CLEAN FULL-WIDTH TRANSACTION ROWS)
+           ==================================================================== */}
         {activeTab === 'history' && (
-          <div className="p-4 space-y-3">
-            {/* History filter buttons */}
-            <div className="flex items-center gap-2 overflow-x-auto pb-1 scrollbar-none">
+          <div>
+            {/* Filter Strip */}
+            <div className="px-4 py-3 flex items-center gap-1.5 overflow-x-auto no-scrollbar border-b border-white/[0.06]">
               {(
                 [
                   { id: 'all', label: 'All' },
-                  { id: 'recharge', label: 'Top-Ups' },
+                  { id: 'recharge', label: 'Top Up' },
                   { id: 'withdrawal', label: 'Withdrawals' },
-                  { id: 'gift_received', label: 'Earnings' },
+                  { id: 'gift_received', label: 'Gifts' },
                   { id: 'reward', label: 'Rewards' },
                 ] as const
-              ).map((f) => {
-                const isSelected = historyFilter === f.id;
-                return (
-                  <button
-                    key={f.id}
-                    type="button"
-                    onClick={() => setHistoryFilter(f.id)}
-                    className={`min-h-[38px] px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap shrink-0 cursor-pointer transition-all border ${
-                      isSelected
-                        ? 'bg-purple-600 text-white border-purple-400 shadow-sm'
-                        : 'bg-white/5 hover:bg-white/10 text-zinc-300 border-white/10'
-                    }`}
-                  >
-                    {f.label}
-                  </button>
-                );
-              })}
+              ).map((f) => (
+                <button
+                  key={f.id}
+                  type="button"
+                  onClick={() => setHistoryFilter(f.id)}
+                  className={`h-8 px-3 rounded-lg text-xs font-semibold whitespace-nowrap shrink-0 transition cursor-pointer ${
+                    historyFilter === f.id
+                      ? 'bg-white text-black'
+                      : 'bg-white/[0.06] text-zinc-400'
+                  }`}
+                >
+                  {f.label}
+                </button>
+              ))}
             </div>
 
             {filteredTransactions.length === 0 ? (
-              <div className="p-8 rounded-2xl bg-[#140929] border border-white/5 text-center space-y-1.5">
-                <History className="w-8 h-8 text-zinc-500 mx-auto" />
-                <p className="text-xs font-bold text-zinc-300">No transactions found</p>
-                <p className="text-[11px] text-zinc-500">
-                  Your top-ups, 60% gift earnings, exchanges and withdrawals will appear here.
+              <div className="px-4 py-14 text-center">
+                <History className="w-7 h-7 text-zinc-600 mx-auto mb-2" />
+                <p className="text-sm font-medium text-zinc-400">No wallet records yet</p>
+                <p className="text-xs text-zinc-600 mt-1">
+                  Your coin top-ups, gifts, exchanges, and payouts appear here.
                 </p>
               </div>
             ) : (
-              <div className="space-y-2">
+              <div>
                 {filteredTransactions.map((tx) => {
-                  const isPositive =
-                    tx.type === 'recharge' ||
-                    tx.type === 'reward' ||
-                    tx.type === 'gift_received' ||
-                    tx.type === 'diamond_exchange' ||
-                    tx.type === 'withdrawal_refund';
-                  const displayAmount =
-                    tx.currency === 'PKR'
-                      ? formatPkr(tx.amount)
-                      : tx.currency === 'USD'
-                      ? `$${tx.amount.toFixed(2)}`
-                      : tx.type === 'withdrawal' || tx.type === 'withdrawal_refund'
-                      ? `${tx.amount.toLocaleString()} 💎`
-                      : `${tx.amount.toLocaleString()} ${tx.currency === 'diamonds' ? '💎' : 'Coins'}`;
-                  const subPkr =
-                    tx.pkrAmount ??
-                    (tx.currency === 'diamonds'
-                      ? calculateDiamondValuePkr(tx.amount)
-                      : tx.currency === 'coins'
-                      ? calculateCoinPricePkr(tx.amount)
-                      : undefined);
-
+                  const isCredit = tx.amount > 0;
                   return (
                     <div
                       key={tx.id}
-                      className="p-3.5 rounded-2xl bg-[#140D26] border border-white/10 flex items-center justify-between gap-3"
+                      className="px-4 py-3.5 flex items-center justify-between gap-3 border-b border-white/[0.06]"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0 flex-1">
-                        <div
-                          className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${
-                            tx.type === 'withdrawal'
-                              ? 'bg-rose-500/20 text-rose-300'
-                              : isPositive
-                              ? 'bg-emerald-500/20 text-emerald-300'
-                              : 'bg-white/5 text-zinc-400'
+                      <div className="flex items-center gap-3 min-w-0">
+                        <span
+                          className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 ${
+                            isCredit
+                              ? 'bg-emerald-500/15 text-emerald-400'
+                              : 'bg-rose-500/15 text-rose-400'
                           }`}
                         >
-                          {tx.type === 'withdrawal' ? (
+                          {isCredit ? (
                             <ArrowDownLeft className="w-4 h-4" />
-                          ) : isPositive ? (
-                            <ArrowUpRight className="w-4 h-4" />
                           ) : (
-                            <Coins className="w-4 h-4" />
+                            <ArrowUpRight className="w-4 h-4" />
                           )}
-                        </div>
-
-                        <div className="min-w-0 flex-1">
-                          <h4 className="text-xs font-bold text-white truncate">{tx.title}</h4>
-                          <div className="text-[10px] text-zinc-400 mt-0.5 font-mono truncate">
-                            {tx.date} · {tx.status === 'pending' ? 'Pending Review' : tx.status}
-                          </div>
+                        </span>
+                        <div className="min-w-0">
+                          <p className="text-[13px] font-medium text-zinc-100 truncate">
+                            {tx.title}
+                          </p>
+                          <p className="text-[11px] text-zinc-500 mt-0.5 flex items-center gap-1.5">
+                            <Clock className="w-3 h-3 shrink-0" />
+                            <span>{tx.date}</span>
+                            <span>·</span>
+                            <span className="capitalize">{tx.status}</span>
+                          </p>
                         </div>
                       </div>
 
-                      <div className="text-right shrink-0">
-                        <div
-                          className={`text-xs font-black font-mono tabular-nums whitespace-nowrap ${
-                            tx.type === 'withdrawal'
-                              ? 'text-rose-400'
-                              : isPositive
-                              ? 'text-emerald-400'
-                              : 'text-zinc-300'
-                          }`}
-                        >
-                          {tx.type === 'withdrawal' ? '-' : isPositive ? '+' : '-'}
-                          {displayAmount}
-                        </div>
-                        {subPkr !== undefined && (
-                          <div className="text-[10px] text-zinc-400 font-mono tabular-nums whitespace-nowrap">
-                            {formatPkr(subPkr)}
-                          </div>
-                        )}
-                      </div>
+                      <span
+                        className={`text-[13px] font-bold tabular-nums shrink-0 ${
+                          isCredit ? 'text-emerald-400' : 'text-zinc-200'
+                        }`}
+                      >
+                        {isCredit ? '+' : ''}
+                        {tx.amount.toLocaleString()} {tx.currency === 'diamonds' ? '💎' : 'Coins'}
+                      </span>
                     </div>
                   );
                 })}
-              </div>
-            )}
-
-            {giftTransactions.length > 0 && (
-              <div className="pt-3 space-y-2">
-                <div className="flex items-center justify-between gap-2 px-1">
-                  <span className="text-xs font-bold text-pink-300">
-                    60/40 Gift Ledger ({giftTransactions.length})
-                  </span>
-                  <span className="text-[10px] text-zinc-400 whitespace-nowrap">60% Host · 40% App</span>
-                </div>
-                {giftTransactions.slice(0, 15).map((g) => (
-                  <div
-                    key={g.id}
-                    className="p-3 rounded-2xl bg-[#140D26] border border-pink-500/20 flex items-center justify-between gap-2"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="text-xs font-bold text-white truncate">
-                        {g.giftIcon} {g.giftName} {g.quantity > 1 ? `x${g.quantity}` : ''} → {g.recipientName}
-                      </div>
-                      <div className="text-[10px] text-zinc-400 font-mono mt-0.5 truncate">
-                        {g.totalCoins.toLocaleString()} Coins ({formatPkr(calculateCoinPricePkr(g.totalCoins))}) ·{' '}
-                        {g.context.toUpperCase()}
-                      </div>
-                    </div>
-                    <div className="text-right shrink-0 font-mono tabular-nums">
-                      <div className="text-[11px] font-black text-pink-300 whitespace-nowrap">
-                        +{g.hostDiamonds.toLocaleString()} 💎
-                      </div>
-                      <div className="text-[10px] text-emerald-400 whitespace-nowrap">
-                        {formatPkr(calculateDiamondValuePkr(g.hostDiamonds))}
-                      </div>
-                    </div>
-                  </div>
-                ))}
               </div>
             )}
           </div>
         )}
       </div>
 
-      {/* Coin Purchase Checkout Modal (EasyPaisa / JazzCash / Bank Transfer — Rs. 2.50/Coin) */}
-      {showCheckoutModal && (
-        <div
-          onClick={() => !isSubmittingPurchase && setShowCheckoutModal(false)}
-          className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className="w-full max-w-sm max-h-[90vh] overflow-y-auto rounded-3xl bg-gradient-to-b from-[#1C0D34] via-[#120822] to-[#0A0414] border border-amber-400/40 shadow-2xl p-5 space-y-4"
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[11px] font-mono font-bold text-amber-300">
-                  Rate: Rs. {COIN_RATE_PKR.toFixed(2)} / Coin
-                </div>
-                <h3 className="text-base font-black text-white mt-0.5 truncate">
-                  Buy Coins via {paymentMethod}
-                </h3>
-                <p className="text-[11px] text-zinc-400 mt-0.5">
-                  Enter your {paymentMethod} details to place your order.
-                </p>
+      {/* ====================================================================
+          WHATSAPP COIN PURCHASE CONFIRMATION SHEET
+         ==================================================================== */}
+      {showWhatsAppSheet && (
+        <div className="fixed inset-0 z-50 bg-black/75 backdrop-blur-sm flex items-end sm:items-center justify-center">
+          <div className="w-full max-w-md bg-[#120E20] border-t sm:border border-white/10 sm:rounded-2xl rounded-t-2xl overflow-hidden">
+            {/* Sheet Header */}
+            <div className="px-4 py-3.5 border-b border-white/[0.08] flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <MessageCircle className="w-5 h-5 text-emerald-400" />
+                <h3 className="text-sm font-bold text-white">WhatsApp Coin Purchase</h3>
               </div>
               <button
                 type="button"
-                disabled={isSubmittingPurchase}
-                onClick={() => setShowCheckoutModal(false)}
-                className="w-10 h-10 rounded-full bg-white/10 hover:bg-white/15 flex items-center justify-center text-zinc-300 cursor-pointer shrink-0"
-                aria-label="Close modal"
+                onClick={() => setShowWhatsAppSheet(false)}
+                className="w-8 h-8 rounded-full flex items-center justify-center text-zinc-400 hover:text-white cursor-pointer"
+                aria-label="Close"
               >
-                ✕
+                <X className="w-4 h-4" />
               </button>
             </div>
 
-            {/* Order Summary Strip */}
-            <div className="p-3.5 rounded-2xl bg-[#1A1033] border border-[#A855F7]/30 flex items-center justify-between gap-2">
-              <div className="min-w-0">
-                <div className="text-[10px] text-zinc-400 font-bold">Total Coins</div>
-                <div className="text-base font-black font-mono tabular-nums text-amber-300 flex items-center gap-1 flex-wrap">
-                  <Coins className="w-4 h-4 text-amber-400 shrink-0" />
-                  <span>{formatGiftNumber(effectivePurchaseCoins)}</span>
-                  {effectivePurchaseBonus > 0 && (
-                    <span className="text-[10px] font-bold text-emerald-300">
-                      +{formatGiftNumber(effectivePurchaseBonus)}
-                    </span>
-                  )}
-                </div>
+            {/* Order Summary Divider Rows */}
+            <div className="divide-y divide-white/[0.06] text-xs">
+              <div className="px-4 py-3 flex items-center justify-between">
+                <span className="text-zinc-400">Package</span>
+                <span className="font-bold text-white tabular-nums">
+                  {effectivePurchaseCoins.toLocaleString()} Coins
+                  {effectivePurchaseBonus > 0 ? ` + ${effectivePurchaseBonus.toLocaleString()} bonus` : ''}
+                </span>
               </div>
-              <div className="text-right shrink-0">
-                <div className="text-[10px] text-zinc-400 font-bold">Payable</div>
-                <div className="text-base font-black font-mono tabular-nums text-emerald-300 whitespace-nowrap">
+              <div className="px-4 py-3 flex items-center justify-between">
+                <span className="text-zinc-400">Total Payable</span>
+                <span className="font-bold text-emerald-400 tabular-nums text-sm">
                   {formatPkr(effectivePurchasePkr)}
-                </div>
+                </span>
+              </div>
+              <div className="px-4 py-3 flex items-center justify-between">
+                <span className="text-zinc-400">Your User ID</span>
+                <span className="font-semibold text-amber-300 tabular-nums">
+                  {currentUser.uniqueId}
+                </span>
+              </div>
+              <div className="px-4 py-3 flex items-center justify-between">
+                <span className="text-zinc-400">Official WhatsApp</span>
+                <span className="font-semibold text-white tabular-nums">
+                  {parsedWaContact.isValid ? parsedWaContact.display : 'Not configured yet'}
+                </span>
               </div>
             </div>
 
-            {/* Payment Method Switcher inside modal */}
-            <div className="grid grid-cols-3 gap-2">
-              {(
-                [
-                  { id: 'EasyPaisa', label: 'EasyPaisa' },
-                  { id: 'JazzCash', label: 'JazzCash' },
-                  { id: 'Bank Transfer', label: 'Bank' },
-                ] as const
-              ).map((method) => (
-                <button
-                  key={method.id}
-                  type="button"
-                  onClick={() => setPaymentMethod(method.id)}
-                  className={`min-h-[42px] px-2 py-2 rounded-xl text-xs font-bold border transition-all cursor-pointer flex items-center justify-center whitespace-nowrap ${
-                    paymentMethod === method.id
-                      ? 'bg-[#7928CA] border-[#C084FC] text-white shadow-md'
-                      : 'bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10'
-                  }`}
-                >
-                  <span className="truncate">{method.label}</span>
-                </button>
-              ))}
+            {/* Instructions */}
+            <div className="px-4 py-3.5 border-t border-white/[0.06] bg-white/[0.02] space-y-1.5 text-[11px] text-zinc-300">
+              <p className="font-semibold text-white">How to complete your top-up:</p>
+              <p>1. Tap Continue on WhatsApp — your order & User ID will be pre-filled.</p>
+              <p>2. {rechargeWaConfig.note}</p>
+              <p>3. Once Admin approves your payment slip, coins are credited instantly.</p>
             </div>
 
-            <form onSubmit={handleSubmitCoinPurchase} className="space-y-3">
-              {paymentMethod === 'Bank Transfer' && (
-                <div>
-                  <label className="text-[11px] font-bold text-zinc-300 block mb-1">Select Bank</label>
-                  <select
-                    value={payerBankName}
-                    onChange={(e) => setPayerBankName(e.target.value)}
-                    className="w-full h-11 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white focus:outline-none focus:border-amber-400"
+            {purchaseError && (
+              <div className="px-4 py-2.5 bg-rose-500/10 border-t border-rose-500/20 text-xs text-rose-300 flex items-start gap-2">
+                <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+                <span>{purchaseError}</span>
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            <div className="p-4 border-t border-white/[0.08] space-y-2">
+              {lastCreatedOrder ? (
+                <>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const url = buildWhatsAppUrl(
+                        rechargeWaConfig.whatsAppNumber,
+                        buildOrderWhatsAppMessage(lastCreatedOrder.id)
+                      );
+                      if (url) openExternalWhatsApp(url);
+                    }}
+                    className="w-full h-11 rounded-xl bg-emerald-500 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 cursor-pointer"
                   >
-                    {PAKISTANI_BANKS.map((bank) => (
-                      <option key={bank} value={bank} className="bg-[#120822] text-white">
-                        {bank}
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
-
-              <div>
-                <label className="text-[11px] font-bold text-zinc-300 block mb-1">
-                  {paymentMethod === 'Bank Transfer'
-                    ? 'Bank Account / IBAN Number'
-                    : `${paymentMethod} Mobile Number`}
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={payerNumber}
-                  onChange={(e) => setPayerNumber(e.target.value)}
-                  placeholder={
-                    paymentMethod === 'Bank Transfer'
-                      ? 'PK00 MEZN 0000 0000 0000 0000'
-                      : '03XX-XXXXXXX'
-                  }
-                  className="w-full h-11 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
-                />
-              </div>
-
-              <div>
-                <label className="text-[11px] font-bold text-zinc-300 block mb-1">
-                  Account Holder Name
-                </label>
-                <input
-                  type="text"
-                  required
-                  value={payerName}
-                  onChange={(e) => setPayerName(e.target.value)}
-                  placeholder="Full account holder name"
-                  className="w-full h-11 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
-                />
-              </div>
-
-              <div>
-                <label className="text-[11px] font-bold text-zinc-300 block mb-1">
-                  Transaction ID / Reference (Optional)
-                </label>
-                <input
-                  type="text"
-                  value={payerTrxId}
-                  onChange={(e) => setPayerTrxId(e.target.value)}
-                  placeholder="e.g. TID123456789"
-                  className="w-full h-11 rounded-xl bg-[#0F091F] border border-white/15 px-3 text-xs text-white placeholder-zinc-500 focus:outline-none focus:border-amber-400"
-                />
-              </div>
-
-              {purchaseError && (
-                <div className="p-2.5 rounded-xl bg-red-500/15 border border-red-500/40 text-xs text-red-200">
-                  {purchaseError}
-                </div>
-              )}
-
-              {purchaseSuccess && (
-                <div className="p-2.5 rounded-xl bg-emerald-500/15 border border-emerald-500/40 text-xs text-emerald-200">
-                  {purchaseSuccess}
-                </div>
-              )}
-
-              <div className="grid grid-cols-[1fr_1.6fr] gap-2 pt-1">
+                    <ExternalLink className="w-4 h-4" />
+                    <span>Open WhatsApp Again (#{lastCreatedOrder.id.slice(-6).toUpperCase()})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setShowWhatsAppSheet(false)}
+                    className="w-full h-10 rounded-xl bg-white/[0.06] text-zinc-200 text-xs font-semibold cursor-pointer"
+                  >
+                    Done
+                  </button>
+                </>
+              ) : (
                 <button
                   type="button"
-                  disabled={isSubmittingPurchase}
-                  onClick={() => setShowCheckoutModal(false)}
-                  className="min-h-[44px] px-3 rounded-xl bg-white/10 hover:bg-white/15 text-xs font-bold text-white cursor-pointer whitespace-nowrap"
+                  disabled={isSubmittingPurchase || !parsedWaContact.isValid}
+                  onClick={handleContinueOnWhatsApp}
+                  className="w-full h-12 rounded-xl bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-sm flex items-center justify-center gap-2 disabled:opacity-45 transition cursor-pointer"
                 >
-                  Close
+                  <MessageCircle className="w-4 h-4" />
+                  <span>
+                    {isSubmittingPurchase
+                      ? 'Creating Order...'
+                      : parsedWaContact.isValid
+                      ? 'Continue on WhatsApp'
+                      : 'WhatsApp Number Pending Setup'}
+                  </span>
                 </button>
-                <button
-                  type="submit"
-                  disabled={isSubmittingPurchase}
-                  className="min-h-[44px] px-3 rounded-xl bg-gradient-to-r from-amber-400 to-amber-500 hover:from-amber-300 hover:to-amber-400 text-black text-xs font-black cursor-pointer disabled:opacity-60 whitespace-nowrap truncate"
-                >
-                  {isSubmittingPurchase ? 'Submitting...' : `Submit · ${formatPkr(effectivePurchasePkr)}`}
-                </button>
-              </div>
-            </form>
+              )}
+            </div>
           </div>
         </div>
       )}

@@ -208,6 +208,24 @@ class RealtimeSocketService {
   private connectTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
   private lastServerActivityAt = 0;
   private networkListenersBound = false;
+  private connectionListeners = new Set<(status: 'connected' | 'disconnected') => void>();
+
+  private emitConnectionChange(status: 'connected' | 'disconnected'): void {
+    this.connectionListeners.forEach((cb) => {
+      try {
+        cb(status);
+      } catch {
+        // ignore listener errors
+      }
+    });
+  }
+
+  public onConnectionChange(cb: (status: 'connected' | 'disconnected') => void): () => void {
+    this.connectionListeners.add(cb);
+    return () => {
+      this.connectionListeners.delete(cb);
+    };
+  }
 
   private activeJoinedRoom: {
     roomType: 'live' | 'party';
@@ -521,6 +539,7 @@ class RealtimeSocketService {
           clearTimeout(this.connectTimeoutTimer);
           this.connectTimeoutTimer = null;
         }
+        const wasAuthed = this.isAuthed;
         this.isConnecting = false;
         this.isAuthed = false;
         this.supportsServerBatching = false;
@@ -531,6 +550,9 @@ class RealtimeSocketService {
         if (this.pingTimer) {
           clearInterval(this.pingTimer);
           this.pingTimer = null;
+        }
+        if (wasAuthed) {
+          this.emitConnectionChange('disconnected');
         }
         if (!this.manuallyDisconnected && auth.currentUser) {
           this.scheduleReconnect();
@@ -829,6 +851,7 @@ class RealtimeSocketService {
         partyRooms: Array.isArray(msg.partyRooms) ? msg.partyRooms : [],
       });
       this.flushOutbox();
+      this.emitConnectionChange('connected');
       return;
     }
 

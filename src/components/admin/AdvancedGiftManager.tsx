@@ -11,12 +11,11 @@ import {
 } from '../../types';
 import { useApp } from '../../context/AppContext';
 import {
-  ALPHA_MATE_TEST_GIFT_ID,
-  DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG,
   SAMPLE_TRANSPARENT_SVG_URL,
   UPLOADED_TEST_WEBM_URL,
   UNIFIED_GIFT_SCHEMA_VERSION,
   advancedGiftConfigToGift,
+  clearAllFirestoreGiftsForAdmin,
   convertAdminGiftToWebm,
   detectDeviceGiftCapabilities,
   probeAdminLocalGiftFile,
@@ -158,11 +157,10 @@ export const AdvancedGiftManager: React.FC = () => {
   const [isMigratingSchema, setIsMigratingSchema] = useState(false);
   const [togglingGiftId, setTogglingGiftId] = useState<string | null>(null);
   const [draft, setDraft] = useState<AdvancedGiftConfig>(
-    () =>
-      unifiedCatalogItems.find((g) => g.id === ALPHA_MATE_TEST_GIFT_ID) ||
-      unifiedCatalogItems[0] ||
-      DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG
+    () => unifiedCatalogItems[0] || createBlankGiftConfig('animated')
   );
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
+  const [isClearingAll, setIsClearingAll] = useState(false);
   const [isUploadingAnim, setIsUploadingAnim] = useState(false);
   const [isUploadingThumb, setIsUploadingThumb] = useState(false);
   const [isProbing, setIsProbing] = useState(false);
@@ -536,18 +534,28 @@ export const AdvancedGiftManager: React.FC = () => {
   };
 
   const handleDeleteGift = async (giftId: string) => {
-    if (giftId === ALPHA_MATE_TEST_GIFT_ID) {
-      notify('warn', 'The default 10,000-coin Test Gift can be disabled/unpublished, or edited anytime.');
-      return;
-    }
     const res = await deleteAdvancedGift(giftId);
     if (res.success) {
       notify('ok', res.message);
       if (draft.id === giftId) {
-        setDraft(DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG);
+        setDraft(createBlankGiftConfig('animated'));
       }
     } else {
       notify('err', res.message);
+    }
+  };
+
+  const handleClearAllGifts = async () => {
+    setIsClearingAll(true);
+    try {
+      const res = await clearAllFirestoreGiftsForAdmin();
+      setConfirmClearAll(false);
+      setDraft(createBlankGiftConfig('animated'));
+      notify('ok', `Cleared ${res.deletedCount} gift(s). Catalog is now clean at 0 gifts.`);
+    } catch (err: any) {
+      notify('err', err?.message || 'Unable to clear gifts.');
+    } finally {
+      setIsClearingAll(false);
     }
   };
 
@@ -669,27 +677,37 @@ export const AdvancedGiftManager: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
-          <button
-            type="button"
-            onClick={() => {
-              const testGift =
-                unifiedCatalogItems.find((g) => g.id === ALPHA_MATE_TEST_GIFT_ID) ||
-                DEFAULT_ALPHA_MATE_TEST_GIFT_CONFIG;
-              handleSelectExisting(testGift);
-            }}
-            className="px-3 py-1.5 rounded-xl bg-cyan-500/20 hover:bg-cyan-500/30 border border-cyan-400/40 text-cyan-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <FlaskConical className="w-3.5 h-3.5" />
-            <span>10,000 Coin Test Gift</span>
-          </button>
-          <button
-            type="button"
-            onClick={handleLoadSvgSpecimen}
-            className="px-3 py-1.5 rounded-xl bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-400/40 text-emerald-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-          >
-            <Wand2 className="w-3.5 h-3.5" />
-            <span>SVG Test</span>
-          </button>
+          {unifiedCatalogItems.length > 0 && !confirmClearAll && (
+            <button
+              type="button"
+              onClick={() => setConfirmClearAll(true)}
+              className="px-3 py-1.5 rounded-xl bg-rose-500/15 hover:bg-rose-500/25 border border-rose-400/40 text-rose-200 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear All ({unifiedCatalogItems.length})</span>
+            </button>
+          )}
+          {confirmClearAll && (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-xl bg-rose-950/80 border border-rose-500/50">
+              <span className="text-[11px] font-bold text-rose-200">Reset all to 0?</span>
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={handleClearAllGifts}
+                className="px-2 py-1 rounded-lg bg-rose-600 text-white text-[11px] font-bold cursor-pointer disabled:opacity-50"
+              >
+                {isClearingAll ? 'Clearing...' : 'Yes'}
+              </button>
+              <button
+                type="button"
+                disabled={isClearingAll}
+                onClick={() => setConfirmClearAll(false)}
+                className="px-2 py-1 rounded-lg bg-white/10 text-zinc-200 text-[11px] font-bold cursor-pointer"
+              >
+                No
+              </button>
+            </div>
+          )}
           <button
             type="button"
             onClick={() => {
@@ -1398,16 +1416,14 @@ export const AdvancedGiftManager: React.FC = () => {
                 <EyeOff className="w-3.5 h-3.5" />
                 <span>Unpublish / Disable</span>
               </button>
-              {draft.id !== ALPHA_MATE_TEST_GIFT_ID && (
-                <button
-                  type="button"
-                  onClick={() => handleDeleteGift(draft.id)}
-                  className="ml-auto px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
-                  <span>Delete</span>
-                </button>
-              )}
+              <button
+                type="button"
+                onClick={() => handleDeleteGift(draft.id)}
+                className="ml-auto px-3 py-2 rounded-xl bg-rose-500/20 hover:bg-rose-500/30 border border-rose-500/40 text-rose-300 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>Delete</span>
+              </button>
             </div>
           </div>
         </div>
@@ -1755,19 +1771,17 @@ export const AdvancedGiftManager: React.FC = () => {
                           )}
                           <span>{item.status}</span>
                         </button>
-                        {item.id !== ALPHA_MATE_TEST_GIFT_ID && (
-                          <button
-                            type="button"
-                            title="Delete gift from unified catalog"
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              void handleDeleteGift(item.id);
-                            }}
-                            className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 transition-colors cursor-pointer"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        )}
+                        <button
+                          type="button"
+                          title="Delete gift from unified catalog"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            void handleDeleteGift(item.id);
+                          }}
+                          className="p-1.5 rounded-lg bg-rose-500/15 hover:bg-rose-500/30 text-rose-300 transition-colors cursor-pointer"
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
                       </div>
                     </div>
                   );

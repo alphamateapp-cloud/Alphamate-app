@@ -17,6 +17,8 @@ import {
   Users,
   KeyRound,
   Loader2,
+  User as UserIcon,
+  AtSign,
 } from 'lucide-react';
 
 type RegisterStep =
@@ -38,6 +40,7 @@ export const RegisterScreen: React.FC = () => {
     sendPreSignupEmailOtp,
     verifyPreSignupEmailOtp,
     completePreSignupPassword,
+    checkUsernameAvailable,
     sendSignupEmailOtp,
     verifySignupEmailOtp,
     legalConsent,
@@ -68,8 +71,10 @@ export const RegisterScreen: React.FC = () => {
   const [registrationTicket, setRegistrationTicket] = useState('');
   const [otpCooldownSec, setOtpCooldownSec] = useState(0);
 
+  const [displayName, setDisplayName] = useState('');
+  const [username, setUsername] = useState('');
+  const [usernameStatus, setUsernameStatus] = useState<'idle' | 'checking' | 'available' | 'taken'>('idle');
   const [password, setPassword] = useState('');
-  const [confirmPassword, setConfirmPassword] = useState('');
   const [showPassword, setShowPassword] = useState(false);
 
   const [consentError, setConsentError] = useState(false);
@@ -113,6 +118,27 @@ export const RegisterScreen: React.FC = () => {
     }, 1000);
     return () => window.clearInterval(timer);
   }, [otpCooldownSec]);
+
+  React.useEffect(() => {
+    if (step !== 'create_password') return;
+    const clean = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+    if (clean.length < 3) {
+      setUsernameStatus('idle');
+      return;
+    }
+    let cancelled = false;
+    setUsernameStatus('checking');
+    const timer = window.setTimeout(async () => {
+      const ok = await checkUsernameAvailable(clean);
+      if (!cancelled) {
+        setUsernameStatus(ok ? 'available' : 'taken');
+      }
+    }, 320);
+    return () => {
+      cancelled = true;
+      window.clearTimeout(timer);
+    };
+  }, [step, username, checkUsernameAvailable]);
 
   const ensureLegalConsent = () => {
     if (!agreedToTerms || !agreedToPrivacy) {
@@ -177,8 +203,10 @@ export const RegisterScreen: React.FC = () => {
     setOtpInput('');
     setOtpChallengeToken('');
     setRegistrationTicket('');
+    setDisplayName('');
+    setUsername('');
+    setUsernameStatus('idle');
     setPassword('');
-    setConfirmPassword('');
     setStep('enter_email');
   };
 
@@ -223,7 +251,7 @@ export const RegisterScreen: React.FC = () => {
     }
   };
 
-  // Step 2 Submit: Verify 6-Digit OTP -> Advance to Step 3 (Create Password)
+  // Step 2 Submit: Verify 6-Digit OTP -> Advance to Step 3 (Quick Name, Username & Password)
   const handleVerifyPreSignupOtp = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ensureLegalConsent()) return;
@@ -238,14 +266,30 @@ export const RegisterScreen: React.FC = () => {
     setErrorMessage('');
     setStatusMessage('');
     try {
-      const res = await verifyPreSignupEmailOtp(email.trim().toLowerCase(), otpChallengeToken, cleanOtp);
+      const cleanEmail = email.trim().toLowerCase();
+      const res = await verifyPreSignupEmailOtp(cleanEmail, otpChallengeToken, cleanOtp);
       setIsSubmitting(false);
       if (!res.success || !res.registrationTicket) {
         setErrorMessage(res.error || 'Incorrect or expired OTP code. Please try again.');
         return;
       }
       setRegistrationTicket(res.registrationTicket);
-      setStatusMessage('Email verified! Now create and save your account password.');
+      // Pre-fill a helpful Name & Username suggestion from the verified email
+      const prefix = cleanEmail.split('@')[0] || '';
+      const suggestedName = prefix
+        .replace(/[._-]+/g, ' ')
+        .trim()
+        .replace(/\b\w/g, (c) => c.toUpperCase())
+        .slice(0, 32);
+      const suggestedUsername = prefix
+        .toLowerCase()
+        .replace(/[^a-z0-9_]/g, '_')
+        .replace(/_+/g, '_')
+        .replace(/^_+|_+$/g, '')
+        .slice(0, 24);
+      setDisplayName(suggestedName);
+      setUsername(suggestedUsername);
+      setStatusMessage('Email verified! Set your Name & Username to enter Alpha Mate.');
       setStep('create_password');
     } catch (err: any) {
       setIsSubmitting(false);
@@ -253,17 +297,28 @@ export const RegisterScreen: React.FC = () => {
     }
   };
 
-  // Step 3 Submit: Save Password -> Enter App (where In-App Profile Registration Window opens)
+  // Step 3 Submit: Save Name, Username & Password -> Enter App Directly
   const handleSavePasswordAndEnter = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!ensureLegalConsent()) return;
 
-    if (password.length < 6) {
-      setErrorMessage('Password must be at least 6 characters.');
+    const cleanName = displayName.trim();
+    const cleanUsername = username.trim().toLowerCase().replace(/[^a-z0-9_]/g, '');
+
+    if (cleanName.length < 2) {
+      setErrorMessage('Please enter your name (at least 2 characters).');
       return;
     }
-    if (password !== confirmPassword) {
-      setErrorMessage('Password and Confirm Password do not match.');
+    if (cleanUsername.length < 3) {
+      setErrorMessage('Username must be at least 3 letters or numbers.');
+      return;
+    }
+    if (usernameStatus === 'taken') {
+      setErrorMessage(`@${cleanUsername} is already taken. Please pick another username.`);
+      return;
+    }
+    if (password.length < 6) {
+      setErrorMessage('Password must be at least 6 characters.');
       return;
     }
     if (!registrationTicket) {
@@ -279,7 +334,11 @@ export const RegisterScreen: React.FC = () => {
       const res = await completePreSignupPassword(
         email.trim().toLowerCase(),
         password,
-        registrationTicket
+        registrationTicket,
+        {
+          displayName: cleanName,
+          username: cleanUsername,
+        }
       );
       setIsSubmitting(false);
       if (!res.success) {
@@ -483,17 +542,17 @@ export const RegisterScreen: React.FC = () => {
                 </div>
                 <div className="text-left">
                   <span className="text-xs sm:text-sm font-bold text-white block">
-                    {isSubmitting ? 'Connecting Gmail...' : 'Continue with Google (Gmail)'}
+                    {isSubmitting ? 'Connecting Google...' : 'Continue with Google (Gmail)'}
                   </span>
                   <span className="text-[10px] text-[#E9D5FF]">
-                    Instant verified Gmail ID + In-App Registration
+                    1-Tap Instant Entry with your Google Name &amp; Photo
                   </span>
                 </div>
               </div>
               <ChevronRight className="w-4 h-4 text-purple-300 group-hover:translate-x-1 transition-transform" />
             </button>
 
-            {/* 2. Sign Up with Email (Email -> 6-Digit OTP -> Password -> In-App Registration) */}
+            {/* 2. Sign Up with Email (Email -> 6-Digit OTP -> Name & Username -> Direct Entry) */}
             <button
               type="button"
               onClick={handleStartEmailRegistration}
@@ -509,7 +568,7 @@ export const RegisterScreen: React.FC = () => {
                     Sign Up with Email
                   </span>
                   <span className="text-[10px] text-zinc-400">
-                    1. Email &rarr; 2. 6-Digit OTP &rarr; 3. Save Password
+                    1. Email &rarr; 2. 6-Digit OTP &rarr; 3. Name &amp; Username
                   </span>
                 </div>
               </div>
@@ -760,19 +819,19 @@ export const RegisterScreen: React.FC = () => {
         </div>
       )}
 
-      {/* STEP 3 OF EMAIL SIGN-UP: CREATE & SAVE PASSWORD -> ENTER APP */}
+      {/* STEP 3 OF EMAIL SIGN-UP: SET NAME, USERNAME & PASSWORD -> ENTER APP DIRECTLY */}
       {step === 'create_password' && (
         <div className="relative z-10 py-4 max-w-sm w-full mx-auto my-auto">
           <div className="text-center mb-5">
             <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-[#7928CA] to-[#EC4899] flex items-center justify-center shadow-lg shadow-[#7928CA]/35 mb-3">
-              <Lock className="w-7 h-7 text-white" />
+              <Sparkles className="w-7 h-7 text-white" />
             </div>
             <p className="text-[11px] font-bold text-emerald-400 uppercase tracking-wider">
               Step 3 of 3 &bull; Email Verified
             </p>
-            <h2 className="text-xl font-black text-white mt-1">Create Your Password</h2>
+            <h2 className="text-xl font-black text-white mt-1">Almost Done!</h2>
             <p className="text-xs text-zinc-400 mt-1">
-              Save your password for <span className="text-white font-semibold">{email}</span>. Next, your profile registration window will open inside the app.
+              Set your Name &amp; Username for <span className="text-white font-semibold">{email}</span>. You can edit your photo &amp; details anytime later in Profile.
             </p>
           </div>
 
@@ -786,7 +845,56 @@ export const RegisterScreen: React.FC = () => {
           <form onSubmit={handleSavePasswordAndEnter} className="space-y-3.5">
             <div>
               <label className="text-[11px] uppercase font-bold text-purple-300 tracking-wider block mb-1.5">
-                Create Password
+                Your Name
+              </label>
+              <div className="relative">
+                <UserIcon className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <input
+                  type="text"
+                  maxLength={32}
+                  placeholder="Enter your name"
+                  value={displayName}
+                  onChange={(e) => setDisplayName(e.target.value)}
+                  className="w-full min-h-[48px] pl-10 pr-3.5 rounded-2xl bg-[#140D27] border border-[#A855F7]/40 text-white placeholder-zinc-500 text-sm focus:border-[#EC4899] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[11px] uppercase font-bold text-purple-300 tracking-wider block mb-1.5">
+                Username
+              </label>
+              <div className="relative">
+                <AtSign className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
+                <input
+                  type="text"
+                  maxLength={24}
+                  placeholder="username"
+                  value={username}
+                  onChange={(e) =>
+                    setUsername(e.target.value.toLowerCase().replace(/[^a-z0-9_]/g, ''))
+                  }
+                  className="w-full min-h-[48px] pl-10 pr-24 rounded-2xl bg-[#140D27] border border-[#A855F7]/40 text-white placeholder-zinc-500 text-sm focus:border-[#EC4899] focus:outline-none"
+                />
+                <div className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-bold">
+                  {usernameStatus === 'checking' && (
+                    <span className="text-zinc-400">Checking...</span>
+                  )}
+                  {usernameStatus === 'available' && (
+                    <span className="text-emerald-400 flex items-center gap-1">
+                      <CheckCircle2 className="w-3.5 h-3.5" /> Free
+                    </span>
+                  )}
+                  {usernameStatus === 'taken' && (
+                    <span className="text-rose-400">Taken</span>
+                  )}
+                </div>
+              </div>
+            </div>
+
+            <div>
+              <label className="text-[11px] uppercase font-bold text-purple-300 tracking-wider block mb-1.5">
+                Password
               </label>
               <div className="relative">
                 <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
@@ -807,36 +915,20 @@ export const RegisterScreen: React.FC = () => {
               </div>
             </div>
 
-            <div>
-              <label className="text-[11px] uppercase font-bold text-purple-300 tracking-wider block mb-1.5">
-                Confirm Password
-              </label>
-              <div className="relative">
-                <Lock className="absolute left-3.5 top-1/2 -translate-y-1/2 w-4 h-4 text-zinc-400" />
-                <input
-                  type={showPassword ? 'text' : 'password'}
-                  placeholder="Re-enter your password"
-                  value={confirmPassword}
-                  onChange={(e) => setConfirmPassword(e.target.value)}
-                  className="w-full min-h-[48px] pl-10 pr-3.5 rounded-2xl bg-[#140D27] border border-[#A855F7]/40 text-white placeholder-zinc-500 text-sm focus:border-[#EC4899] focus:outline-none"
-                />
-              </div>
-            </div>
-
             <button
               type="submit"
-              disabled={isSubmitting}
+              disabled={isSubmitting || usernameStatus === 'taken'}
               className="w-full min-h-[48px] rounded-2xl bg-gradient-to-r from-[#7928CA] via-[#9333EA] to-[#EC4899] font-extrabold text-white text-sm shadow-lg shadow-[#7928CA]/40 hover:opacity-95 active:scale-[0.98] transition-all cursor-pointer disabled:opacity-50 flex items-center justify-center gap-2"
             >
               {isSubmitting ? (
                 <>
                   <Loader2 className="w-4 h-4 animate-spin" />
-                  <span>Saving Password &amp; Entering...</span>
+                  <span>Creating Account...</span>
                 </>
               ) : (
                 <>
                   <Sparkles className="w-4 h-4 text-amber-300" />
-                  <span>Save Password &amp; Enter App</span>
+                  <span>Enter Alpha Mate</span>
                 </>
               )}
             </button>
