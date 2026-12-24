@@ -68,21 +68,16 @@ jobs:
 
       - name: Prepare Android Signing Keystore
         env:
-          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 || secrets.RELEASE_KEYSTORE_BASE64 || secrets.SIGNING_KEY }}
-          KEYSTORE_PASS: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
-          KEY_ALIAS_INPUT: ${{ secrets.ANDROID_KEY_ALIAS || secrets.KEY_ALIAS || secrets.KEYSTORE_ALIAS }}
+          KEYSTORE_B64: ${{ secrets.ALPHAMATE_UPLOAD_KEYSTORE_BASE64 || secrets.ANDROID_KEYSTORE_BASE64 || secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASS: ${{ secrets.ALPHAMATE_STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS_INPUT: ${{ secrets.ALPHAMATE_KEY_ALIAS || secrets.ANDROID_KEY_ALIAS || secrets.KEY_ALIAS }}
           EXPECTED_PLAY_SHA1: "cd1ad81deb0bd0a3156ba5f727969c193b51b4da"
         run: |
           set -euo pipefail
 
           if [ -z "${KEYSTORE_B64:-}" ] || [ -z "${KEYSTORE_PASS:-}" ]; then
             echo "::error::Android signing secrets not visible in Repository Actions secrets."
-            echo "Status: ANDROID_KEYSTORE_BASE64=$([ -n "${KEYSTORE_B64:-}" ] && echo "SET" || echo "MISSING"), ANDROID_KEYSTORE_PASSWORD=$([ -n "${KEYSTORE_PASS:-}" ] && echo "SET" || echo "MISSING")"
-            echo "Please verify in GitHub: Settings -> Secrets and variables -> Actions -> Repository secrets (NOT Environment/Dependabot/Codespaces secrets):"
-            echo "  - ANDROID_KEYSTORE_BASE64"
-            echo "  - ANDROID_KEYSTORE_PASSWORD"
-            echo "  - ANDROID_KEY_ALIAS"
-            echo "  - ANDROID_KEY_PASSWORD"
+            echo "Status: ALPHAMATE_UPLOAD_KEYSTORE_BASE64=$([ -n "${KEYSTORE_B64:-}" ] && echo "SET" || echo "MISSING"), ALPHAMATE_STORE_PASSWORD=$([ -n "${KEYSTORE_PASS:-}" ] && echo "SET" || echo "MISSING")"
             echo "Required Play Console upload key SHA-1: CD:1A:D8:1D:EB:0B:D0:A3:15:6B:A5:F7:27:96:9C:19:3B:51:B4:DA"
             exit 1
           fi
@@ -97,13 +92,13 @@ jobs:
 
           printf '%s' "$CLEAN_B64" | base64 --decode > android/app/release-key.jks
           if [ ! -s android/app/release-key.jks ]; then
-            echo "::error::Decoded android/app/release-key.jks is empty. Check ANDROID_KEYSTORE_BASE64."
+            echo "::error::Decoded android/app/release-key.jks is empty. Check ALPHAMATE_UPLOAD_KEYSTORE_BASE64."
             exit 1
           fi
 
           LIST_OUT=$(keytool -list -keystore android/app/release-key.jks -storepass "$KEYSTORE_PASS" 2>/dev/null || true)
           if [ -z "$LIST_OUT" ]; then
-            echo "::error::Could not open release-key.jks with ANDROID_KEYSTORE_PASSWORD."
+            echo "::error::Could not open release-key.jks with ALPHAMATE_STORE_PASSWORD."
             exit 1
           fi
 
@@ -135,16 +130,16 @@ jobs:
 
       - name: Build Release APK
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ALPHAMATE_STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ALPHAMATE_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.ALPHAMATE_STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
         run: |
           cd android
           ./gradlew --no-daemon assembleRelease --stacktrace
 
       - name: Build Android App Bundle (AAB)
         env:
-          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
-          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD || secrets.KEY_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD || secrets.STORE_PASSWORD }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ALPHAMATE_STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ALPHAMATE_KEY_PASSWORD || secrets.ANDROID_KEY_PASSWORD || secrets.ALPHAMATE_STORE_PASSWORD || secrets.ANDROID_KEYSTORE_PASSWORD || secrets.KEYSTORE_PASSWORD }}
         run: |
           cd android
           ./gradlew --no-daemon bundleRelease --stacktrace
