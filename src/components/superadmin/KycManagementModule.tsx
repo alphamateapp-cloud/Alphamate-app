@@ -143,7 +143,7 @@ export const KycManagementModule: React.FC<KycManagementModuleProps> = ({
     return () => unsub();
   }, [selectedKyc?.userId]);
 
-  // Load private KYC images securely via authenticated Bearer endpoint & revoke blob URLs on close
+  // Load private KYC images securely from durable private Firestore storage (with server fallback)
   useEffect(() => {
     if (!selectedKyc) {
       setFrontDoc({ url: null, loading: false, error: null });
@@ -153,10 +153,11 @@ export const KycManagementModule: React.FC<KycManagementModuleProps> = ({
     }
 
     let cancelled = false;
-    const createdUrls: string[] = [];
+    const createdBlobUrls: string[] = [];
 
     const loadOne = async (
       docKey: string | undefined,
+      docType: 'cnic_front' | 'cnic_back' | 'selfie',
       setter: React.Dispatch<React.SetStateAction<LoadedDocState>>
     ) => {
       if (!docKey) {
@@ -165,13 +166,19 @@ export const KycManagementModule: React.FC<KycManagementModuleProps> = ({
       }
       setter({ url: null, loading: true, error: null });
       try {
-        const objectUrl = await fetchPrivateKycDocumentObjectUrl(docKey);
+        const imageUrl = await fetchPrivateKycDocumentObjectUrl(docKey, {
+          userId: selectedKyc.userId,
+          requestId: selectedKyc.requestId,
+          docType,
+        });
         if (cancelled) {
-          URL.revokeObjectURL(objectUrl);
+          if (imageUrl.startsWith('blob:')) URL.revokeObjectURL(imageUrl);
           return;
         }
-        createdUrls.push(objectUrl);
-        setter({ url: objectUrl, loading: false, error: null });
+        if (imageUrl.startsWith('blob:')) {
+          createdBlobUrls.push(imageUrl);
+        }
+        setter({ url: imageUrl, loading: false, error: null });
       } catch (err: any) {
         if (!cancelled) {
           setter({
@@ -183,13 +190,13 @@ export const KycManagementModule: React.FC<KycManagementModuleProps> = ({
       }
     };
 
-    void loadOne(selectedKyc.frontDocKey, setFrontDoc);
-    void loadOne(selectedKyc.backDocKey, setBackDoc);
-    void loadOne(selectedKyc.selfieDocKey, setSelfieDoc);
+    void loadOne(selectedKyc.frontDocKey, 'cnic_front', setFrontDoc);
+    void loadOne(selectedKyc.backDocKey, 'cnic_back', setBackDoc);
+    void loadOne(selectedKyc.selfieDocKey, 'selfie', setSelfieDoc);
 
     return () => {
       cancelled = true;
-      createdUrls.forEach((u) => {
+      createdBlobUrls.forEach((u) => {
         try {
           URL.revokeObjectURL(u);
         } catch {
@@ -197,7 +204,14 @@ export const KycManagementModule: React.FC<KycManagementModuleProps> = ({
         }
       });
     };
-  }, [selectedKyc?.userId, selectedKyc?.frontDocKey, selectedKyc?.backDocKey, selectedKyc?.selfieDocKey, docReloadNonce]);
+  }, [
+    selectedKyc?.userId,
+    selectedKyc?.requestId,
+    selectedKyc?.frontDocKey,
+    selectedKyc?.backDocKey,
+    selectedKyc?.selfieDocKey,
+    docReloadNonce,
+  ]);
 
   const openReviewModal = (record: UserKycRecord) => {
     setSelectedUid(record.userId);

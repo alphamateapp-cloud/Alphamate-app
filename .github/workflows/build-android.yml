@@ -40,7 +40,11 @@ jobs:
           VITE_FIREBASE_FIRESTORE_DATABASE_ID: ${{ secrets.VITE_FIREBASE_FIRESTORE_DATABASE_ID || vars.VITE_FIREBASE_FIRESTORE_DATABASE_ID }}
           VITE_CLOUDFLARE_WORKER_URL: ${{ secrets.VITE_CLOUDFLARE_WORKER_URL || vars.VITE_CLOUDFLARE_WORKER_URL }}
           VITE_R2_MEDIA_DOMAIN: ${{ secrets.VITE_R2_MEDIA_DOMAIN || vars.VITE_R2_MEDIA_DOMAIN }}
-        run: npm run build
+        run: |
+          npm run build
+          # Exclude unreferenced legacy gift packs & chat screenshot attachments from Android bundle so AAB stays well under Play Store base-module limits
+          rm -rf dist/assets/gifts/alphamate_18
+          rm -f dist/assets/aistudio/Screenshot_*.jpg dist/assets/aistudio/IMG-*.jpg
 
       - name: Set up Java JDK 21
         uses: actions/setup-java@v5
@@ -189,6 +193,7 @@ jobs:
             exit 1
           fi
           unzip -tqq android/app/build/outputs/bundle/release/app-release.aab
+          python3 -m zipfile -t android/app/build/outputs/bundle/release/app-release.aab
 
           cat <<'EOF' > /tmp/VerifyAab.java
           import java.io.InputStream;
@@ -268,16 +273,24 @@ jobs:
           cp android/app/build/outputs/bundle/release/app-release.aab dist-release-aab/alphamate-release.aab
           ls -lh dist-release-aab/alphamate-release.aab
 
+          # Verify well-formed ZIP round-trip for Play Store delivery
+          rm -f /tmp/alphamate-release-aab-check.zip
+          zip -q -6 -j /tmp/alphamate-release-aab-check.zip dist-release-aab/alphamate-release.aab
+          unzip -tqq /tmp/alphamate-release-aab-check.zip
+          python3 -m zipfile -t /tmp/alphamate-release-aab-check.zip
+          rm -f /tmp/alphamate-release-aab-check.zip
+          echo "Verified well-formed ZIP packaging for alphamate-release.aab"
+
           RAW_SHA1=$(printf '%s\n' "$CERT_OUT" | grep -i "certificate SHA-1 digest:" | head -n 1 | awk -F': ' '{print $NF}' | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]' || true)
           FMT_SHA1=$(printf '%s' "$RAW_SHA1" | sed 's/../&:/g; s/:$//' || true)
           if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
             {
-              echo "### Android Build Outputs (Clean Direct Downloads)"
+              echo "### Android Build Outputs"
               echo "- **Signing Mode**: $([ "${SIGNED_RELEASE:-false}" = "true" ] && echo "Official Play Store Keystore" || echo "Temporary Preview Keystore (add ANDROID_KEYSTORE_BASE64 & ANDROID_KEYSTORE_PASSWORD in Repository Secrets for Play Store upload key)")"
               echo "- **Signer SHA-1**: \`${FMT_SHA1:-unknown}\`"
-              echo "- **Debug APK**: \`alphamate-debug.apk\` (direct download, no zip)"
-              echo "- **Release APK**: \`alphamate-release.apk\` (direct download, no zip)"
-              echo "- **Release AAB**: \`alphamate-release.aab\` (direct clean bundle, no zip, no mapping.txt)"
+              echo "- **Debug APK**: \`alphamate-debug.apk\` (direct download)"
+              echo "- **Release APK**: \`alphamate-release.apk\` (direct download)"
+              echo "- **Release AAB**: \`alphamate-release-aab.zip\` (well-formed ZIP — extract to get \`alphamate-release.aab\` and upload to Google Play Console)"
             } >> "$GITHUB_STEP_SUMMARY"
           fi
 
@@ -308,8 +321,9 @@ jobs:
       - name: Upload Release AAB Artifact
         uses: actions/upload-artifact@v7
         with:
-          name: alphamate-release.aab
+          name: alphamate-release-aab
           path: dist-release-aab/alphamate-release.aab
-          archive: false
+          archive: true
+          compression-level: 6
           if-no-files-found: error
           retention-days: 14

@@ -445,7 +445,7 @@ service cloud.firestore {
           'id', 'userId', 'requestId', 'docType', 'docKey', 'fileName', 'mimeType', 'sizeBytes', 'uploadedAt', 'uploadedAtMs'
         ])
         && data.keys().hasOnly([
-          'id', 'userId', 'requestId', 'docType', 'docKey', 'fileName', 'mimeType', 'sizeBytes', 'uploadedAt', 'uploadedAtMs'
+          'id', 'userId', 'requestId', 'docType', 'docKey', 'fileName', 'mimeType', 'sizeBytes', 'uploadedAt', 'uploadedAtMs', 'imageDataUrl'
         ])
         && data.id == docId
         && isNonEmptyString(data.userId, 1, 128)
@@ -454,9 +454,18 @@ service cloud.firestore {
         && isNonEmptyString(data.docKey, 5, 300)
         && isNonEmptyString(data.fileName, 3, 180)
         && data.mimeType in ['image/jpeg', 'image/png', 'image/webp']
-        && data.sizeBytes is number && data.sizeBytes >= 1024 && data.sizeBytes <= 8388608
+        && data.sizeBytes is number && data.sizeBytes >= 512 && data.sizeBytes <= 8388608
         && data.uploadedAt is string && data.uploadedAt.size() <= 64
-        && data.uploadedAtMs is number && data.uploadedAtMs > 0;
+        && data.uploadedAtMs is number && data.uploadedAtMs > 0
+        && (
+          !('imageDataUrl' in data)
+          || (
+            data.imageDataUrl is string
+            && data.imageDataUrl.size() >= 32
+            && data.imageDataUrl.size() <= 600000
+            && data.imageDataUrl.matches('^data:image/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$')
+          )
+        );
     }
 
     function isValidKycReviewRecord(data, reviewId) {

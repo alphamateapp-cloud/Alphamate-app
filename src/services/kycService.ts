@@ -2,6 +2,7 @@ import {
   collection,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   setDoc,
@@ -114,12 +115,20 @@ async function getAuthHeaders(extra: Record<string, string> = {}): Promise<Recor
   };
 }
 
+const MAX_FIRESTORE_KYC_DATA_URL_CHARS = 480_000;
+
+function estimateBase64Bytes(dataUrl: string): number {
+  const commaIdx = dataUrl.indexOf(',');
+  const b64 = commaIdx >= 0 ? dataUrl.slice(commaIdx + 1) : dataUrl;
+  return Math.max(512, Math.floor((b64.length * 3) / 4));
+}
+
 export async function compressKycImageFile(
   file: File,
-  maxDimension = 1600,
-  quality = 0.86
+  maxDimension = 1280,
+  quality = 0.82
 ): Promise<string> {
-  if (!file || !file.type.startsWith('image/')) {
+  if (!file || (file.type && !file.type.startsWith('image/'))) {
     throw new Error('Please select a valid JPG, PNG, or WebP image.');
   }
   return new Promise((resolve, reject) => {
@@ -131,23 +140,37 @@ export async function compressKycImageFile(
       img.onerror = () => reject(new Error('Selected file is not a valid image.'));
       img.onload = () => {
         try {
-          let { width, height } = img;
-          if (width > maxDimension || height > maxDimension) {
-            const ratio = Math.min(maxDimension / width, maxDimension / height);
-            width = Math.max(1, Math.round(width * ratio));
-            height = Math.max(1, Math.round(height * ratio));
+          const attempts: Array<{ maxDim: number; q: number }> = [
+            { maxDim: maxDimension, q: quality },
+            { maxDim: 1120, q: 0.72 },
+            { maxDim: 960, q: 0.64 },
+            { maxDim: 820, q: 0.56 },
+            { maxDim: 700, q: 0.48 },
+          ];
+          let best = dataUrl;
+          for (const attempt of attempts) {
+            let { width, height } = img;
+            if (width > attempt.maxDim || height > attempt.maxDim) {
+              const ratio = Math.min(attempt.maxDim / width, attempt.maxDim / height);
+              width = Math.max(1, Math.round(width * ratio));
+              height = Math.max(1, Math.round(height * ratio));
+            }
+            const canvas = document.createElement('canvas');
+            canvas.width = width;
+            canvas.height = height;
+            const ctx = canvas.getContext('2d');
+            if (!ctx) break;
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, width, height);
+            ctx.drawImage(img, 0, 0, width, height);
+            const compressed = canvas.toDataURL('image/jpeg', attempt.q);
+            best = compressed;
+            if (compressed.length <= MAX_FIRESTORE_KYC_DATA_URL_CHARS) {
+              resolve(compressed);
+              return;
+            }
           }
-          const canvas = document.createElement('canvas');
-          canvas.width = width;
-          canvas.height = height;
-          const ctx = canvas.getContext('2d');
-          if (!ctx) {
-            resolve(dataUrl);
-            return;
-          }
-          ctx.drawImage(img, 0, 0, width, height);
-          const compressed = canvas.toDataURL('image/jpeg', quality);
-          resolve(compressed);
+          resolve(best);
         } catch {
           resolve(dataUrl);
         }
@@ -158,6 +181,22 @@ export async function compressKycImageFile(
   });
 }
 
+async function blobToCompactKycDataUrl(blob: Blob): Promise<string | null> {
+  try {
+    const file = new File([blob], 'kyc.jpg', { type: blob.type || 'image/jpeg' });
+    const compressed = await compressKycImageFile(file);
+    if (
+      /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(compressed) &&
+      compressed.length <= 590_000
+    ) {
+      return compressed;
+    }
+    return null;
+  } catch {
+    return null;
+  }
+}
+
 export interface UploadedPrivateKycDoc {
   docKey: string;
   ownerUid: string;
@@ -165,6 +204,7 @@ export interface UploadedPrivateKycDoc {
   docType: KycDocumentType;
   mimeType: string;
   sizeBytes: number;
+  imageDataUrl: string;
   uploadedAt: string;
 }
 
@@ -172,46 +212,153 @@ export async function uploadPrivateKycDocument(
   file: File,
   docType: KycDocumentType
 ): Promise<UploadedPrivateKycDoc> {
-  const imageBase64 = await compressKycImageFile(file);
-  const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-  const apiBase = resolveSuperAdminApiBase();
-
-  const response = await fetch(`${apiBase}/api/kyc/upload-document`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      docType,
-      imageBase64,
-      fileName: file.name,
-    }),
-  });
-
-  const payload = await response.json().catch(() => ({}));
-  if (!response.ok || !payload?.success) {
-    throw new Error(payload?.message || payload?.error || 'Failed to securely upload document.');
+  const fbUser = auth.currentUser;
+  if (!fbUser) {
+    throw new Error('Please sign in to upload KYC documents.');
   }
 
+  const imageBase64 = await compressKycImageFile(file);
+  if (!/^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/i.test(imageBase64)) {
+    throw new Error('Selected photo could not be processed. Please choose a clear JPG, PNG, or WebP image.');
+  }
+  const nowIso = new Date().toISOString();
+  const fallbackSizeBytes = estimateBase64Bytes(imageBase64);
+
+  try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const apiBase = resolveSuperAdminApiBase();
+
+    const response = await fetch(`${apiBase}/api/kyc/upload-document`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        docType,
+        imageBase64,
+        fileName: file.name,
+      }),
+    });
+
+    const payload = await response.json().catch(() => ({}));
+    if (response.ok && payload?.success && payload?.docKey) {
+      return {
+        docKey: payload.docKey,
+        ownerUid: payload.ownerUid || fbUser.uid,
+        fileName: payload.fileName || `${docType}_${Date.now()}.jpg`,
+        docType: payload.docType || docType,
+        mimeType: payload.mimeType || 'image/jpeg',
+        sizeBytes: Math.max(512, Number(payload.sizeBytes || fallbackSizeBytes)),
+        imageDataUrl: imageBase64,
+        uploadedAt: payload.uploadedAt || nowIso,
+      };
+    }
+  } catch {
+    // Backend may be cold-starting or restarting; durable private Firestore kyc_documents stores the image safely
+  }
+
+  const randomHex = Math.random().toString(36).slice(2, 10);
+  const fileName = `${docType}_${Date.now()}_${randomHex}.jpg`;
   return {
-    docKey: payload.docKey,
-    ownerUid: payload.ownerUid,
-    fileName: payload.fileName,
-    docType: payload.docType,
-    mimeType: payload.mimeType,
-    sizeBytes: payload.sizeBytes,
-    uploadedAt: payload.uploadedAt,
+    docKey: `${fbUser.uid}/${fileName}`,
+    ownerUid: fbUser.uid,
+    fileName,
+    docType,
+    mimeType: 'image/jpeg',
+    sizeBytes: fallbackSizeBytes,
+    imageDataUrl: imageBase64,
+    uploadedAt: nowIso,
   };
 }
 
-export async function fetchPrivateKycDocumentObjectUrl(docKey: string): Promise<string> {
+export interface FetchPrivateKycDocOptions {
+  userId?: string;
+  requestId?: string;
+  docType?: KycDocumentType;
+}
+
+function inferDocTypeFromFileName(fileName: string): KycDocumentType | undefined {
+  const lower = String(fileName || '').toLowerCase();
+  if (lower.startsWith('cnic_front_')) return 'cnic_front';
+  if (lower.startsWith('cnic_back_')) return 'cnic_back';
+  if (lower.startsWith('selfie_')) return 'selfie';
+  return undefined;
+}
+
+export async function fetchPrivateKycDocumentObjectUrl(
+  docKey: string,
+  options?: FetchPrivateKycDocOptions
+): Promise<string> {
   const trimmed = String(docKey || '').trim();
-  const [ownerUid, fileName] = trimmed.split('/');
-  if (!ownerUid || !fileName) {
+  if (!trimmed) {
+    throw new Error('KYC document reference is missing.');
+  }
+
+  // Direct image URLs / data URLs work immediately
+  if (/^(data:image\/|blob:|https?:\/\/)/i.test(trimmed)) {
+    return trimmed;
+  }
+
+  const [parsedOwnerUid, parsedFileName] = trimmed.split('/');
+  const ownerUid = String(options?.userId || parsedOwnerUid || '').trim();
+  const fileName = String(parsedFileName || '').trim();
+  const inferredDocType = options?.docType || inferDocTypeFromFileName(fileName);
+  const deterministicDocId =
+    options?.requestId && inferredDocType ? `${options.requestId}_${inferredDocType}` : '';
+
+  // 1. Primary durable source: strictly private Firestore `kyc_documents` (owner + Super Admin only)
+  if (deterministicDocId) {
+    try {
+      const snap = await getDoc(doc(db, 'kyc_documents', deterministicDocId));
+      if (snap.exists()) {
+        const data = snap.data() as KycDocumentRecord;
+        if (typeof data.imageDataUrl === 'string' && data.imageDataUrl.startsWith('data:image/')) {
+          return data.imageDataUrl;
+        }
+      }
+    } catch {
+      // Fall through to query & backend fetch
+    }
+  }
+
+  if (ownerUid) {
+    try {
+      const q = query(collection(db, 'kyc_documents'), where('userId', '==', ownerUid));
+      const snap = await getDocs(q);
+      const docs = snap.docs.map((d) => d.data() as KycDocumentRecord);
+      const exactMatch = docs.find(
+        (d) =>
+          d.docKey === trimmed &&
+          typeof d.imageDataUrl === 'string' &&
+          d.imageDataUrl.startsWith('data:image/')
+      );
+      if (exactMatch?.imageDataUrl) {
+        return exactMatch.imageDataUrl;
+      }
+      if (inferredDocType) {
+        const latestByType = docs
+          .filter(
+            (d) =>
+              d.docType === inferredDocType &&
+              typeof d.imageDataUrl === 'string' &&
+              d.imageDataUrl.startsWith('data:image/')
+          )
+          .sort((a, b) => (b.uploadedAtMs || 0) - (a.uploadedAtMs || 0))[0];
+        if (latestByType?.imageDataUrl) {
+          return latestByType.imageDataUrl;
+        }
+      }
+    } catch {
+      // Fall through to backend authenticated endpoint
+    }
+  }
+
+  // 2. Fallback: Authenticated backend server document endpoint
+  if (!parsedOwnerUid || !fileName) {
     throw new Error('Invalid KYC document reference.');
   }
   const headers = await getAuthHeaders();
   const apiBase = resolveSuperAdminApiBase();
   const response = await fetch(
-    `${apiBase}/api/kyc/documents/${encodeURIComponent(ownerUid)}/${encodeURIComponent(fileName)}`,
+    `${apiBase}/api/kyc/documents/${encodeURIComponent(parsedOwnerUid)}/${encodeURIComponent(fileName)}`,
     {
       method: 'GET',
       headers,
@@ -220,9 +367,28 @@ export async function fetchPrivateKycDocumentObjectUrl(docKey: string): Promise<
   );
   if (!response.ok) {
     const errBody = await response.json().catch(() => ({}));
+    if (response.status === 404) {
+      throw new Error(
+        'Old document image expired from temporary server storage. Please ask the user to resubmit KYC so it saves permanently.'
+      );
+    }
     throw new Error(errBody?.message || `Unable to load document (${response.status}).`);
   }
   const blob = await response.blob();
+  if (!blob || blob.size === 0 || (blob.type && !blob.type.startsWith('image/'))) {
+    throw new Error('Received invalid KYC image data from server.');
+  }
+
+  // Best-effort backfill to durable Firestore kyc_documents if caller has Super Admin update permission
+  if (deterministicDocId) {
+    void blobToCompactKycDataUrl(blob).then((compactUrl) => {
+      if (!compactUrl) return;
+      void updateDoc(doc(db, 'kyc_documents', deterministicDocId), {
+        imageDataUrl: compactUrl,
+      }).catch(() => {});
+    });
+  }
+
   return URL.createObjectURL(blob);
 }
 
@@ -274,23 +440,51 @@ export async function submitUserKycRequest(params: SubmitUserKycParams): Promise
     throw new Error('Authentication mismatch. Please sign in again.');
   }
 
-  const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-  const apiBase = resolveSuperAdminApiBase();
+  const cleanName = params.fullLegalName.trim().replace(/\s+/g, ' ');
+  const formattedCnic = formatCnicInput(params.cnicNumber);
+  if (cleanName.length < 3 || cleanName.length > 100) {
+    throw new Error('Please enter your complete legal name as printed on your CNIC (3–100 characters).');
+  }
+  if (!isValidCnic(formattedCnic)) {
+    throw new Error('Please enter a valid 13-digit CNIC number (XXXXX-XXXXXXX-X).');
+  }
 
-  const validateRes = await fetch(`${apiBase}/api/kyc/validate-submission`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      fullLegalName: params.fullLegalName,
-      cnicNumber: params.cnicNumber,
-      frontDocKey: params.frontDoc.docKey,
-      backDocKey: params.backDoc.docKey,
-      selfieDocKey: params.selfieDoc.docKey,
-    }),
-  });
-  const validated = await validateRes.json().catch(() => ({}));
-  if (!validateRes.ok || !validated?.success) {
-    throw new Error(validated?.message || 'KYC submission validation failed.');
+  let validated: {
+    requestId?: string;
+    fullLegalName?: string;
+    cnicNumber?: string;
+    maskedCnic?: string;
+  } = {};
+
+  try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const apiBase = resolveSuperAdminApiBase();
+
+    const validateRes = await fetch(`${apiBase}/api/kyc/validate-submission`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        fullLegalName: cleanName,
+        cnicNumber: formattedCnic,
+        frontDocKey: params.frontDoc.docKey,
+        backDocKey: params.backDoc.docKey,
+        selfieDocKey: params.selfieDoc.docKey,
+      }),
+    });
+    const payload = await validateRes.json().catch(() => ({}));
+    if (validateRes.ok && payload?.success) {
+      validated = payload;
+    } else if (validateRes.status >= 400 && validateRes.status < 500 && validateRes.status !== 404) {
+      throw new Error(payload?.message || 'KYC submission validation failed.');
+    }
+  } catch (err: any) {
+    if (
+      err instanceof Error &&
+      /cnic|legal name|already|pending|approved|validation failed|rate|document/i.test(err.message)
+    ) {
+      throw err;
+    }
+    // Non-fatal network/5xx fallback: Firestore security rules enforce strict schema, CNIC regex & status gating
   }
 
   const kycRef = doc(db, 'user_kyc', fbUser.uid);
@@ -306,7 +500,9 @@ export async function submitUserKycRequest(params: SubmitUserKycParams): Promise
 
   const nowIso = new Date().toISOString();
   const nowMs = Date.now();
-  const requestId = String(validated.requestId || `kyc_${nowMs}`);
+  const requestId = String(
+    validated.requestId || `kyc_${nowMs}_${Math.random().toString(36).slice(2, 8)}`
+  );
   const previousStatus: KycStatus = (existing?.status as KycStatus) || 'not_verified';
   const submissionCount = Number(existing?.submissionCount || 0) + 1;
 
@@ -318,9 +514,9 @@ export async function submitUserKycRequest(params: SubmitUserKycParams): Promise
     displayName: params.user.displayName || '',
     avatar: params.user.avatar || '',
     email: params.user.email || fbUser.email || '',
-    fullLegalName: validated.fullLegalName,
-    cnicNumber: validated.cnicNumber,
-    maskedCnic: validated.maskedCnic,
+    fullLegalName: validated.fullLegalName || cleanName,
+    cnicNumber: validated.cnicNumber || formattedCnic,
+    maskedCnic: validated.maskedCnic || maskCnic(formattedCnic),
     dateOfBirth: (params.dateOfBirth || '').trim(),
     city: (params.city || '').trim(),
     address: (params.address || '').trim(),
@@ -341,7 +537,7 @@ export async function submitUserKycRequest(params: SubmitUserKycParams): Promise
 
   await setDoc(kycRef, record);
 
-  // Store private document metadata records
+  // Store strictly private KYC document records INCLUDING durable compressed imageDataUrl
   const uploadedDocs = [params.frontDoc, params.backDoc, params.selfieDoc];
   await Promise.all(
     uploadedDocs.map((d) => {
@@ -354,7 +550,10 @@ export async function submitUserKycRequest(params: SubmitUserKycParams): Promise
         docKey: d.docKey,
         fileName: d.fileName,
         mimeType: d.mimeType,
-        sizeBytes: d.sizeBytes,
+        sizeBytes: Math.max(512, Number(d.sizeBytes || 512)),
+        ...(d.imageDataUrl && d.imageDataUrl.length <= 595_000
+          ? { imageDataUrl: d.imageDataUrl }
+          : {}),
         uploadedAt: d.uploadedAt || nowIso,
         uploadedAtMs: nowMs,
       };

@@ -1279,6 +1279,7 @@
         "fileName": { "type": "string", "maxLength": 180 },
         "mimeType": { "type": "string", "maxLength": 64 },
         "sizeBytes": { "type": "number" },
+        "imageDataUrl": { "type": "string", "maxLength": 600000 },
         "uploadedAt": { "type": "string", "format": "date-time" },
         "uploadedAtMs": { "type": "number" }
       },

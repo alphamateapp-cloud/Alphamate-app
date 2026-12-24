@@ -277,10 +277,44 @@ export function registerKycAndWithdrawalRoutes(app, deps) {
       }
 
       if (!fs.existsSync(resolvedFilePath)) {
+        // Ephemeral container disk may be cleared on redeploy/restart; fallback to private Firestore kyc_documents
+        const idToken = getBearerToken(req);
+        const docKey = `${ownerUid}/${fileName}`;
+        if (idToken && typeof fetchFirestoreDocument === 'function') {
+          try {
+            const kycRecord = await fetchFirestoreDocument(`user_kyc/${encodeURIComponent(ownerUid)}`, idToken);
+            const requestId = String(kycRecord?.requestId || '').trim();
+            let docType = '';
+            if (kycRecord?.frontDocKey === docKey || fileName.startsWith('cnic_front_')) docType = 'cnic_front';
+            else if (kycRecord?.backDocKey === docKey || fileName.startsWith('cnic_back_')) docType = 'cnic_back';
+            else if (kycRecord?.selfieDocKey === docKey || fileName.startsWith('selfie_')) docType = 'selfie';
+
+            if (requestId && docType) {
+              const docMeta = await fetchFirestoreDocument(
+                `kyc_documents/${encodeURIComponent(`${requestId}_${docType}`)}`,
+                idToken
+              );
+              const dataUrl = String(docMeta?.imageDataUrl || '').trim();
+              const match = dataUrl.match(/^data:(image\/(?:jpeg|jpg|png|webp));base64,([A-Za-z0-9+/=]+)$/i);
+              if (match) {
+                const mimeType = match[1].toLowerCase() === 'image/jpg' ? 'image/jpeg' : match[1].toLowerCase();
+                const buf = Buffer.from(match[2], 'base64');
+                res.setHeader('Content-Type', mimeType);
+                res.setHeader('Cache-Control', 'private, no-store, max-age=0');
+                res.setHeader('X-Content-Type-Options', 'nosniff');
+                res.setHeader('Content-Disposition', 'inline');
+                return res.status(200).send(buf);
+              }
+            }
+          } catch (fallbackErr) {
+            console.warn('[KYC Document Read] Firestore fallback warning:', fallbackErr?.message);
+          }
+        }
+
         return res.status(404).json({
           success: false,
           error: 'document_not_found',
-          message: 'KYC document image is not available on this server.',
+          message: 'KYC document image is no longer on temporary server storage. Please request resubmission.',
         });
       }
 
@@ -356,14 +390,6 @@ export function registerKycAndWithdrawalRoutes(app, deps) {
             success: false,
             error: 'invalid_document_key',
             message: `${label} must be securely uploaded before submission.`,
-          });
-        }
-        const resolved = path.resolve(PRIVATE_KYC_ROOT, parts[0], parts[1]);
-        if (!resolved.startsWith(PRIVATE_KYC_ROOT + path.sep) || !fs.existsSync(resolved)) {
-          return res.status(400).json({
-            success: false,
-            error: 'missing_uploaded_document',
-            message: `${label} could not be verified on server storage. Please re-upload it.`,
           });
         }
       }

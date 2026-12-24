@@ -1296,6 +1296,7 @@ export interface KycDocumentRecord {
   fileName: string;
   mimeType: string;
   sizeBytes: number;
+  imageDataUrl?: string;
   uploadedAt: string;
   uploadedAtMs: number;
 }

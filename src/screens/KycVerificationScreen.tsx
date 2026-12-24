@@ -72,6 +72,9 @@ export const KycVerificationScreen: React.FC = () => {
     back?: string;
     selfie?: string;
   }>({});
+  const [previewsLoading, setPreviewsLoading] = useState(false);
+  const [previewReloadNonce, setPreviewReloadNonce] = useState(0);
+  const [zoomedDoc, setZoomedDoc] = useState<{ label: string; url: string } | null>(null);
 
   const frontInputRef = useRef<HTMLInputElement | null>(null);
   const backInputRef = useRef<HTMLInputElement | null>(null);
@@ -85,34 +88,70 @@ export const KycVerificationScreen: React.FC = () => {
   // Load authenticated private document thumbnails for user's own submitted KYC record
   useEffect(() => {
     let active = true;
-    const objectUrls: string[] = [];
-    if (!userKyc || canSubmitForm) return;
+    const blobUrls: string[] = [];
+    if (!userKyc || canSubmitForm) {
+      setSubmittedPreviews({});
+      setPreviewsLoading(false);
+      return;
+    }
 
     const loadOwnDocs = async () => {
+      setPreviewsLoading(true);
       const next: { front?: string; back?: string; selfie?: string } = {};
-      for (const [key, docKey] of [
-        ['front', userKyc.frontDocKey],
-        ['back', userKyc.backDocKey],
-        ['selfie', userKyc.selfieDocKey],
-      ] as const) {
-        if (!docKey) continue;
-        try {
-          const url = await fetchPrivateKycDocumentObjectUrl(docKey);
-          objectUrls.push(url);
-          if (active) next[key] = url;
-        } catch {
-          // ignore if unavailable
-        }
+      const entries: ReadonlyArray<readonly ['front' | 'back' | 'selfie', string | undefined, KycDocumentType]> = [
+        ['front', userKyc.frontDocKey, 'cnic_front'],
+        ['back', userKyc.backDocKey, 'cnic_back'],
+        ['selfie', userKyc.selfieDocKey, 'selfie'],
+      ];
+      await Promise.all(
+        entries.map(async ([key, docKey, docType]) => {
+          if (!docKey) return;
+          try {
+            const url = await fetchPrivateKycDocumentObjectUrl(docKey, {
+              userId: userKyc.userId || currentUser.id,
+              requestId: userKyc.requestId,
+              docType,
+            });
+            if (url.startsWith('blob:')) {
+              if (!active) {
+                URL.revokeObjectURL(url);
+                return;
+              }
+              blobUrls.push(url);
+            }
+            if (active) next[key] = url;
+          } catch {
+            // keep slot empty so user sees clean fallback + reload option
+          }
+        })
+      );
+      if (active) {
+        setSubmittedPreviews(next);
+        setPreviewsLoading(false);
       }
-      if (active) setSubmittedPreviews(next);
     };
 
     void loadOwnDocs();
     return () => {
       active = false;
-      objectUrls.forEach((u) => URL.revokeObjectURL(u));
+      blobUrls.forEach((u) => {
+        try {
+          URL.revokeObjectURL(u);
+        } catch {
+          // ignore
+        }
+      });
     };
-  }, [userKyc?.requestId, canSubmitForm]);
+  }, [
+    userKyc?.userId,
+    userKyc?.requestId,
+    userKyc?.frontDocKey,
+    userKyc?.backDocKey,
+    userKyc?.selfieDocKey,
+    canSubmitForm,
+    previewReloadNonce,
+    currentUser.id,
+  ]);
 
   const handleFileUpload = async (
     file: File | undefined,
@@ -244,7 +283,7 @@ export const KycVerificationScreen: React.FC = () => {
       <input
         ref={inputRef}
         type="file"
-        accept="image/jpeg,image/png,image/webp"
+        accept="image/*"
         capture={captureSelfie ? 'user' : undefined}
         onChange={(e) => {
           void handleFileUpload(e.target.files?.[0], docType, setSlot);
@@ -372,20 +411,43 @@ export const KycVerificationScreen: React.FC = () => {
               )}
             </div>
 
-            {(submittedPreviews.front || submittedPreviews.back || submittedPreviews.selfie) && (
-              <div className="p-4 border-t border-white/[0.06] grid grid-cols-3 gap-2.5">
-                {[
-                  ['CNIC Front', submittedPreviews.front],
-                  ['CNIC Back', submittedPreviews.back],
-                  ['Selfie', submittedPreviews.selfie],
-                ].map(([label, src]) => (
+            <div className="p-4 border-t border-white/[0.06] space-y-2.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[11px] font-semibold text-zinc-300">Uploaded Documents</span>
+                <button
+                  type="button"
+                  onClick={() => setPreviewReloadNonce((n) => n + 1)}
+                  className="text-[11px] font-medium text-violet-400 hover:text-violet-300 flex items-center gap-1 cursor-pointer"
+                >
+                  <RefreshCw className={`w-3 h-3 ${previewsLoading ? 'animate-spin' : ''}`} />
+                  Reload
+                </button>
+              </div>
+              <div className="grid grid-cols-3 gap-2.5">
+                {(
+                  [
+                    ['CNIC Front', submittedPreviews.front],
+                    ['CNIC Back', submittedPreviews.back],
+                    ['Selfie', submittedPreviews.selfie],
+                  ] as const
+                ).map(([label, src]) => (
                   <div key={label} className="space-y-1">
                     <div className="aspect-[4/3] rounded-lg overflow-hidden bg-black/40 border border-white/10">
                       {src ? (
-                        <img src={src} alt={label} className="w-full h-full object-cover" />
+                        <button
+                          type="button"
+                          onClick={() => setZoomedDoc({ label, url: src })}
+                          className="w-full h-full block cursor-zoom-in"
+                        >
+                          <img src={src} alt={label} className="w-full h-full object-cover" />
+                        </button>
+                      ) : previewsLoading ? (
+                        <div className="w-full h-full flex items-center justify-center">
+                          <Loader2 className="w-4 h-4 text-violet-400 animate-spin" />
+                        </div>
                       ) : (
-                        <div className="w-full h-full flex items-center justify-center text-[10px] text-zinc-500">
-                          Protected
+                        <div className="w-full h-full flex items-center justify-center text-[10px] text-zinc-500 px-1 text-center">
+                          Unavailable
                         </div>
                       )}
                     </div>
@@ -393,7 +455,31 @@ export const KycVerificationScreen: React.FC = () => {
                   </div>
                 ))}
               </div>
-            )}
+            </div>
+          </div>
+        )}
+
+        {zoomedDoc && (
+          <div
+            className="fixed inset-0 z-[150] bg-black/90 flex flex-col items-center justify-center p-4"
+            onClick={() => setZoomedDoc(null)}
+          >
+            <div className="w-full max-w-md flex items-center justify-between mb-3">
+              <span className="text-sm font-semibold text-white">{zoomedDoc.label}</span>
+              <button
+                type="button"
+                onClick={() => setZoomedDoc(null)}
+                className="px-3 py-1.5 rounded-lg bg-white/10 text-xs font-semibold text-white cursor-pointer"
+              >
+                Close
+              </button>
+            </div>
+            <img
+              src={zoomedDoc.url}
+              alt={zoomedDoc.label}
+              onClick={(e) => e.stopPropagation()}
+              className="max-h-[80vh] max-w-full object-contain rounded-xl border border-white/15"
+            />
           </div>
         )}
 
