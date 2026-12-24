@@ -39,6 +39,7 @@ import {
   type CoinPurchaseOrderRecord,
 } from '../services/firebase';
 import { subscribeToUnifiedGiftCatalog } from '../services/giftAnimationEngine';
+import { ResolvedMediaImg } from '../components/common/ResolvedMedia';
 import type {
   UnifiedGiftConfig,
   UserKycRecord,
@@ -771,7 +772,13 @@ export const SuperAdminScreen: React.FC = () => {
                     <div className="flex items-center gap-3 min-w-0">
                       <div className="w-13 h-13 w-12 h-12 rounded-xl bg-[#0B0E14] border border-white/[0.08] flex items-center justify-center overflow-hidden shrink-0">
                         {gift.thumbnailUrl ? (
-                          <img src={gift.thumbnailUrl} alt={gift.name} loading="lazy" className="w-full h-full object-contain p-1" />
+                          <ResolvedMediaImg
+                            src={gift.thumbnailUrl}
+                            alt={gift.name}
+                            loading="lazy"
+                            className="w-full h-full object-contain p-1"
+                            fallback={<span className="text-2xl">{gift.icon || '🎁'}</span>}
+                          />
                         ) : (
                           <span className="text-2xl">{gift.icon || '🎁'}</span>
                         )}

@@ -4,6 +4,7 @@ import { Sparkles, Flame, Volume2, VolumeX, Crown } from 'lucide-react';
 import { audioManager } from '../../services/audioManager';
 import { virtualGiftDatabase } from '../../services/virtual-gift-database';
 import { UniversalGiftPlayer } from './UniversalGiftPlayer';
+import { ResolvedMediaImg } from '../common/ResolvedMedia';
 
 const PRIMARY_CSS_SHOWCASE_TYPES = new Set(['car', 'rocket', 'dragon', 'crown', 'yacht', 'ring']);
 
@@ -420,10 +421,11 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
 
             <div className="flex items-center gap-1.5 shrink-0">
               {gift.thumbnailUrl ? (
-                <img
+                <ResolvedMediaImg
                   src={gift.thumbnailUrl}
                   alt={gift.name}
                   className="w-8 h-8 rounded-lg object-contain"
+                  fallback={<span className="text-2xl">{gift.icon}</span>}
                 />
               ) : (
                 <span className="text-2xl">{gift.icon}</span>
@@ -497,10 +499,15 @@ export const GiftAnimationOverlay: React.FC<GiftAnimationOverlayProps> = React.m
 
               <div className="flex items-center gap-2 flex-shrink-0">
                 {gift.thumbnailUrl ? (
-                  <img
+                  <ResolvedMediaImg
                     src={gift.thumbnailUrl}
                     alt={gift.name}
                     className="w-10 h-10 rounded-xl object-contain drop-shadow-[0_0_10px_rgba(255,215,0,0.65)]"
+                    fallback={
+                      <span className="text-3xl drop-shadow-[0_0_10px_rgba(255,215,0,0.65)]">
+                        {gift.icon}
+                      </span>
+                    }
                   />
                 ) : (
                   <span className="text-3xl drop-shadow-[0_0_10px_rgba(255,215,0,0.65)]">

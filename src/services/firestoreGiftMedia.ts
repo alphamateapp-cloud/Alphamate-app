@@ -1,5 +1,14 @@
-import { collection, doc, getDoc, getDocs } from 'firebase/firestore';
-import { db } from './firebase';
+import {
+  collection,
+  deleteDoc,
+  doc,
+  getDoc,
+  getDocs,
+  serverTimestamp,
+  setDoc,
+  writeBatch,
+} from 'firebase/firestore';
+import { auth, db } from './firebase';
 import type { AdvancedGiftFormat } from '../types';
 
 /**
@@ -601,4 +610,377 @@ export async function loadFirestoreGiftMediaAsset(
     console.warn(`[FirestoreGiftMedia] Failed to load asset "${assetId}":`, err);
     return null;
   }
+}
+
+// ============================================================================
+// PERMANENT FIRESTORE GIFT MEDIA WRITER (INLINE + CHUNKED SUBCOLLECTION)
+// ============================================================================
+
+const FIRESTORE_BASE64_CHUNK_CHARS = 480_000; // ~480 KB per Firestore doc (safely below 1 MiB limit)
+const FIRESTORE_MAX_MEDIA_BYTES = 25 * 1024 * 1024; // 25 MB max per permanent gift asset
+const FIRESTORE_CHUNK_BATCH_SIZE = 8; // <= ~4 MiB per batch commit (safely below 10 MiB limit)
+
+export interface SavedFirestoreGiftMediaAsset {
+  assetId: string;
+  url: string;
+  mimeType: string;
+  format: string;
+  baseFormat: string;
+  kind: 'image' | 'animation' | 'vector';
+  fileName: string;
+  originalName: string;
+  label: string;
+  purpose: string;
+  fileSizeBytes: number;
+  width?: number;
+  height?: number;
+  durationSec?: number;
+  hasAlpha: boolean;
+  isAnimatedSvg: boolean;
+  chunkCount: number;
+  blob: Blob;
+  createdAt: string;
+  createdAtMs: number;
+}
+
+function encodeUint8ArrayToBase64(bytes: Uint8Array): string {
+  const sliceSize = 0x8000; // 32 KB chunks prevent call-stack overflow
+  const parts: string[] = [];
+  for (let i = 0; i < bytes.length; i += sliceSize) {
+    const sub = bytes.subarray(i, Math.min(i + sliceSize, bytes.length));
+    parts.push(String.fromCharCode.apply(null, Array.from(sub)));
+  }
+  return btoa(parts.join(''));
+}
+
+function sanitizeAssetDocId(raw?: string): string {
+  const cleaned = String(raw || '')
+    .trim()
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, 72);
+  if (cleaned.length >= 4) return cleaned;
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `gmedia_${Date.now().toString(36)}_${rand}`;
+}
+
+function detectBaseFormatFromMimeAndName(mimeType: string, fileName: string, formatHint?: string): string {
+  const hint = String(formatHint || '').toLowerCase().trim();
+  const mime = String(mimeType || '').toLowerCase().split(';')[0].trim();
+  const lower = String(fileName || '').toLowerCase().trim();
+
+  if (mime === 'video/webm' || lower.endsWith('.webm') || hint === 'webm') return 'webm';
+  if (mime === 'video/mp4' || lower.endsWith('.mp4') || hint === 'mp4') return 'mp4';
+  if (mime === 'video/quicktime' || lower.endsWith('.mov') || hint === 'mov') return 'mov';
+  if (mime === 'image/gif' || lower.endsWith('.gif') || hint === 'gif') return 'gif';
+  if (mime === 'image/svg+xml' || lower.endsWith('.svg') || hint === 'svg' || hint === 'svg_animated') return 'svg';
+  if (mime === 'image/png' || lower.endsWith('.png') || hint === 'png') return 'png';
+  if (mime === 'image/webp' || lower.endsWith('.webp') || hint === 'webp') return 'webp';
+  if (mime === 'image/jpeg' || lower.endsWith('.jpg') || lower.endsWith('.jpeg')) return 'jpg';
+  if (lower.endsWith('.svga') || hint === 'svga' || mime.includes('svga')) return 'svga';
+  return hint || 'png';
+}
+
+async function probeBrowserMediaMetadata(
+  blob: Blob,
+  baseFormat: string
+): Promise<{ width?: number; height?: number; durationSec?: number }> {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return {};
+  }
+  const objectUrl = URL.createObjectURL(blob);
+  try {
+    if (baseFormat === 'webm' || baseFormat === 'mp4' || baseFormat === 'mov') {
+      return await new Promise((resolve) => {
+        const video = document.createElement('video');
+        let settled = false;
+        const finish = (meta: { width?: number; height?: number; durationSec?: number }) => {
+          if (settled) return;
+          settled = true;
+          video.onloadedmetadata = null;
+          video.onerror = null;
+          video.src = '';
+          resolve(meta);
+        };
+        const timer = setTimeout(() => finish({}), 4000);
+        video.preload = 'metadata';
+        video.muted = true;
+        video.playsInline = true;
+        video.onloadedmetadata = () => {
+          clearTimeout(timer);
+          finish({
+            width: video.videoWidth > 0 ? video.videoWidth : undefined,
+            height: video.videoHeight > 0 ? video.videoHeight : undefined,
+            durationSec:
+              Number.isFinite(video.duration) && video.duration > 0
+                ? Number(video.duration.toFixed(2))
+                : undefined,
+          });
+        };
+        video.onerror = () => {
+          clearTimeout(timer);
+          finish({});
+        };
+        video.src = objectUrl;
+      });
+    }
+
+    if (
+      baseFormat === 'png' ||
+      baseFormat === 'svg' ||
+      baseFormat === 'gif' ||
+      baseFormat === 'webp' ||
+      baseFormat === 'jpg'
+    ) {
+      return await new Promise((resolve) => {
+        const img = new Image();
+        let settled = false;
+        const finish = (meta: { width?: number; height?: number }) => {
+          if (settled) return;
+          settled = true;
+          img.onload = null;
+          img.onerror = null;
+          resolve(meta);
+        };
+        const timer = setTimeout(() => finish({}), 3000);
+        img.onload = () => {
+          clearTimeout(timer);
+          finish({
+            width: img.naturalWidth > 0 ? img.naturalWidth : undefined,
+            height: img.naturalHeight > 0 ? img.naturalHeight : undefined,
+          });
+        };
+        img.onerror = () => {
+          clearTimeout(timer);
+          finish({});
+        };
+        img.src = objectUrl;
+      });
+    }
+
+    return {};
+  } finally {
+    URL.revokeObjectURL(objectUrl);
+  }
+}
+
+/**
+ * Permanently saves any Admin-uploaded gift thumbnail or animation into Firestore
+ * (`gift_media_assets/{assetId}` + optional `chunks` subcollection).
+ *
+ * Unlike ephemeral container disk (`/uploads/...`), assets saved here survive
+ * page refreshes, session expiry, container restarts, Railway redeployments,
+ * and cross-device app updates until an Admin explicitly deletes or replaces them.
+ */
+export async function saveFileToFirestoreGiftMediaAsset(
+  file: File,
+  options: {
+    assetId?: string;
+    purpose?: string;
+    label?: string;
+    format?: string;
+  } = {},
+  onProgress?: (percent: number) => void
+): Promise<SavedFirestoreGiftMediaAsset> {
+  if (!auth.currentUser) {
+    throw new Error('Please sign in with an authorized Admin account before uploading media.');
+  }
+  if (!file || file.size <= 0) {
+    throw new Error('Selected file is empty.');
+  }
+  if (file.size > FIRESTORE_MAX_MEDIA_BYTES) {
+    throw new Error(
+      `File is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB). Max permanent gift media size is 25 MB.`
+    );
+  }
+
+  onProgress?.(6);
+
+  const arrayBuffer = await file.arrayBuffer();
+  const bytes = new Uint8Array(arrayBuffer);
+
+  const hintedMime = inferMimeTypeFromHints(file.type, file.name, options.format);
+  const mimeType = sniffMimeTypeFromBytes(bytes, hintedMime);
+  const baseFormat = detectBaseFormatFromMimeAndName(mimeType, file.name, options.format);
+
+  let isAnimatedSvg = false;
+  if (baseFormat === 'svg') {
+    try {
+      const svgText = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      isAnimatedSvg =
+        /<animate\b|<animateTransform\b|<animateMotion\b|@keyframes\b/i.test(svgText);
+    } catch {
+      isAnimatedSvg = false;
+    }
+  }
+
+  const format = baseFormat === 'svg' && isAnimatedSvg ? 'svg_animated' : baseFormat;
+  const kind: 'image' | 'animation' | 'vector' =
+    baseFormat === 'webm' || baseFormat === 'mp4' || baseFormat === 'mov' || baseFormat === 'gif' || baseFormat === 'svga'
+      ? 'animation'
+      : baseFormat === 'svg'
+      ? 'vector'
+      : 'image';
+  const hasAlpha =
+    baseFormat === 'png' ||
+    baseFormat === 'webp' ||
+    baseFormat === 'svg' ||
+    baseFormat === 'gif' ||
+    baseFormat === 'webm' ||
+    baseFormat === 'svga';
+
+  const blob = new Blob([arrayBuffer], { type: mimeType });
+  const [meta, base64String] = await Promise.all([
+    probeBrowserMediaMetadata(blob, baseFormat),
+    Promise.resolve(encodeUint8ArrayToBase64(bytes)),
+  ]);
+
+  onProgress?.(16);
+
+  const assetId = sanitizeAssetDocId(options.assetId);
+  const nowMs = Date.now();
+  const nowIso = new Date(nowMs).toISOString();
+  const uploadedBy = auth.currentUser.email || auth.currentUser.uid || 'admin';
+  const safeOriginalName = (file.name || `gift_media.${baseFormat}`).slice(0, 140);
+  const safeLabel = (options.label || safeOriginalName).slice(0, 120);
+  const safePurpose = (options.purpose || 'general').slice(0, 64);
+
+  // Split base64 into safe ~480 KB segments
+  const base64Chunks: string[] = [];
+  for (let offset = 0; offset < base64String.length; offset += FIRESTORE_BASE64_CHUNK_CHARS) {
+    base64Chunks.push(base64String.slice(offset, offset + FIRESTORE_BASE64_CHUNK_CHARS));
+  }
+
+  const assetRef = doc(db, FIRESTORE_GIFT_MEDIA_COLLECTION, assetId);
+  const chunksColRef = collection(db, FIRESTORE_GIFT_MEDIA_COLLECTION, assetId, 'chunks');
+
+  // If replacing an existing assetId, clear stale chunks so reassembly never mixes old & new bytes
+  if (options.assetId) {
+    try {
+      const existingChunks = await getDocs(chunksColRef);
+      if (!existingChunks.empty) {
+        for (let i = 0; i < existingChunks.docs.length; i += 200) {
+          const delBatch = writeBatch(db);
+          existingChunks.docs.slice(i, i + 200).forEach((d) => delBatch.delete(d.ref));
+          await delBatch.commit();
+        }
+      }
+    } catch {
+      // Ignore if chunks subcollection did not exist
+    }
+  }
+
+  const commonMetadata: Record<string, any> = {
+    assetId,
+    fileName: safeOriginalName,
+    originalName: safeOriginalName,
+    label: safeLabel,
+    purpose: safePurpose,
+    mimeType,
+    contentType: mimeType,
+    format,
+    baseFormat,
+    kind,
+    hasAlpha,
+    isAnimatedSvg,
+    fileSizeBytes: bytes.byteLength,
+    width: meta.width ?? null,
+    height: meta.height ?? null,
+    durationSec: meta.durationSec ?? null,
+    uploadedBy,
+    permanent: true,
+    createdAt: nowIso,
+    createdAtMs: nowMs,
+    updatedAt: nowIso,
+    updatedAtMs: nowMs,
+    updatedAtServer: serverTimestamp(),
+  };
+
+  if (base64Chunks.length <= 1) {
+    // Small file (<= ~360 KB binary): store inline in a single permanent Firestore document
+    await setDoc(assetRef, {
+      ...commonMetadata,
+      storageType: 'firestore-inline',
+      chunkCount: 0,
+      chunkMode: 'inline',
+      dataBase64: base64Chunks[0] || '',
+    });
+    onProgress?.(98);
+  } else {
+    // Larger animation/media: store ordered chunks first, then commit parent metadata doc
+    const totalChunks = base64Chunks.length;
+    for (let start = 0; start < totalChunks; start += FIRESTORE_CHUNK_BATCH_SIZE) {
+      const batch = writeBatch(db);
+      const end = Math.min(start + FIRESTORE_CHUNK_BATCH_SIZE, totalChunks);
+      for (let i = start; i < end; i += 1) {
+        const chunkDocId = `chunk_${String(i).padStart(4, '0')}`;
+        batch.set(doc(chunksColRef, chunkDocId), {
+          index: i,
+          chunkIndex: i,
+          totalChunks,
+          dataBase64: base64Chunks[i],
+        });
+      }
+      await batch.commit();
+      if (onProgress) {
+        const pct = 18 + Math.round((end / totalChunks) * 76);
+        onProgress(Math.min(95, pct));
+      }
+    }
+
+    await setDoc(assetRef, {
+      ...commonMetadata,
+      storageType: 'firestore-chunked',
+      chunkCount: totalChunks,
+      chunkMode: 'concat-base64',
+    });
+    onProgress?.(98);
+  }
+
+  return {
+    assetId,
+    url: toFirestoreGiftAssetUrl(assetId),
+    mimeType,
+    format,
+    baseFormat,
+    kind,
+    fileName: safeOriginalName,
+    originalName: safeOriginalName,
+    label: safeLabel,
+    purpose: safePurpose,
+    fileSizeBytes: bytes.byteLength,
+    width: meta.width,
+    height: meta.height,
+    durationSec: meta.durationSec,
+    hasAlpha,
+    isAnimatedSvg,
+    chunkCount: base64Chunks.length <= 1 ? 0 : base64Chunks.length,
+    blob,
+    createdAt: nowIso,
+    createdAtMs: nowMs,
+  };
+}
+
+/**
+ * Permanently deletes a Firestore gift media asset and all of its chunk documents.
+ */
+export async function deleteFirestoreGiftMediaAsset(assetIdOrUrl: string): Promise<void> {
+  const assetId = parseFirestoreGiftAssetId(assetIdOrUrl) || String(assetIdOrUrl || '').trim();
+  if (!assetId) return;
+
+  try {
+    const chunksSnap = await getDocs(
+      collection(db, FIRESTORE_GIFT_MEDIA_COLLECTION, assetId, 'chunks')
+    );
+    if (!chunksSnap.empty) {
+      for (let i = 0; i < chunksSnap.docs.length; i += 200) {
+        const batch = writeBatch(db);
+        chunksSnap.docs.slice(i, i + 200).forEach((d) => batch.delete(d.ref));
+        await batch.commit();
+      }
+    }
+  } catch {
+    // Best-effort chunk cleanup
+  }
+
+  await deleteDoc(doc(db, FIRESTORE_GIFT_MEDIA_COLLECTION, assetId)).catch(() => {});
 }

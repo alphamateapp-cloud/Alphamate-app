@@ -22,6 +22,7 @@ import {
   uploadAdminGiftFile,
 } from '../../services/giftAnimationEngine';
 import { UniversalGiftPlayer } from '../live/UniversalGiftPlayer';
+import { ResolvedMediaImg } from '../common/ResolvedMedia';
 import {
   Upload,
   Sparkles,
@@ -1696,10 +1697,15 @@ export const AdvancedGiftManager: React.FC = () => {
                     >
                       <div className="flex items-center gap-2.5 min-w-0">
                         {item.thumbnailUrl ? (
-                          <img
+                          <ResolvedMediaImg
                             src={item.thumbnailUrl}
                             alt={item.name}
                             className="w-9 h-9 rounded-lg object-contain bg-black/40 p-1 shrink-0"
+                            fallback={
+                              <div className="w-9 h-9 rounded-lg bg-black/40 flex items-center justify-center text-lg shrink-0">
+                                {item.icon || '🎁'}
+                              </div>
+                            }
                           />
                         ) : (
                           <div className="w-9 h-9 rounded-lg bg-black/40 flex items-center justify-center text-lg shrink-0">

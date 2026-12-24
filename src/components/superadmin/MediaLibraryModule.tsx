@@ -24,6 +24,7 @@ import {
   replaceSuperAdminMedia,
   uploadSuperAdminMedia,
 } from '../../services/superAdminService';
+import { ResolvedMediaImg, ResolvedMediaVideo } from '../common/ResolvedMedia';
 
 interface MediaLibraryModuleProps {
   /** All URLs currently referenced across gifts, banners, frames, entry effects, store items */
@@ -387,20 +388,22 @@ export const MediaLibraryModule: React.FC<MediaLibraryModuleProps> = ({
                   className="relative h-28 bg-[#0B0E14] flex items-center justify-center overflow-hidden cursor-pointer"
                 >
                   {isVideo ? (
-                    <video
+                    <ResolvedMediaVideo
                       src={asset.url}
                       muted
                       loop
                       playsInline
                       autoPlay
                       className="w-full h-full object-contain"
+                      fallback={<Film className="w-6 h-6 text-violet-400/70" />}
                     />
                   ) : (
-                    <img
+                    <ResolvedMediaImg
                       src={asset.url}
                       alt={asset.label}
                       loading="lazy"
                       className="w-full h-full object-contain p-2"
+                      fallback={<ImageIcon className="w-6 h-6 text-slate-500" />}
                     />
                   )}
                   <span className="absolute top-2 left-2 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-semibold text-amber-300 tracking-wide">
@@ -506,19 +509,21 @@ export const MediaLibraryModule: React.FC<MediaLibraryModuleProps> = ({
             </div>
             <div className="h-72 bg-[#0B0E14] flex items-center justify-center p-4">
               {previewAsset.baseFormat === 'webm' || previewAsset.baseFormat === 'mp4' ? (
-                <video
+                <ResolvedMediaVideo
                   src={previewAsset.url}
                   controls
                   autoPlay
                   loop
                   playsInline
                   className="max-h-full max-w-full rounded-lg"
+                  fallback={<Film className="w-8 h-8 text-violet-400/70" />}
                 />
               ) : (
-                <img
+                <ResolvedMediaImg
                   src={previewAsset.url}
                   alt={previewAsset.label}
                   className="max-h-full max-w-full object-contain"
+                  fallback={<ImageIcon className="w-8 h-8 text-slate-500" />}
                 />
               )}
             </div>

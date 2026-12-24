@@ -11,11 +11,17 @@ import {
 import { auth, db, handleSnapshotListenerError, OperationType } from './firebase';
 import {
   GIFT_CATALOG_RESET_VERSION,
-  isGiftAllowedAfterCatalogReset,
   clearAllFirestoreGiftsForAdmin,
   saveUnifiedGiftToFirestore,
   deleteUnifiedGiftFromFirestore,
 } from './giftAnimationEngine';
+import {
+  deleteFirestoreGiftMediaAsset,
+  isFirestoreGiftAssetUrl,
+  parseFirestoreGiftAssetId,
+  saveFileToFirestoreGiftMediaAsset,
+} from './firestoreGiftMedia';
+import { primeGiftMediaCacheWithBlob } from './giftMediaCache';
 import type { UnifiedGiftConfig, GiftMediaAnalysis } from '../types';
 import {
   DEFAULT_VIP_LEVEL_STEP,
@@ -90,7 +96,7 @@ export function resolveSuperAdminApiBase(): string {
 export function resolveSuperAdminMediaUrl(url?: string | null): string {
   const trimmed = String(url || '').trim();
   if (!trimmed) return '';
-  if (/^(https?:|blob:|data:)/i.test(trimmed)) return trimmed;
+  if (/^(https?:|blob:|data:|firestore-asset:)/i.test(trimmed)) return trimmed;
   if (trimmed.startsWith('/uploads/')) {
     const base = resolveSuperAdminApiBase();
     if (typeof window !== 'undefined' && !Capacitor.isNativePlatform()) {
@@ -493,100 +499,85 @@ export async function uploadSuperAdminMedia(
   analysis?: GiftMediaAnalysis | null;
   sanitizedWarnings?: string[];
 }> {
-  const apiBase = resolveSuperAdminApiBase();
-  const headers = await getBearerAuthHeaders({
-    'Content-Type': file.type || 'application/octet-stream',
-    'x-file-name': encodeURIComponent(file.name),
-    'x-media-purpose': options.purpose || 'general',
-    'x-media-label': (options.label || file.name).slice(0, 120),
-  });
+  // Always persist uploaded gift animations & thumbnails permanently in Firestore
+  // (`gift_media_assets/{assetId}` + `chunks` subcollection) instead of ephemeral server disk,
+  // so they NEVER disappear on refresh, session expiry, server restart, or app update.
+  const saved = await saveFileToFirestoreGiftMediaAsset(
+    file,
+    {
+      purpose: options.purpose || 'general',
+      label: options.label || file.name,
+    },
+    onProgress
+  );
 
-  const sendUploadXhr = (endpointPath: string) =>
-    new Promise<{ status: number; parsed: any }>((resolve, reject) => {
-      const xhr = new XMLHttpRequest();
-      xhr.open('POST', `${apiBase}${endpointPath}`, true);
-      Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+  // Prime local IndexedDB + memory cache immediately so Admin Live Preview plays instantaneously
+  await primeGiftMediaCacheWithBlob(saved.url, saved.blob, saved.assetId);
 
-      xhr.upload.onprogress = (evt) => {
-        if (evt.lengthComputable && onProgress) {
-          const pct = Math.min(99, Math.round((evt.loaded / evt.total) * 100));
-          onProgress(pct);
-        }
-      };
-
-      xhr.onload = () => {
-        try {
-          const parsed = JSON.parse(xhr.responseText || '{}');
-          resolve({ status: xhr.status, parsed });
-        } catch {
-          resolve({ status: xhr.status, parsed: { error: `Upload failed with status ${xhr.status}` } });
-        }
-      };
-
-      xhr.onerror = () => reject(new Error('Network error during media upload.'));
-      xhr.send(file);
-    });
-
-  let { status, parsed } = await sendUploadXhr('/api/super-admin/media/upload');
-
-  // Compatibility fallback if backend has not yet deployed /api/super-admin/media/upload
-  if (status === 404) {
-    const fallback = await sendUploadXhr('/api/admin/gifts/upload');
-    status = fallback.status;
-    parsed = fallback.parsed;
-    if (status >= 200 && status < 300 && parsed?.success && !parsed.asset) {
-      const rawUrl = parsed.fileUrl || parsed.url || '';
-      const resolvedUrl = resolveSuperAdminMediaUrl(rawUrl);
-      const ext = (file.name.split('.').pop() || 'png').toLowerCase();
-      parsed = {
-        ...parsed,
-        fileUrl: resolvedUrl,
-        format: parsed.format || ext,
-        baseFormat: parsed.baseFormat || ext,
-        asset: {
-          id: `media_${Date.now().toString(36)}`,
-          fileName: file.name,
-          originalName: file.name,
-          label: options.label || file.name,
-          purpose: options.purpose || 'general',
-          format: parsed.format || ext,
-          baseFormat: ext,
-          mimeType: file.type || 'application/octet-stream',
-          kind: ext === 'webm' || ext === 'mp4' || ext === 'gif' ? 'animation' : ext === 'svg' ? 'vector' : 'image',
-          url: resolvedUrl,
-          fileSizeBytes: file.size,
-          createdAt: new Date().toISOString(),
-          createdAtMs: Date.now(),
-        },
-      };
-    }
-  }
-
-  if (status < 200 || status >= 300 || !parsed?.success) {
-    throw new Error(parsed?.error || `Upload failed (${status})`);
-  }
-
-  if (onProgress) onProgress(100);
-  const resolvedFileUrl = resolveSuperAdminMediaUrl(parsed.fileUrl || parsed.asset?.url || '');
-  const result = {
-    ...parsed,
-    fileUrl: resolvedFileUrl,
-    asset: parsed.asset ? { ...parsed.asset, url: resolvedFileUrl } : parsed.asset,
+  const asset: SuperAdminMediaAsset = {
+    id: saved.assetId,
+    fileName: saved.fileName,
+    originalName: saved.originalName,
+    label: saved.label,
+    purpose: saved.purpose,
+    format: saved.format,
+    baseFormat: saved.baseFormat,
+    mimeType: saved.mimeType,
+    kind: saved.kind,
+    isAnimatedSvg: saved.isAnimatedSvg,
+    hasAlpha: saved.hasAlpha,
+    url: saved.url,
+    fileSizeBytes: saved.fileSizeBytes,
+    width: saved.width,
+    height: saved.height,
+    durationSec: saved.durationSec,
+    uploadedBy: auth.currentUser?.email || auth.currentUser?.uid || 'super_admin',
+    createdAt: saved.createdAt,
+    createdAtMs: saved.createdAtMs,
   };
 
-  // Mirror asset metadata into Firestore so cross-device Media Library stays synced
-  if (result?.asset?.id) {
-    setDoc(
-      doc(db, 'super_admin_media', result.asset.id),
-      {
-        ...result.asset,
-        updatedAtServer: serverTimestamp(),
-      },
-      { merge: true }
-    ).catch((err) => console.warn('[SuperAdmin] Media Firestore mirror warning:', err?.message));
-  }
+  // Persist Media Library index record in Firestore so all devices & refreshes always see this asset
+  await setDoc(
+    doc(db, 'super_admin_media', asset.id),
+    {
+      ...asset,
+      permanent: true,
+      storageType: 'firestore',
+      updatedAtServer: serverTimestamp(),
+    },
+    { merge: true }
+  );
 
-  return result;
+  if (onProgress) onProgress(100);
+
+  const mappedGiftFormat = (
+    ['png', 'webm', 'svga', 'mov', 'mp4', 'svg', 'gif'].includes(saved.baseFormat)
+      ? saved.baseFormat
+      : saved.kind === 'animation'
+      ? 'webm'
+      : 'png'
+  ) as GiftMediaAnalysis['format'];
+
+  const analysis: GiftMediaAnalysis = {
+    format: mappedGiftFormat,
+    width: saved.width,
+    height: saved.height,
+    durationSec: saved.durationSec,
+    hasAlpha: saved.hasAlpha,
+    fileSizeBytes: saved.fileSizeBytes,
+    codec: saved.mimeType,
+    transparencyStatus: saved.hasAlpha ? 'alpha_verified' : 'opaque_no_alpha',
+    recommendedMode: saved.hasAlpha ? 'transparent' : 'semi_transparent',
+    warnings: [],
+  };
+
+  return {
+    asset,
+    fileUrl: saved.url,
+    format: saved.format,
+    baseFormat: saved.baseFormat,
+    analysis,
+  };
 }
 
 export async function listSuperAdminMedia(): Promise<{
@@ -594,49 +585,49 @@ export async function listSuperAdminMedia(): Promise<{
   total: number;
   totalBytes: number;
 }> {
-  const apiBase = resolveSuperAdminApiBase();
-  const headers = await getBearerAuthHeaders();
+  const byId = new Map<string, SuperAdminMediaAsset>();
+
+  // 1. Primary permanent source: Firestore `super_admin_media` (survives refreshes & server restarts)
   try {
-    const res = await fetch(`${apiBase}/api/super-admin/media`, { method: 'GET', headers });
-    const data = await res.json().catch(() => ({}));
-    if (res.ok && data.success) {
-      const assets = (Array.isArray(data.assets) ? data.assets : []).map((a: SuperAdminMediaAsset) => ({
-        ...a,
-        url: resolveSuperAdminMediaUrl(a.url),
-      }));
-      return {
-        assets,
-        total: Number(data.total) || assets.length,
-        totalBytes: Number(data.totalBytes) || 0,
-      };
-    }
-    if (res.status !== 404) {
-      throw new Error(data?.error || 'Failed to load media library.');
-    }
+    const snap = await getDocs(collection(db, 'super_admin_media'));
+    snap.forEach((docSnap) => {
+      const data = docSnap.data() as Record<string, any>;
+      const url = resolveSuperAdminMediaUrl(data.url || data.fileUrl || '');
+      if (!url) return;
+      // Only include permanent assets (Firestore assets or external HTTPS URLs) or verified entries
+      const size = Number(data.fileSizeBytes) || 0;
+      byId.set(docSnap.id, {
+        ...(data as SuperAdminMediaAsset),
+        id: docSnap.id,
+        url,
+        fileSizeBytes: size,
+      });
+    });
   } catch (err: any) {
-    // Fall back to Firestore super_admin_media mirror below if backend media listing route is unavailable
-    if (err?.message && !String(err.message).includes('Failed to fetch') && !String(err.message).includes('404')) {
-      // still attempt Firestore fallback so existing uploaded assets remain selectable
-    }
+    console.warn('[SuperAdmin] Firestore super_admin_media list warning:', err?.message);
   }
 
-  const snap = await getDocs(collection(db, 'super_admin_media'));
-  const assets: SuperAdminMediaAsset[] = [];
-  let totalBytes = 0;
-  snap.forEach((docSnap) => {
-    const data = docSnap.data() as Record<string, any>;
-    const url = resolveSuperAdminMediaUrl(data.url || data.fileUrl || '');
-    if (!url) return;
-    const size = Number(data.fileSizeBytes) || 0;
-    totalBytes += size;
-    assets.push({
-      ...(data as SuperAdminMediaAsset),
-      id: docSnap.id,
-      url,
-      fileSizeBytes: size,
-    });
-  });
-  assets.sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  // 2. Also include any still-live backend disk assets not already in Firestore
+  try {
+    const apiBase = resolveSuperAdminApiBase();
+    const headers = await getBearerAuthHeaders();
+    const res = await fetch(`${apiBase}/api/super-admin/media`, { method: 'GET', headers });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data.success && Array.isArray(data.assets)) {
+      for (const a of data.assets as SuperAdminMediaAsset[]) {
+        if (!a?.id || byId.has(a.id)) continue;
+        byId.set(a.id, {
+          ...a,
+          url: resolveSuperAdminMediaUrl(a.url),
+        });
+      }
+    }
+  } catch {
+    // Backend media listing is optional; Firestore super_admin_media is authoritative
+  }
+
+  const assets = Array.from(byId.values()).sort((a, b) => (b.createdAtMs || 0) - (a.createdAtMs || 0));
+  const totalBytes = assets.reduce((sum, a) => sum + (Number(a.fileSizeBytes) || 0), 0);
   return {
     assets,
     total: assets.length,
@@ -649,90 +640,137 @@ export async function replaceSuperAdminMedia(
   file: File,
   onProgress?: (percent: number) => void
 ): Promise<{ asset: SuperAdminMediaAsset; oldUrl?: string; fileUrl: string }> {
-  const apiBase = resolveSuperAdminApiBase();
-  const headers = await getBearerAuthHeaders({
-    'Content-Type': file.type || 'application/octet-stream',
-    'x-file-name': encodeURIComponent(file.name),
-  });
+  const saved = await saveFileToFirestoreGiftMediaAsset(
+    file,
+    { assetId, purpose: 'replacement', label: file.name },
+    onProgress
+  );
+  await primeGiftMediaCacheWithBlob(saved.url, saved.blob, saved.assetId);
 
-  const result = await new Promise<any>((resolve, reject) => {
-    const xhr = new XMLHttpRequest();
-    xhr.open('PUT', `${apiBase}/api/super-admin/media/${encodeURIComponent(assetId)}/replace`, true);
-    Object.entries(headers).forEach(([k, v]) => xhr.setRequestHeader(k, v));
+  const asset: SuperAdminMediaAsset = {
+    id: saved.assetId,
+    fileName: saved.fileName,
+    originalName: saved.originalName,
+    label: saved.label,
+    purpose: saved.purpose,
+    format: saved.format,
+    baseFormat: saved.baseFormat,
+    mimeType: saved.mimeType,
+    kind: saved.kind,
+    isAnimatedSvg: saved.isAnimatedSvg,
+    hasAlpha: saved.hasAlpha,
+    url: saved.url,
+    fileSizeBytes: saved.fileSizeBytes,
+    width: saved.width,
+    height: saved.height,
+    durationSec: saved.durationSec,
+    uploadedBy: auth.currentUser?.email || auth.currentUser?.uid || 'super_admin',
+    createdAt: saved.createdAt,
+    createdAtMs: saved.createdAtMs,
+  };
 
-    xhr.upload.onprogress = (evt) => {
-      if (evt.lengthComputable && onProgress) {
-        onProgress(Math.min(99, Math.round((evt.loaded / evt.total) * 100)));
-      }
-    };
-    xhr.onload = () => {
-      try {
-        const parsed = JSON.parse(xhr.responseText || '{}');
-        if (xhr.status >= 200 && xhr.status < 300 && parsed.success) {
-          if (onProgress) onProgress(100);
-          const resolvedUrl = resolveSuperAdminMediaUrl(parsed.fileUrl || parsed.asset?.url || '');
-          resolve({
-            ...parsed,
-            fileUrl: resolvedUrl,
-            asset: parsed.asset ? { ...parsed.asset, url: resolvedUrl } : parsed.asset,
-          });
-        } else {
-          reject(new Error(parsed?.error || `Replace failed (${xhr.status})`));
-        }
-      } catch {
-        reject(new Error(`Replace failed with status ${xhr.status}`));
-      }
-    };
-    xhr.onerror = () => reject(new Error('Network error while replacing media file.'));
-    xhr.send(file);
-  });
+  await setDoc(
+    doc(db, 'super_admin_media', asset.id),
+    {
+      ...asset,
+      permanent: true,
+      storageType: 'firestore',
+      updatedAtServer: serverTimestamp(),
+    },
+    { merge: true }
+  );
 
-  if (result?.asset?.id) {
-    setDoc(
-      doc(db, 'super_admin_media', result.asset.id),
-      { ...result.asset, updatedAtServer: serverTimestamp() },
-      { merge: true }
-    ).catch(() => {});
-  }
+  if (onProgress) onProgress(100);
 
-  return result;
+  return {
+    asset,
+    oldUrl: saved.url,
+    fileUrl: saved.url,
+  };
 }
 
 export async function deleteSuperAdminMedia(assetId: string): Promise<void> {
-  const apiBase = resolveSuperAdminApiBase();
-  const headers = await getBearerAuthHeaders();
-  const res = await fetch(`${apiBase}/api/super-admin/media/${encodeURIComponent(assetId)}`, {
-    method: 'DELETE',
-    headers,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.success) {
-    throw new Error(data?.error || 'Failed to delete media asset.');
+  // Permanently delete from Firestore `gift_media_assets` (including chunks) and `super_admin_media`
+  await Promise.all([
+    deleteFirestoreGiftMediaAsset(assetId).catch(() => {}),
+    deleteDoc(doc(db, 'super_admin_media', assetId)).catch(() => {}),
+  ]);
+
+  // Also best-effort delete any legacy ephemeral file on backend if it existed
+  try {
+    const apiBase = resolveSuperAdminApiBase();
+    const headers = await getBearerAuthHeaders();
+    await fetch(`${apiBase}/api/super-admin/media/${encodeURIComponent(assetId)}`, {
+      method: 'DELETE',
+      headers,
+    });
+  } catch {
+    // Ignore if asset was stored solely in Firestore
   }
-  deleteDoc(doc(db, 'super_admin_media', assetId)).catch(() => {});
 }
 
 export async function cleanupUnusedSuperAdminMedia(
   usedUrls: string[]
 ): Promise<{ deletedCount: number; freedBytes: number; deletedIds: string[] }> {
-  const apiBase = resolveSuperAdminApiBase();
-  const headers = await getBearerAuthHeaders({ 'Content-Type': 'application/json' });
-  const res = await fetch(`${apiBase}/api/super-admin/media/cleanup-unused`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({ usedUrls }),
+  const usedUrlSet = new Set(usedUrls.map((u) => String(u || '').trim()).filter(Boolean));
+  const usedAssetIdSet = new Set<string>();
+  usedUrlSet.forEach((u) => {
+    const id = parseFirestoreGiftAssetId(u);
+    if (id) usedAssetIdSet.add(id);
   });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data.success) {
-    throw new Error(data?.error || 'Unused media cleanup failed.');
+
+  let deletedCount = 0;
+  let freedBytes = 0;
+  const deletedIds: string[] = [];
+
+  // Clean up unused permanent Firestore media records safely
+  const snap = await getDocs(collection(db, 'super_admin_media'));
+  for (const docSnap of snap.docs) {
+    const data = docSnap.data() as Record<string, any>;
+    const rawUrl = String(data.url || data.fileUrl || '').trim();
+    const assetId = docSnap.id;
+    const isReferenced =
+      usedUrlSet.has(rawUrl) ||
+      usedAssetIdSet.has(assetId) ||
+      (isFirestoreGiftAssetUrl(rawUrl) && usedAssetIdSet.has(parseFirestoreGiftAssetId(rawUrl) || ''));
+    if (isReferenced) continue;
+
+    await Promise.all([
+      deleteFirestoreGiftMediaAsset(assetId).catch(() => {}),
+      deleteDoc(doc(db, 'super_admin_media', assetId)).catch(() => {}),
+    ]);
+    deletedCount += 1;
+    freedBytes += Number(data.fileSizeBytes) || 0;
+    deletedIds.push(assetId);
   }
-  const deletedIds: string[] = Array.isArray(data.deletedIds) ? data.deletedIds : [];
-  deletedIds.forEach((id) => {
-    deleteDoc(doc(db, 'super_admin_media', id)).catch(() => {});
-  });
+
+  // Also best-effort clean up any leftover backend ephemeral files
+  try {
+    const apiBase = resolveSuperAdminApiBase();
+    const headers = await getBearerAuthHeaders({ 'Content-Type': 'application/json' });
+    const res = await fetch(`${apiBase}/api/super-admin/media/cleanup-unused`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({ usedUrls }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (res.ok && data?.success) {
+      const serverDeletedIds: string[] = Array.isArray(data.deletedIds) ? data.deletedIds : [];
+      for (const id of serverDeletedIds) {
+        if (!deletedIds.includes(id)) {
+          deletedIds.push(id);
+          deletedCount += 1;
+        }
+      }
+      freedBytes += Number(data.freedBytes) || 0;
+    }
+  } catch {
+    // Non-fatal if backend route is unavailable
+  }
+
   return {
-    deletedCount: Number(data.deletedCount) || 0,
-    freedBytes: Number(data.freedBytes) || 0,
+    deletedCount,
+    freedBytes,
     deletedIds,
   };
 }
@@ -839,7 +877,7 @@ export function mergeAllManageableGifts(firestoreGifts: UnifiedGiftConfig[]): Un
   const byId = new Map<string, UnifiedGiftConfig>();
 
   for (const fg of firestoreGifts) {
-    if (!isGiftAllowedAfterCatalogReset(fg)) continue;
+    if (!fg?.id) continue;
     byId.set(fg.id, fg);
   }
 

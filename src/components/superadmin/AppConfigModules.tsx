@@ -25,6 +25,7 @@ import type { UnifiedGiftConfig } from '../../types';
 import { APP_BUILD_NUMBER, APP_VERSION } from '../../utils/appVersion';
 import { DEFAULT_PLAY_STORE_URL } from '../../services/appUpdateService';
 import { LevelBadgeIcon } from '../brand/LevelBadgeIcon';
+import { ResolvedMediaImg } from '../common/ResolvedMedia';
 import {
   DEFAULT_VIP_LEVEL_STEP,
   LEVEL_TIER_GROUPS,
@@ -406,7 +407,12 @@ export const GiftAnimationsModule: React.FC<{
                   <div className="flex items-center gap-3 min-w-0">
                     <div className="w-12 h-12 rounded-xl bg-[#0B0E14] border border-white/[0.08] flex items-center justify-center overflow-hidden shrink-0">
                       {g.thumbnailUrl ? (
-                        <img src={g.thumbnailUrl} alt={g.name} className="w-full h-full object-contain p-1" />
+                        <ResolvedMediaImg
+                          src={g.thumbnailUrl}
+                          alt={g.name}
+                          className="w-full h-full object-contain p-1"
+                          fallback={<Sparkles className="w-5 h-5 text-amber-400" />}
+                        />
                       ) : (
                         <Sparkles className="w-5 h-5 text-amber-400" />
                       )}
@@ -759,7 +765,16 @@ export const FramesModule: React.FC<{
           <div key={f.id} className="bg-[#131822] border border-white/[0.08] rounded-2xl p-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-12 h-12 rounded-xl bg-[#0B0E14] border border-white/[0.08] flex items-center justify-center overflow-hidden shrink-0">
-                {f.imageUrl ? <img src={f.imageUrl} alt={f.name} className="w-full h-full object-contain p-1" /> : <Crown className="w-5 h-5 text-amber-400" />}
+                {f.imageUrl ? (
+                  <ResolvedMediaImg
+                    src={f.imageUrl}
+                    alt={f.name}
+                    className="w-full h-full object-contain p-1"
+                    fallback={<Crown className="w-5 h-5 text-amber-400" />}
+                  />
+                ) : (
+                  <Crown className="w-5 h-5 text-amber-400" />
+                )}
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-white truncate">{f.name}</p>
@@ -1502,7 +1517,16 @@ export const StoreManagementModule: React.FC<{
           <div key={item.id} className="bg-[#131822] border border-white/[0.08] rounded-2xl p-3 flex items-center justify-between gap-3">
             <div className="flex items-center gap-3 min-w-0">
               <div className="w-12 h-12 rounded-xl bg-[#0B0E14] border border-white/[0.08] flex items-center justify-center overflow-hidden shrink-0">
-                {item.thumbnailUrl ? <img src={item.thumbnailUrl} alt={item.name} className="w-full h-full object-contain p-1" /> : <ShoppingBag className="w-5 h-5 text-amber-400" />}
+                {item.thumbnailUrl ? (
+                  <ResolvedMediaImg
+                    src={item.thumbnailUrl}
+                    alt={item.name}
+                    className="w-full h-full object-contain p-1"
+                    fallback={<ShoppingBag className="w-5 h-5 text-amber-400" />}
+                  />
+                ) : (
+                  <ShoppingBag className="w-5 h-5 text-amber-400" />
+                )}
               </div>
               <div className="min-w-0">
                 <p className="text-sm font-semibold text-white truncate">{item.name}</p>
@@ -1659,7 +1683,7 @@ export const BannersModule: React.FC<{
           <div key={b.id} className="bg-[#131822] border border-white/[0.08] rounded-2xl overflow-hidden">
             {b.imageUrl && (
               <div className="h-28 bg-[#0B0E14] overflow-hidden">
-                <img src={b.imageUrl} alt={b.title} className="w-full h-full object-cover" />
+                <ResolvedMediaImg src={b.imageUrl} alt={b.title} className="w-full h-full object-cover" />
               </div>
             )}
             <div className="p-3.5 flex items-center justify-between gap-3">

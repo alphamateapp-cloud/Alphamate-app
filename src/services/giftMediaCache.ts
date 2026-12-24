@@ -641,6 +641,54 @@ async function fetchRemoteMediaBlobWithFallbacks(
 }
 
 /**
+ * Immediately stores a freshly uploaded or replaced Blob into persistent IndexedDB,
+ * Cache Storage, and in-memory ObjectURL cache so Admin Live Preview and thumbnails
+ * render instantaneously without waiting for a Firestore round-trip download.
+ */
+export async function primeGiftMediaCacheWithBlob(
+  rawRemoteUrl: string,
+  blob: Blob,
+  giftId = 'uploaded'
+): Promise<string | null> {
+  const remoteUrl = normalizeDeployedAssetRuntimeUrl(rawRemoteUrl);
+  if (!remoteUrl || !blob || blob.size === 0) return null;
+
+  const contentType = blob.type || 'application/octet-stream';
+  const prevObjectUrl = memoryObjectUrls.get(remoteUrl);
+  if (prevObjectUrl && prevObjectUrl.startsWith('blob:')) {
+    try {
+      URL.revokeObjectURL(prevObjectUrl);
+    } catch {
+      // ignore revoke errors
+    }
+  }
+
+  const objectUrl = URL.createObjectURL(blob);
+  memoryObjectUrls.set(remoteUrl, objectUrl);
+  cachedUrls.add(remoteUrl);
+  failedUrls.delete(remoteUrl);
+  retryAttemptsByUrl.delete(remoteUrl);
+  sizeByUrl.set(remoteUrl, blob.size);
+  notifyListeners();
+
+  const record: CachedMediaRecord = {
+    url: remoteUrl,
+    giftId,
+    blob,
+    mimeType: contentType,
+    sizeBytes: blob.size,
+    updatedAtMs: Date.now(),
+  };
+
+  await Promise.all([
+    writeRecordToDb(record).catch(() => {}),
+    writeBlobToCacheStorage(remoteUrl, blob, contentType).catch(() => {}),
+  ]);
+
+  return objectUrl;
+}
+
+/**
  * Downloads a single remote media URL, Firestore `gift_media_assets` chunked asset, or data URI
  * into persistent IndexedDB cache and returns its local Blob ObjectURL.
  */

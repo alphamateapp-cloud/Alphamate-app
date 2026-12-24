@@ -38,6 +38,7 @@ import {
 } from '../live/ChromaKeyVideoCanvas';
 import { MediaLibraryModule } from './MediaLibraryModule';
 import { audioManager } from '../../services/audioManager';
+import { ResolvedMediaImg } from '../common/ResolvedMedia';
 
 interface GiftEditorModalProps {
   /** Existing gift to edit, or null to create a brand-new gift */
@@ -526,7 +527,7 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
                 />
               ) : draft.thumbnailUrl ? (
                 <div className="flex flex-col items-center gap-2 z-10">
-                  <img
+                  <ResolvedMediaImg
                     src={draft.thumbnailUrl}
                     alt={draft.name || 'Preview'}
                     className="w-24 h-24 object-contain drop-shadow-xl"
@@ -672,7 +673,12 @@ export const GiftEditorModal: React.FC<GiftEditorModalProps> = ({
               <div className="flex items-center gap-3">
                 <div className="w-14 h-14 rounded-xl bg-[#0B0E14] border border-white/[0.08] flex items-center justify-center shrink-0 overflow-hidden">
                   {draft.thumbnailUrl ? (
-                    <img src={draft.thumbnailUrl} alt="Thumbnail" className="w-full h-full object-contain p-1" />
+                    <ResolvedMediaImg
+                      src={draft.thumbnailUrl}
+                      alt="Thumbnail"
+                      className="w-full h-full object-contain p-1"
+                      fallback={<span className="text-2xl">{draft.icon || '🎁'}</span>}
+                    />
                   ) : (
                     <span className="text-2xl">{draft.icon || '🎁'}</span>
                   )}

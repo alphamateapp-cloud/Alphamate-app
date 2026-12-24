@@ -36,9 +36,10 @@ import {
   isFirestoreGiftAssetUrl,
   normalizeFirestoreGiftAssetUrl,
   parseFirestoreGiftAssetId,
+  saveFileToFirestoreGiftMediaAsset,
   toFirestoreGiftAssetUrl,
 } from './firestoreGiftMedia';
-import { clearGiftMediaCache } from './giftMediaCache';
+import { clearGiftMediaCache, primeGiftMediaCacheWithBlob } from './giftMediaCache';
 
 export { ALPHA_MATE_10_ANIMATED_GIFTS, ALPHA_MATE_10_GIFT_BY_ID };
 
@@ -50,22 +51,57 @@ const OFFICIAL_ADMIN_EMAILS = new Set([
 export const GIFT_CATALOG_RESET_VERSION = 2;
 const GIFT_RESET_V154_META_DOC_ID = 'reset_v154';
 const GIFT_RESET_V155_META_DOC_ID = 'reset_v155_zero';
-const LOCAL_GIFT_CACHE_RESET_V2_KEY = 'alphamate_gift_catalog_reset_v2_done';
 let giftResetV155InFlight = false;
 let giftResetV155CompletedForUid: string | null = null;
-let lastStalePurgeAtMs = 0;
+
+function isKnownLegacySeedGiftId(id: string): boolean {
+  const clean = String(id || '').trim();
+  if (!clean) return false;
+  if (ALPHA_MATE_10_GIFT_BY_ID.has(clean)) return true;
+  if (/^g([1-9]|[12]\d|30)$/i.test(clean)) return true;
+  return false;
+}
 
 /**
- * Only gifts created/saved AFTER the v1.5.5 full zero-catalog reset
- * (`catalogResetVersion >= 2`) are rendered across Web, AI Studio Preview, and Android.
- * This immediately zeros out all pre-existing code-seeded & admin-added gifts everywhere
- * and prevents older v1.5.3 Android APKs from ever re-seeding the 30 legacy gifts back.
+ * Permanent post-reset gift visibility check:
+ * - Always allows any gift with `catalogResetVersion >= 2`.
+ * - Once the one-time v1.5.5 zero-reset has completed (`resetCompleted === true`),
+ *   ALWAYS allows ALL Admin-added gifts (whether added via In-App Super Admin,
+ *   Admin Dashboard, or External Alpha Mate Admin Panel) permanently until
+ *   Admin explicitly edits or deletes them.
+ * - Only filters out strictly pre-reset hardcoded legacy seed IDs written before `resetAtMs`
+ *   without `catalogResetVersion >= 2`.
  */
 export function isGiftAllowedAfterCatalogReset(
-  gift: Pick<UnifiedGiftConfig, 'catalogResetVersion'> | Record<string, any> | null | undefined
+  gift: Pick<UnifiedGiftConfig, 'id' | 'catalogResetVersion' | 'createdAtMs' | 'updatedAtMs'> | Record<string, any> | null | undefined,
+  options?: { resetCompleted?: boolean; resetAtMs?: number } | number
 ): boolean {
   if (!gift) return false;
-  return Number((gift as any).catalogResetVersion || 0) >= GIFT_CATALOG_RESET_VERSION;
+  if (Number((gift as any).catalogResetVersion || 0) >= GIFT_CATALOG_RESET_VERSION) {
+    return true;
+  }
+  const opts = typeof options === 'object' && options !== null ? options : undefined;
+  const resetAtMs = Number(opts?.resetAtMs || 0);
+  const createdMs = Number((gift as any).createdAtMs || 0);
+  const updatedMs = Number((gift as any).updatedAtMs || 0);
+  const latestMs = Math.max(createdMs, updatedMs);
+  if (resetAtMs > 0 && latestMs >= resetAtMs) {
+    return true;
+  }
+  if (opts?.resetCompleted) {
+    const id = String((gift as any).id || '').trim();
+    if (!isKnownLegacySeedGiftId(id)) {
+      return true;
+    }
+    // Even a legacy ID is allowed if it was created/re-created after the reset
+    if (resetAtMs > 0 && latestMs >= resetAtMs) {
+      return true;
+    }
+    return false;
+  }
+  // Before reset metadata loads, allow non-legacy docs so Admin gifts never flicker away on refresh
+  const id = String((gift as any).id || '').trim();
+  return Boolean(id) && !isKnownLegacySeedGiftId(id);
 }
 
 export const UNIFIED_GIFT_SCHEMA_VERSION = 2;
@@ -1176,47 +1212,39 @@ export async function clearAllFirestoreGiftsForAdmin(options?: {
 }
 
 /**
- * Automatic idempotent v1.5.5 full-zero cleanup & anti-reseed guard for Official Super Admin:
- * 1) On first run (`gift_catalog_meta/reset_v155_zero` missing), physically deletes EVERY pre-v2
- *    code-seeded AND old admin-added gift from `/gifts`, `/advancedGifts`, and `/giftCatalog`.
- * 2) Even after completion, if an older Play Store v1.5.3 APK re-seeds legacy pre-v2 docs,
- *    silently purges only those stale pre-v2 docs while keeping all newly added v2 gifts safe.
+ * Strictly one-time v1.5.5 zero-catalog bootstrap for Official Super Admin:
+ * - Runs ONLY ONCE if `gift_catalog_meta/reset_v155_zero` does not yet have `resetCompleted === true`.
+ * - Once completed, NEVER deletes any gifts automatically again — all Admin-added gifts
+ *   remain 100% permanent across page refreshes, session expiry, and app updates until
+ *   Admin explicitly deletes them.
  */
-async function runGiftZeroResetV155IfAdmin(forceStalePurge = false): Promise<void> {
+async function runGiftZeroResetV155IfAdmin(): Promise<void> {
   const currentUser = auth.currentUser;
   const email = currentUser?.email?.toLowerCase() || '';
   if (!currentUser || !OFFICIAL_ADMIN_EMAILS.has(email) || currentUser.emailVerified !== true) {
     return;
   }
-  if (giftResetV155InFlight) return;
-  if (!forceStalePurge && giftResetV155CompletedForUid === currentUser.uid) {
-    return;
-  }
-  const nowMs = Date.now();
-  if (forceStalePurge && nowMs - lastStalePurgeAtMs < 15_000) {
+  if (giftResetV155InFlight || giftResetV155CompletedForUid === currentUser.uid) {
     return;
   }
 
   giftResetV155InFlight = true;
   try {
-    if (!forceStalePurge) {
-      const metaRef = doc(db, 'gift_catalog_meta', GIFT_RESET_V155_META_DOC_ID);
-      const metaSnap = await getDoc(metaRef);
-      if (
-        metaSnap.exists() &&
-        metaSnap.data()?.resetCompleted === true &&
-        Number(metaSnap.data()?.resetVersion || 0) >= GIFT_CATALOG_RESET_VERSION
-      ) {
-        giftResetV155CompletedForUid = currentUser.uid;
-        return;
-      }
+    const metaRef = doc(db, 'gift_catalog_meta', GIFT_RESET_V155_META_DOC_ID);
+    const metaSnap = await getDoc(metaRef);
+    if (
+      metaSnap.exists() &&
+      metaSnap.data()?.resetCompleted === true &&
+      Number(metaSnap.data()?.resetVersion || 0) >= GIFT_CATALOG_RESET_VERSION
+    ) {
+      giftResetV155CompletedForUid = currentUser.uid;
+      return;
     }
 
-    lastStalePurgeAtMs = Date.now();
     await clearAllFirestoreGiftsForAdmin({ onlyPreResetVersion: true });
     giftResetV155CompletedForUid = currentUser.uid;
   } catch (err) {
-    console.warn('[UnifiedGiftCatalog] Automatic v1.5.5 zero-gift reset deferred:', err);
+    console.warn('[UnifiedGiftCatalog] One-time v1.5.5 zero-gift reset deferred:', err);
   } finally {
     giftResetV155InFlight = false;
   }
@@ -1224,9 +1252,10 @@ async function runGiftZeroResetV155IfAdmin(forceStalePurge = false): Promise<voi
 
 /**
  * SINGLE UNIFIED REAL-TIME GIFT CATALOG SUBSCRIPTION (`/gifts` canonical collection).
- * - Zero hardcoded gifts in code: Firestore `/gifts` (v1.5.5+ `catalogResetVersion >= 2`) is the sole source of truth.
- * - Immediately shows 0 gifts across Web, AI Studio Preview, and Android until Admin adds fresh gifts.
- * - Never overwrites Admin-added or Admin-edited animations with code defaults.
+ * - Zero hardcoded gifts in code: Firestore `/gifts` (plus `/giftCatalog` & `/advancedGifts`) is the sole source of truth.
+ * - Every Admin-added gift is 100% permanent across refreshes, session expiry, and app updates
+ *   until Admin explicitly edits or deletes it.
+ * - Never auto-deletes gifts once the one-time zero reset has completed.
  * - Keeps all gift categories, sending criteria, and animation playback intact.
  */
 export function subscribeToUnifiedGiftCatalog(
@@ -1237,49 +1266,37 @@ export function subscribeToUnifiedGiftCatalog(
   }) => void,
   onError?: (error: Error) => void
 ): () => void {
-  // Purge any leftover IndexedDB / CacheStorage / localStorage gift media once per device on v1.5.5+
-  if (typeof window !== 'undefined') {
-    try {
-      if (window.localStorage.getItem(LOCAL_GIFT_CACHE_RESET_V2_KEY) !== '1') {
-        window.localStorage.setItem(LOCAL_GIFT_CACHE_RESET_V2_KEY, '1');
-        void clearGiftMediaCache().catch(() => {});
-      }
-    } catch {
-      // ignore storage errors
-    }
-  }
-
   let canonicalById = new Map<string, UnifiedGiftConfig>();
   let legacyById = new Map<string, UnifiedGiftConfig>();
   let giftCatalogById = new Map<string, UnifiedGiftConfig>();
   let catalogReady = false;
   let explicitlyInitialized = false;
   let resetV155Completed = false;
+  let resetV155AtMs = 0;
+  let resetMetaLoaded = false;
   let disposed = false;
   let deferredAdminSyncTimer: ReturnType<typeof setTimeout> | undefined;
 
-  const scheduleAdminZeroReset = (hasStalePreResetDocs: boolean) => {
-    if (disposed || !catalogReady) return;
-    if (resetV155Completed && !hasStalePreResetDocs) return;
+  const scheduleAdminZeroReset = () => {
+    if (disposed || !catalogReady || !resetMetaLoaded || resetV155Completed) return;
     if (deferredAdminSyncTimer !== undefined) {
       clearTimeout(deferredAdminSyncTimer);
     }
     deferredAdminSyncTimer = setTimeout(() => {
       deferredAdminSyncTimer = undefined;
-      if (disposed || !catalogReady) return;
-      void runGiftZeroResetV155IfAdmin(hasStalePreResetDocs);
+      if (disposed || !catalogReady || resetV155Completed) return;
+      void runGiftZeroResetV155IfAdmin();
     }, 800);
   };
 
   const emit = () => {
     if (disposed) return;
     const merged = new Map<string, UnifiedGiftConfig>();
-    let hasStalePreResetDocs = false;
+    const filterOpts = { resetCompleted: resetV155Completed, resetAtMs: resetV155AtMs };
 
-    // 1. Admin Panel `/giftCatalog` records (ONLY post-reset v2+ gifts)
+    // 1. Admin Panel `/giftCatalog` records
     giftCatalogById.forEach((catDoc, id) => {
-      if (!isGiftAllowedAfterCatalogReset(catDoc)) {
-        hasStalePreResetDocs = true;
+      if (!isGiftAllowedAfterCatalogReset(catDoc, filterOpts)) {
         return;
       }
       if (!merged.has(id) || catDoc.giftKind === 'animated') {
@@ -1287,10 +1304,9 @@ export function subscribeToUnifiedGiftCatalog(
       }
     });
 
-    // 2. `/advancedGifts` records (ONLY post-reset v2+ gifts)
+    // 2. `/advancedGifts` records
     legacyById.forEach((legacyDoc, id) => {
-      if (!isGiftAllowedAfterCatalogReset(legacyDoc)) {
-        hasStalePreResetDocs = true;
+      if (!isGiftAllowedAfterCatalogReset(legacyDoc, filterOpts)) {
         return;
       }
       if (!merged.has(id) || legacyDoc.giftKind === 'animated') {
@@ -1298,14 +1314,14 @@ export function subscribeToUnifiedGiftCatalog(
       }
     });
 
-    // 3. Canonical `/gifts` records ALWAYS take full authoritative precedence (ONLY post-reset v2+ gifts)
+    // 3. Canonical `/gifts` records ALWAYS take full authoritative precedence
     canonicalById.forEach((docItem, id) => {
-      if (!isGiftAllowedAfterCatalogReset(docItem)) {
-        hasStalePreResetDocs = true;
+      if (!isGiftAllowedAfterCatalogReset(docItem, filterOpts)) {
         return;
       }
       const legacyMatch = legacyById.get(id) || giftCatalogById.get(id);
-      const validLegacyMatch = legacyMatch && isGiftAllowedAfterCatalogReset(legacyMatch) ? legacyMatch : undefined;
+      const validLegacyMatch =
+        legacyMatch && isGiftAllowedAfterCatalogReset(legacyMatch, filterOpts) ? legacyMatch : undefined;
 
       if (
         validLegacyMatch &&
@@ -1339,8 +1355,8 @@ export function subscribeToUnifiedGiftCatalog(
       stats: computeSyncStats(sorted),
     });
 
-    if (catalogReady && (!resetV155Completed || hasStalePreResetDocs)) {
-      scheduleAdminZeroReset(hasStalePreResetDocs);
+    if (catalogReady && resetMetaLoaded && !resetV155Completed) {
+      scheduleAdminZeroReset();
     }
   };
 
@@ -1435,14 +1451,17 @@ export function subscribeToUnifiedGiftCatalog(
       doc(db, 'gift_catalog_meta', GIFT_RESET_V155_META_DOC_ID),
       (snapshot) => {
         if (disposed) return;
+        const data = snapshot.exists() ? snapshot.data() : null;
+        resetMetaLoaded = true;
         resetV155Completed =
-          snapshot.exists() &&
-          snapshot.data()?.resetCompleted === true &&
-          Number(snapshot.data()?.resetVersion || 0) >= GIFT_CATALOG_RESET_VERSION;
+          Boolean(data?.resetCompleted === true) &&
+          Number(data?.resetVersion || 0) >= GIFT_CATALOG_RESET_VERSION;
+        resetV155AtMs = Number(data?.resetAtMs || 0);
         emit();
       },
       () => {
-        // Ignore when restricted
+        resetMetaLoaded = true;
+        emit();
       }
     );
 
@@ -1546,8 +1565,8 @@ export function subscribeToUnifiedGiftCatalog(
       retriedAfterTokenRefresh = false;
       ensureTokenAndAttach(user);
     }
-    if (catalogReady && !resetV155Completed) {
-      scheduleAdminZeroReset(false);
+    if (catalogReady && resetMetaLoaded && !resetV155Completed) {
+      scheduleAdminZeroReset();
     }
   });
 
@@ -1955,14 +1974,17 @@ export function buildUnifiedGiftFirestorePayload(
     previewImageUrl: safeThumb,
     iconUrl: safeThumb,
     imageUrl: safeThumb,
-    thumbnailAssetId: config.thumbnailAssetId || undefined,
+    thumbnailAssetId: config.thumbnailAssetId || parseFirestoreGiftAssetId(safeThumb) || undefined,
     format: giftKind === 'animated' ? safeAnimFormat : 'static',
     animationFormat: giftKind === 'animated' ? safeAnimFormat : 'static',
     animationType: safeAnimType,
     originalFileUrl: resolvedOriginalAnimUrl,
     optimizedFileUrl: resolvedOptimizedAnimUrl,
     animationUrl: giftKind === 'animated' ? rawAnimUrl : '',
-    animationAssetId: giftKind === 'animated' ? config.animationAssetId || undefined : undefined,
+    animationAssetId:
+      giftKind === 'animated'
+        ? config.animationAssetId || parseFirestoreGiftAssetId(rawAnimUrl) || undefined
+        : undefined,
     videoUrl:
       giftKind === 'animated' && (safeAnimFormat === 'webm' || safeAnimFormat === 'mp4' || safeAnimFormat === 'mov')
         ? rawAnimUrl
@@ -2164,32 +2186,87 @@ export async function uploadAdminGiftFile(
   success: boolean;
   fileUrl?: string;
   originalFileUrl?: string;
+  assetId?: string;
   format?: AdvancedGiftFormat;
   fileSizeBytes?: number;
   analysis?: GiftMediaAnalysis;
   error?: string;
 }> {
-  const apiBase = resolveGiftBackendBase();
-  const authHeaders = await getBearerHeaders();
-  const res = await fetch(`${apiBase}/api/admin/gifts/upload`, {
-    method: 'POST',
-    headers: {
-      ...authHeaders,
-      'Content-Type': file.type || 'application/octet-stream',
-      'X-File-Name': encodeURIComponent(file.name),
-      'X-Upload-Kind': uploadKind,
-    },
-    body: file,
-  });
-  const data = await res.json().catch(() => ({}));
-  if (!res.ok || !data?.success) {
-    return { success: false, error: data?.error || `Upload failed (${res.status})` };
+  try {
+    // Store permanently in Firestore `gift_media_assets/{assetId}` so animations & thumbnails
+    // NEVER disappear on page refresh, session expiry, container restart, or app update.
+    const saved = await saveFileToFirestoreGiftMediaAsset(file, {
+      purpose: uploadKind,
+      label: file.name,
+    });
+    await primeGiftMediaCacheWithBlob(saved.url, saved.blob, saved.assetId);
+
+    // Mirror metadata into `super_admin_media` (best-effort) so Media Library stays synced
+    setDoc(
+      doc(db, 'super_admin_media', saved.assetId),
+      {
+        id: saved.assetId,
+        fileName: saved.fileName,
+        originalName: saved.originalName,
+        label: saved.label,
+        purpose: saved.purpose,
+        format: saved.format,
+        baseFormat: saved.baseFormat,
+        mimeType: saved.mimeType,
+        kind: saved.kind,
+        isAnimatedSvg: saved.isAnimatedSvg,
+        hasAlpha: saved.hasAlpha,
+        url: saved.url,
+        fileSizeBytes: saved.fileSizeBytes,
+        width: saved.width ?? null,
+        height: saved.height ?? null,
+        durationSec: saved.durationSec ?? null,
+        permanent: true,
+        storageType: 'firestore',
+        createdAt: saved.createdAt,
+        createdAtMs: saved.createdAtMs,
+        updatedAtMs: saved.createdAtMs,
+      },
+      { merge: true }
+    ).catch(() => {});
+
+    const formatCandidate = saved.baseFormat === 'svg' ? 'svg' : saved.baseFormat;
+    const mappedFormat: AdvancedGiftFormat = (
+      ['png', 'webm', 'svga', 'mov', 'mp4', 'svg', 'gif'].includes(formatCandidate)
+        ? formatCandidate
+        : uploadKind === 'thumbnail'
+        ? 'png'
+        : 'webm'
+    ) as AdvancedGiftFormat;
+
+    const analysis: GiftMediaAnalysis = {
+      format: mappedFormat,
+      width: saved.width,
+      height: saved.height,
+      durationSec: saved.durationSec,
+      hasAlpha: saved.hasAlpha,
+      fileSizeBytes: saved.fileSizeBytes,
+      codec: saved.mimeType,
+      transparencyStatus: saved.hasAlpha ? 'alpha_verified' : 'opaque_no_alpha',
+      recommendedMode: saved.hasAlpha ? 'transparent' : 'semi_transparent',
+      warnings: [],
+    };
+
+    return {
+      success: true,
+      fileUrl: saved.url,
+      originalFileUrl: saved.url,
+      assetId: saved.assetId,
+      format: mappedFormat,
+      fileSizeBytes: saved.fileSizeBytes,
+      analysis,
+    };
+  } catch (err: any) {
+    return {
+      success: false,
+      error: err?.message || 'Permanent media upload failed.',
+    };
   }
-  return {
-    ...data,
-    fileUrl: data.fileUrl ? resolveUploadedMediaRuntimeUrl(data.fileUrl) : undefined,
-    originalFileUrl: data.originalFileUrl ? resolveUploadedMediaRuntimeUrl(data.originalFileUrl) : undefined,
-  };
 }
 
 export async function probeAdminLocalGiftFile(fileUrl: string): Promise<{
