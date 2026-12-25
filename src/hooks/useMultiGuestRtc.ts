@@ -138,8 +138,11 @@ export function useMultiGuestRtc(params: {
           Boolean(guest.agoraChannelName) ||
           (typeof guest.sfuSessionId === 'string' && guest.sfuSessionId.startsWith('agora:'))) &&
         Boolean(guest.sfuSessionId || guest.agoraChannelName);
+      const hasBuiltin =
+        guest.rtcEngine === 'builtin_webrtc' ||
+        (typeof guest.sfuSessionId === 'string' && guest.sfuSessionId.startsWith('builtin_webrtc:'));
       const hasSfu = Boolean(guest.sfuSessionId && guest.publishedTracks && guest.publishedTracks.length > 0);
-      if (!hasAgora && !hasSfu) return;
+      if (!hasAgora && !hasBuiltin && !hasSfu) return;
 
       const trackSig = [...(guest.publishedTracks || [])]
         .map((t) => `${t.kind}:${t.trackName}`)
@@ -148,7 +151,9 @@ export function useMultiGuestRtc(params: {
       const effectiveAgoraKey = guest.sfuSessionId || (guest.agoraChannelName ? `agora:${guest.agoraChannelName}` : '');
       const sessionKey = hasAgora
         ? `${guest.publishStreamId}|agora|${effectiveAgoraKey}`
-        : `${guest.publishStreamId}|cloudflare_sfu|${guest.sfuSessionId || ''}|${trackSig}`;
+        : hasBuiltin
+          ? `${guest.publishStreamId}|builtin_webrtc|${guest.sfuSessionId || `builtin_webrtc:${guest.publishStreamId}`}`
+          : `${guest.publishStreamId}|cloudflare_sfu|${guest.sfuSessionId || ''}|${trackSig}`;
       desiredByUserId.set(guest.userId, { guest, sessionKey });
     });
 
@@ -206,10 +211,16 @@ export function useMultiGuestRtc(params: {
         guest.rtcEngine === 'agora' ||
         Boolean(guest.agoraChannelName) ||
         (typeof guest.sfuSessionId === 'string' && guest.sfuSessionId.startsWith('agora:'));
-      const resolvedRtcEngine = isAgoraGuest ? 'agora' : 'cloudflare_sfu';
+      const isBuiltinGuest =
+        !isAgoraGuest &&
+        (guest.rtcEngine === 'builtin_webrtc' ||
+          (typeof guest.sfuSessionId === 'string' && guest.sfuSessionId.startsWith('builtin_webrtc:')));
+      const resolvedRtcEngine = isAgoraGuest ? 'agora' : isBuiltinGuest ? 'builtin_webrtc' : 'cloudflare_sfu';
       const resolvedSfuSessionId = isAgoraGuest
         ? guest.sfuSessionId || (guest.agoraChannelName ? `agora:${guest.agoraChannelName}` : '')
-        : guest.sfuSessionId;
+        : isBuiltinGuest
+          ? guest.sfuSessionId || `builtin_webrtc:${guest.publishStreamId}`
+          : guest.sfuSessionId;
       const shouldBeAudible = guest.isMicOn && !guest.hostMicLocked;
 
       // Clear any stale muted flag before subscribing so Agora plays audio as soon as user-published arrives

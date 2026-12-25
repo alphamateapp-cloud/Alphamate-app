@@ -158,7 +158,12 @@ export function subscribeToLiveGuests(
           countryFlag: data.countryFlag ? String(data.countryFlag) : undefined,
           isVerified: Boolean(data.isVerified),
           publishStreamId: String(data.publishStreamId),
-          rtcEngine: data.rtcEngine === 'agora' || data.rtcEngine === 'cloudflare_sfu' ? data.rtcEngine : undefined,
+          rtcEngine:
+            data.rtcEngine === 'agora' ||
+            data.rtcEngine === 'cloudflare_sfu' ||
+            data.rtcEngine === 'builtin_webrtc'
+              ? data.rtcEngine
+              : undefined,
           sfuSessionId: data.sfuSessionId ? String(data.sfuSessionId) : undefined,
           agoraChannelName: data.agoraChannelName ? String(data.agoraChannelName) : undefined,
           publishedTracks: Array.isArray(data.publishedTracks) ? data.publishedTracks : undefined,
@@ -540,7 +545,9 @@ export async function acceptSoloLiveGuestInvite(params: {
     const safeVip = Number.isFinite(parsedVip) ? Math.max(0, Math.min(20, Math.floor(parsedVip))) : 0;
     const safeFlag = inviteeUser.countryFlag ? sanitizeShortString(inviteeUser.countryFlag, 16) : '';
     const safeRtcEngine =
-      initialRtcEngine === 'agora' || initialRtcEngine === 'cloudflare_sfu'
+      initialRtcEngine === 'agora' ||
+      initialRtcEngine === 'cloudflare_sfu' ||
+      initialRtcEngine === 'builtin_webrtc'
         ? initialRtcEngine
         : undefined;
 
@@ -655,7 +662,11 @@ export async function updateOwnGuestSeatState(
   if (typeof updates.isMicOn === 'boolean') payload.isMicOn = updates.isMicOn;
   if (typeof updates.isVideoOn === 'boolean') payload.isVideoOn = updates.isVideoOn;
   if (typeof updates.publishStreamId === 'string') payload.publishStreamId = updates.publishStreamId.slice(0, 64);
-  if (updates.rtcEngine === 'agora' || updates.rtcEngine === 'cloudflare_sfu') {
+  if (
+    updates.rtcEngine === 'agora' ||
+    updates.rtcEngine === 'cloudflare_sfu' ||
+    updates.rtcEngine === 'builtin_webrtc'
+  ) {
     payload.rtcEngine = updates.rtcEngine;
   }
   if (typeof updates.sfuSessionId === 'string') payload.sfuSessionId = updates.sfuSessionId.slice(0, 256);

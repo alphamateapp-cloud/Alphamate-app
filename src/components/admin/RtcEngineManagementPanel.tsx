@@ -88,7 +88,7 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
     details?: Record<string, RtcEngineTestResult>;
   } | null>(null);
 
-  const [testingTarget, setTestingTarget] = useState<'agora' | 'cloudflare_sfu' | 'all' | null>(null);
+  const [testingTarget, setTestingTarget] = useState<'agora' | 'cloudflare_sfu' | 'builtin_webrtc' | 'all' | null>(null);
   const [testResults, setTestResults] = useState<Record<string, RtcEngineTestResult>>({});
 
   // Subscribe to real-time config updates (Firestore + WebSocket)
@@ -146,6 +146,9 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
     } else if (mode === 'cloudflare_sfu') {
       setDraftPartyEngine('cloudflare_sfu');
       setDraftLiveEngine('cloudflare_sfu');
+    } else if (mode === 'builtin_webrtc') {
+      setDraftPartyEngine('builtin_webrtc');
+      setDraftLiveEngine('builtin_webrtc');
     }
   };
 
@@ -203,7 +206,7 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
     }
   };
 
-  const handleSelfTest = async (target: 'agora' | 'cloudflare_sfu' | 'all') => {
+  const handleSelfTest = async (target: 'agora' | 'cloudflare_sfu' | 'builtin_webrtc' | 'all') => {
     setTestingTarget(target);
     try {
       const results = await rtcEngineManager.runEngineSelfTest(target);
@@ -230,6 +233,7 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
 
   const agoraStatus = statusColors(health?.engines.agora.status);
   const sfuStatus = statusColors(health?.engines.cloudflare_sfu.status);
+  const builtinStatus = statusColors(health?.engines.builtin_webrtc?.status || 'healthy');
   const turnStatus = statusColors(health?.engines.cloudflare_turn.status);
 
   const switchHistory = useMemo(() => {
@@ -254,7 +258,7 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
                 </span>
               </h2>
               <p className="text-xs text-zinc-400 mt-0.5">
-                Dynamically route Party Rooms &amp; Live Streaming between Agora RTC and Cloudflare SFU in real time — no APK update required.
+                Dynamically route Party Rooms &amp; Live Streaming across 3 servers — Agora RTC, Cloudflare SFU, and Built-in WebRTC — in real time with zero downtime.
               </p>
             </div>
           </div>
@@ -328,14 +332,15 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
         </div>
       </div>
 
-      {/* Engine Health & Live Self-Test Cards */}
+      {/* 3 RTC Server Health & Live Self-Test Cards */}
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-        {/* Agora RTC Card */}
+        {/* Server 1: Agora RTC Card */}
         <div className="rounded-3xl bg-[#120A24] border border-white/10 p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-cyan-300">Server 1</div>
               <h3 className="text-sm font-black text-white">Agora RTC Engine</h3>
-              <p className="text-[11px] text-zinc-400">Party Voice + Live Streaming</p>
+              <p className="text-[11px] text-zinc-400">High-Scale Party + Live Streaming</p>
             </div>
             <span className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border ${agoraStatus.bg} ${agoraStatus.text} ${agoraStatus.border}`}>
               {agoraStatus.label}
@@ -397,12 +402,13 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
           </button>
         </div>
 
-        {/* Cloudflare SFU Card */}
+        {/* Server 2: Cloudflare SFU Card */}
         <div className="rounded-3xl bg-[#120A24] border border-white/10 p-5 space-y-3">
           <div className="flex items-center justify-between gap-2">
             <div>
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-orange-300">Server 2</div>
               <h3 className="text-sm font-black text-white">Cloudflare SFU Engine</h3>
-              <p className="text-[11px] text-zinc-400">Live Streaming + Party Rooms</p>
+              <p className="text-[11px] text-zinc-400">Edge SFU Live + Party Rooms</p>
             </div>
             <span className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border ${sfuStatus.bg} ${sfuStatus.text} ${sfuStatus.border}`}>
               {sfuStatus.label}
@@ -464,51 +470,120 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
           </button>
         </div>
 
-        {/* Cloudflare TURN & Dual Test Card */}
-        <div className="rounded-3xl bg-[#120A24] border border-white/10 p-5 flex flex-col justify-between space-y-3">
-          <div className="space-y-3">
-            <div className="flex items-center justify-between gap-2">
-              <div>
-                <h3 className="text-sm font-black text-white">ICE / TURN Relay</h3>
-                <p className="text-[11px] text-zinc-400">NAT Traversal for SFU Streams</p>
-              </div>
-              <span className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border ${turnStatus.bg} ${turnStatus.text} ${turnStatus.border}`}>
-                {turnStatus.label}
-              </span>
+        {/* Server 3: Built-in WebRTC Card */}
+        <div className="rounded-3xl bg-[#120A24] border border-emerald-500/30 p-5 space-y-3 shadow-lg shadow-emerald-500/5">
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <div className="text-[10px] font-extrabold uppercase tracking-wider text-emerald-300">Server 3 • Zero External Cost</div>
+              <h3 className="text-sm font-black text-white">Built-in WebRTC Engine</h3>
+              <p className="text-[11px] text-zinc-400">Native Party + Live (Normal Load)</p>
             </div>
+            <span className={`px-2.5 py-1 rounded-lg text-[10px] font-extrabold border ${builtinStatus.bg} ${builtinStatus.text} ${builtinStatus.border}`}>
+              {builtinStatus.label}
+            </span>
+          </div>
 
-            <div className="grid grid-cols-3 gap-2 text-center">
-              <div className="rounded-xl bg-black/30 p-2">
-                <div className="text-[10px] text-zinc-400">Users</div>
-                <div className="text-xs font-black text-white font-mono">
-                  {health?.liveCounts.connectedUsers ?? 0}
-                </div>
+          {health?.engines.builtin_webrtc?.reason && (
+            <div className="text-[11px] text-amber-200 bg-amber-500/10 border border-amber-500/25 rounded-xl px-3 py-2">
+              {health.engines.builtin_webrtc.reason}
+            </div>
+          )}
+
+          {testResults.builtin_webrtc && (
+            <div className={`text-[11px] rounded-xl px-3 py-2 border ${testResults.builtin_webrtc.ok ? 'bg-emerald-500/10 border-emerald-500/30 text-emerald-200' : 'bg-rose-500/10 border-rose-500/30 text-rose-200'}`}>
+              <div className="font-bold flex items-center gap-1.5">
+                {testResults.builtin_webrtc.ok ? <CheckCircle2 className="w-3.5 h-3.5" /> : <XCircle className="w-3.5 h-3.5" />}
+                <span>
+                  {testResults.builtin_webrtc.ok
+                    ? `Signaling Ready (${testResults.builtin_webrtc.latencyMs}ms)`
+                    : testResults.builtin_webrtc.error || 'Self-test failed'}
+                </span>
               </div>
-              <div className="rounded-xl bg-black/30 p-2">
-                <div className="text-[10px] text-zinc-400">Party</div>
-                <div className="text-xs font-black text-[#EC4899] font-mono">
-                  {health?.liveCounts.activePartyRooms ?? 0}
-                </div>
+            </div>
+          )}
+
+          <div className="grid grid-cols-3 gap-2 text-center pt-1">
+            <div className="rounded-xl bg-black/30 p-2">
+              <div className="text-[10px] text-zinc-400">Success</div>
+              <div className="text-xs font-black text-white font-mono">
+                {health?.telemetry.byEngine.builtin_webrtc?.successes ?? 0}
               </div>
-              <div className="rounded-xl bg-black/30 p-2">
-                <div className="text-[10px] text-zinc-400">Live</div>
-                <div className="text-xs font-black text-[#A855F7] font-mono">
-                  {health?.liveCounts.activeLiveStreams ?? 0}
-                </div>
+            </div>
+            <div className="rounded-xl bg-black/30 p-2">
+              <div className="text-[10px] text-zinc-400">Avg RTT</div>
+              <div className="text-xs font-black text-white font-mono">
+                {health?.telemetry.byEngine.builtin_webrtc?.avgLatencyMs != null
+                  ? `${health.telemetry.byEngine.builtin_webrtc.avgLatencyMs}ms`
+                  : '--'}
+              </div>
+            </div>
+            <div className="rounded-xl bg-black/30 p-2">
+              <div className="text-[10px] text-zinc-400">Loss</div>
+              <div className="text-xs font-black text-white font-mono">
+                {health?.telemetry.byEngine.builtin_webrtc?.avgPacketLossPct != null
+                  ? `${health.telemetry.byEngine.builtin_webrtc.avgPacketLossPct}%`
+                  : '--'}
               </div>
             </div>
           </div>
 
           <button
             type="button"
-            onClick={() => void handleSelfTest('all')}
+            onClick={() => void handleSelfTest('builtin_webrtc')}
             disabled={testingTarget !== null}
-            className="w-full py-2 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-xs font-bold text-white flex items-center justify-center gap-1.5 shadow-lg shadow-[#7928CA]/25 hover:brightness-110 transition-all cursor-pointer disabled:opacity-50"
+            className="w-full py-2 rounded-xl bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/35 text-xs font-bold text-emerald-200 flex items-center justify-center gap-1.5 transition-all cursor-pointer disabled:opacity-50"
           >
-            <Activity className="w-3.5 h-3.5" />
-            <span>{testingTarget === 'all' ? 'Running Full Diagnostic…' : 'Run Dual Engine Self-Test'}</span>
+            <Zap className="w-3.5 h-3.5 text-emerald-300" />
+            <span>{testingTarget === 'builtin_webrtc' ? 'Testing Built-in WebRTC…' : 'Test Built-in WebRTC'}</span>
           </button>
         </div>
+      </div>
+
+      {/* ICE / TURN Relay & Live Load Summary Bar */}
+      <div className="rounded-3xl bg-[#120A24] border border-white/10 p-4 flex flex-wrap items-center justify-between gap-4">
+        <div className="flex flex-wrap items-center gap-3">
+          <div>
+            <div className="flex items-center gap-2">
+              <h3 className="text-xs font-black text-white">ICE / TURN NAT Traversal &amp; Live Load</h3>
+              <span className={`px-2 py-0.5 rounded-md text-[10px] font-extrabold border ${turnStatus.bg} ${turnStatus.text} ${turnStatus.border}`}>
+                TURN: {turnStatus.label}
+              </span>
+            </div>
+            <p className="text-[11px] text-zinc-400 mt-0.5">
+              Monitor live room load and run a 3-server health check anytime before shifting traffic.
+            </p>
+          </div>
+          <div className="flex items-center gap-2 text-center">
+            <div className="rounded-xl bg-black/30 border border-white/10 px-3 py-1.5">
+              <div className="text-[9px] uppercase text-zinc-400">Users</div>
+              <div className="text-xs font-black text-white font-mono">
+                {health?.liveCounts.connectedUsers ?? 0}
+              </div>
+            </div>
+            <div className="rounded-xl bg-black/30 border border-white/10 px-3 py-1.5">
+              <div className="text-[9px] uppercase text-zinc-400">Party</div>
+              <div className="text-xs font-black text-[#EC4899] font-mono">
+                {health?.liveCounts.activePartyRooms ?? 0}
+              </div>
+            </div>
+            <div className="rounded-xl bg-black/30 border border-white/10 px-3 py-1.5">
+              <div className="text-[9px] uppercase text-zinc-400">Live</div>
+              <div className="text-xs font-black text-[#A855F7] font-mono">
+                {health?.liveCounts.activeLiveStreams ?? 0}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <button
+          type="button"
+          onClick={() => void handleSelfTest('all')}
+          disabled={testingTarget !== null}
+          className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-xs font-bold text-white flex items-center justify-center gap-1.5 shadow-lg shadow-[#7928CA]/25 hover:brightness-110 transition-all cursor-pointer disabled:opacity-50"
+        >
+          <Activity className="w-3.5 h-3.5" />
+          <span>{testingTarget === 'all' ? 'Running 3-Server Diagnostic…' : 'Run All 3 Servers Self-Test'}</span>
+        </button>
       </div>
 
       {/* Central Engine Switch Controls */}
@@ -518,7 +593,7 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
           <div>
             <h3 className="text-sm font-black text-white">Engine Routing &amp; Failover Controls</h3>
             <p className="text-[11px] text-zinc-400">
-              Select a global engine or configure Party Rooms and Live Streaming independently. Target engines are verified before activation.
+              Select a global server or assign Party Rooms and Live Streaming independently across all 3 servers.
             </p>
           </div>
         </div>
@@ -526,25 +601,30 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
         {/* 1. Global Mode Selector */}
         <div className="space-y-2">
           <label className="text-[11px] font-bold uppercase tracking-wider text-zinc-400">
-            Global Active Engine Mode
+            Global Active Server Mode
           </label>
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
             {(
               [
                 {
                   id: 'independent' as RtcGlobalMode,
-                  title: 'Independent (Recommended)',
-                  desc: 'Pick Party Room & Live Streaming engines separately',
+                  title: 'Independent (Per Service)',
+                  desc: 'Pick Party Room & Live Streaming servers separately',
                 },
                 {
-                  id: 'agora' as RtcGlobalMode,
-                  title: 'Agora RTC (Global)',
-                  desc: 'Use Agora for both Party Rooms & Live Streaming',
+                  id: 'builtin_webrtc' as RtcGlobalMode,
+                  title: 'Built-in WebRTC (Global)',
+                  desc: 'Server 3 — Zero-cost native WebRTC for Party & Live',
                 },
                 {
                   id: 'cloudflare_sfu' as RtcGlobalMode,
                   title: 'Cloudflare SFU (Global)',
-                  desc: 'Use Cloudflare SFU for both Party Rooms & Live',
+                  desc: 'Server 2 — Cloudflare Edge SFU for Party & Live',
+                },
+                {
+                  id: 'agora' as RtcGlobalMode,
+                  title: 'Agora RTC (Global)',
+                  desc: 'Server 1 — Agora RTC for high-scale Party & Live',
                 },
               ]
             ).map((opt) => {
@@ -568,21 +648,21 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
           </div>
         </div>
 
-        {/* 2. Per-Service Selectors */}
+        {/* 2. Per-Service Selectors (3 Servers each) */}
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* Party Room Engine */}
           <div className="rounded-2xl bg-black/30 border border-white/10 p-4 space-y-2.5">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-black text-white">
                 <Radio className="w-4 h-4 text-[#EC4899]" />
-                <span>Party Room Engine</span>
+                <span>Party Room Server</span>
               </div>
               {draftGlobalMode !== 'independent' && (
                 <span className="text-[10px] font-bold text-zinc-400">Controlled by Global Mode</span>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              {(['agora', 'cloudflare_sfu'] as RtcEngineId[]).map((eng) => {
+            <div className="grid grid-cols-3 gap-2">
+              {(['agora', 'cloudflare_sfu', 'builtin_webrtc'] as RtcEngineId[]).map((eng) => {
                 const active = effectiveDraftParty === eng;
                 return (
                   <button
@@ -590,9 +670,11 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
                     type="button"
                     disabled={draftGlobalMode !== 'independent'}
                     onClick={() => setDraftPartyEngine(eng)}
-                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all ${
+                    className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition-all ${
                       active
-                        ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] border-transparent text-white shadow'
+                        ? eng === 'builtin_webrtc'
+                          ? 'bg-gradient-to-r from-emerald-600 to-teal-500 border-transparent text-white shadow'
+                          : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] border-transparent text-white shadow'
                         : 'bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10'
                     } ${draftGlobalMode !== 'independent' ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
                   >
@@ -608,14 +690,14 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-xs font-black text-white">
                 <Video className="w-4 h-4 text-[#A855F7]" />
-                <span>Live Streaming Engine</span>
+                <span>Live Streaming Server</span>
               </div>
               {draftGlobalMode !== 'independent' && (
                 <span className="text-[10px] font-bold text-zinc-400">Controlled by Global Mode</span>
               )}
             </div>
-            <div className="grid grid-cols-2 gap-2">
-              {(['cloudflare_sfu', 'agora'] as RtcEngineId[]).map((eng) => {
+            <div className="grid grid-cols-3 gap-2">
+              {(['agora', 'cloudflare_sfu', 'builtin_webrtc'] as RtcEngineId[]).map((eng) => {
                 const active = effectiveDraftLive === eng;
                 return (
                   <button
@@ -623,9 +705,11 @@ export const RtcEngineManagementPanel: React.FC<RtcEngineManagementPanelProps> =
                     type="button"
                     disabled={draftGlobalMode !== 'independent'}
                     onClick={() => setDraftLiveEngine(eng)}
-                    className={`py-2.5 px-3 rounded-xl text-xs font-bold border transition-all ${
+                    className={`py-2.5 px-2 rounded-xl text-[11px] font-bold border transition-all ${
                       active
-                        ? 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] border-transparent text-white shadow'
+                        ? eng === 'builtin_webrtc'
+                          ? 'bg-gradient-to-r from-emerald-600 to-teal-500 border-transparent text-white shadow'
+                          : 'bg-gradient-to-r from-[#7928CA] to-[#EC4899] border-transparent text-white shadow'
                         : 'bg-white/5 border-white/10 text-zinc-300 hover:bg-white/10'
                     } ${draftGlobalMode !== 'independent' ? 'opacity-70 cursor-not-allowed' : 'cursor-pointer'}`}
                   >

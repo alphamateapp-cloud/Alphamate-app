@@ -1137,9 +1137,9 @@ export interface UserHistoricalStats {
   updatedAtMs: number;
 }
 
-export type RtcEngineId = 'agora' | 'cloudflare_sfu';
+export type RtcEngineId = 'agora' | 'cloudflare_sfu' | 'builtin_webrtc';
 
-export type RtcGlobalMode = 'independent' | 'agora' | 'cloudflare_sfu';
+export type RtcGlobalMode = 'independent' | 'agora' | 'cloudflare_sfu' | 'builtin_webrtc';
 
 export interface RtcSwitchHistoryEntry {
   id: string;
@@ -1206,6 +1206,7 @@ export interface RtcHealthReport {
   engines: {
     agora: RtcEngineAvailabilityItem;
     cloudflare_sfu: RtcEngineAvailabilityItem;
+    builtin_webrtc: RtcEngineAvailabilityItem;
     cloudflare_turn: RtcEngineAvailabilityItem;
   };
   liveCounts: {
@@ -1228,6 +1229,7 @@ export interface RtcHealthReport {
     byEngine: {
       agora: RtcEngineMetricsBucket;
       cloudflare_sfu: RtcEngineMetricsBucket;
+      builtin_webrtc: RtcEngineMetricsBucket;
     };
   };
   switchHistory: RtcSwitchHistoryEntry[];
@@ -1242,6 +1244,7 @@ export interface RtcEngineTestResult {
   tokenVerified?: boolean;
   channelTested?: string;
   sessionVerified?: boolean;
+  signalingVerified?: boolean;
   turnVerified?: boolean;
   code?: string;
   error?: string;

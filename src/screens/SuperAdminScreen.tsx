@@ -174,7 +174,7 @@ const MODULES: ModuleNavItem[] = [
   { id: 'banners', label: 'Banners & Promo', shortLabel: 'Banners', desc: 'Home, Party & Live promo banners', icon: Megaphone },
   { id: 'party_settings', label: 'Party Room Settings', shortLabel: 'Party', desc: 'Seats, mic policy, music & rules', icon: Radio },
   { id: 'live_settings', label: 'Live Room Settings', shortLabel: 'Live', desc: 'PK duration, 1v1 & stream quality', icon: Video },
-  { id: 'rtc_engine', label: 'RTC Engine Management', shortLabel: 'RTC Engine', desc: 'Agora & Cloudflare SFU live switching', icon: Cpu },
+  { id: 'rtc_engine', label: 'RTC Engine Management', shortLabel: 'RTC Engine', desc: 'Agora, SFU & Built-in WebRTC switching', icon: Cpu },
   { id: 'usage_minutes', label: 'RTC Minutes & Usage', shortLabel: 'Minutes', desc: 'Daily, monthly & date-range RTC minutes', icon: Clock },
   { id: 'app_config', label: 'App Configuration', shortLabel: 'App Config', desc: 'Maintenance, notices & defaults', icon: Settings2 },
   { id: 'features', label: 'Feature Management', shortLabel: 'Features', desc: 'Enable or pause app features live', icon: SlidersHorizontal },

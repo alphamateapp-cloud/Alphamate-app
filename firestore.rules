@@ -92,8 +92,8 @@ service cloud.firestore {
     function isValidRtcUsageDailyPayload(data, dateKey) {
       return data.keys().hasOnly([
         'dateKey', 'monthKey',
-        'partyAudioMinutes', 'partyAgoraMinutes', 'partyCloudflareMinutes',
-        'liveVideoMinutes', 'liveAgoraMinutes', 'liveCloudflareMinutes',
+        'partyAudioMinutes', 'partyAgoraMinutes', 'partyCloudflareMinutes', 'partyBuiltinWebrtcMinutes',
+        'liveVideoMinutes', 'liveAgoraMinutes', 'liveCloudflareMinutes', 'liveBuiltinWebrtcMinutes',
         'totalMinutes', 'partySessionsCount', 'liveSessionsCount',
         'updatedAt', 'updatedAtMs'
       ])
@@ -103,9 +103,11 @@ service cloud.firestore {
         && isNonNegativeNumberField(data, 'partyAudioMinutes')
         && isNonNegativeNumberField(data, 'partyAgoraMinutes')
         && isNonNegativeNumberField(data, 'partyCloudflareMinutes')
+        && isNonNegativeNumberField(data, 'partyBuiltinWebrtcMinutes')
         && isNonNegativeNumberField(data, 'liveVideoMinutes')
         && isNonNegativeNumberField(data, 'liveAgoraMinutes')
         && isNonNegativeNumberField(data, 'liveCloudflareMinutes')
+        && isNonNegativeNumberField(data, 'liveBuiltinWebrtcMinutes')
         && isNonNegativeNumberField(data, 'totalMinutes')
         && isNonNegativeNumberField(data, 'partySessionsCount')
         && isNonNegativeNumberField(data, 'liveSessionsCount')
@@ -2067,7 +2069,7 @@ service cloud.firestore {
           && (!('countryFlag' in data) || (data.countryFlag is string && data.countryFlag.size() <= 16))
           && (!('isVerified' in data) || data.isVerified is bool)
           && data.publishStreamId is string && data.publishStreamId.size() <= 64 && data.publishStreamId.matches('^[a-zA-Z0-9_\\-]+$')
-          && (!('rtcEngine' in data) || data.rtcEngine in ['agora', 'cloudflare_sfu'])
+          && (!('rtcEngine' in data) || data.rtcEngine in ['agora', 'cloudflare_sfu', 'builtin_webrtc'])
           && (!('sfuSessionId' in data) || (data.sfuSessionId is string && data.sfuSessionId.size() <= 256))
           && (!('agoraChannelName' in data) || (data.agoraChannelName is string && data.agoraChannelName.size() <= 96))
           && (!('publishedTracks' in data) || (data.publishedTracks is list && data.publishedTracks.size() <= 4))

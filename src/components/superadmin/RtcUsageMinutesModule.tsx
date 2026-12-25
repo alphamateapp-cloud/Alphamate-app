@@ -155,8 +155,16 @@ export const RtcUsageMinutesModule: React.FC<RtcUsageMinutesModuleProps> = ({
 
   const cloudflarePct = useMemo(() => {
     if (!statement || statement.totalMinutes <= 0) return 0;
-    return Math.max(0, 100 - agoraPct);
+    return Math.min(
+      Math.max(0, 100 - agoraPct),
+      Math.round((statement.totalCloudflareMinutes / statement.totalMinutes) * 100)
+    );
   }, [statement, agoraPct]);
+
+  const builtinPct = useMemo(() => {
+    if (!statement || statement.totalMinutes <= 0) return 0;
+    return Math.max(0, 100 - agoraPct - cloudflarePct);
+  }, [statement, agoraPct, cloudflarePct]);
 
   return (
     <div className="space-y-5">
@@ -173,7 +181,7 @@ export const RtcUsageMinutesModule: React.FC<RtcUsageMinutesModuleProps> = ({
                   RTC Minutes & Usage Accounting
                 </h2>
                 <p className="text-xs text-white/60">
-                  Unified Party Audio & Live Video participant-minute billing across Agora RTC & Cloudflare SFU
+                  Unified Party Audio & Live Video participant-minute billing across Agora RTC, Cloudflare SFU & Built-in WebRTC
                 </p>
               </div>
             </div>
@@ -419,7 +427,7 @@ export const RtcUsageMinutesModule: React.FC<RtcUsageMinutesModuleProps> = ({
         {/* Selected Range Totals Breakdown */}
         {statement && (
           <div className="space-y-3 pt-2">
-            <div className="grid grid-cols-2 sm:grid-cols-5 gap-2.5">
+            <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
               <div className="rounded-2xl bg-white/[0.04] border border-white/10 p-3">
                 <div className="text-[10px] font-bold uppercase text-white/55">Grand Total</div>
                 <div className="text-base font-black text-white mt-1">
@@ -438,7 +446,8 @@ export const RtcUsageMinutesModule: React.FC<RtcUsageMinutesModuleProps> = ({
                   {statement.partyAudioMinutes.toLocaleString(undefined, { maximumFractionDigits: 2 })} min
                 </div>
                 <div className="text-[10px] text-violet-200/70 mt-0.5">
-                  Agora {statement.partyAgoraMinutes.toFixed(1)} • CF {statement.partyCloudflareMinutes.toFixed(1)}
+                  A {statement.partyAgoraMinutes.toFixed(1)} • CF {statement.partyCloudflareMinutes.toFixed(1)} • WebRTC{' '}
+                  {statement.partyBuiltinWebrtcMinutes.toFixed(1)}
                 </div>
               </div>
 
@@ -450,7 +459,8 @@ export const RtcUsageMinutesModule: React.FC<RtcUsageMinutesModuleProps> = ({
                   {statement.liveVideoMinutes.toLocaleString(undefined, { maximumFractionDigits: 2 })} min
                 </div>
                 <div className="text-[10px] text-pink-200/70 mt-0.5">
-                  Agora {statement.liveAgoraMinutes.toFixed(1)} • CF {statement.liveCloudflareMinutes.toFixed(1)}
+                  A {statement.liveAgoraMinutes.toFixed(1)} • CF {statement.liveCloudflareMinutes.toFixed(1)} • WebRTC{' '}
+                  {statement.liveBuiltinWebrtcMinutes.toFixed(1)}
                 </div>
               </div>
 
@@ -473,16 +483,29 @@ export const RtcUsageMinutesModule: React.FC<RtcUsageMinutesModuleProps> = ({
                 </div>
                 <div className="text-[10px] text-orange-200/70 mt-0.5">{cloudflarePct}% of total</div>
               </div>
+
+              <div className="rounded-2xl bg-emerald-500/10 border border-emerald-400/25 p-3">
+                <div className="text-[10px] font-bold uppercase text-emerald-300 flex items-center gap-1">
+                  <Activity className="w-3 h-3" /> Built-in WebRTC
+                </div>
+                <div className="text-base font-black text-white mt-1">
+                  {statement.totalBuiltinWebrtcMinutes.toLocaleString(undefined, { maximumFractionDigits: 2 })} min
+                </div>
+                <div className="text-[10px] text-emerald-200/70 mt-0.5">{builtinPct}% (Zero Cost)</div>
+              </div>
             </div>
 
             {/* Visual Server Distribution Bar */}
             <div className="rounded-2xl bg-black/30 border border-white/10 p-3">
-              <div className="flex items-center justify-between text-[11px] mb-1.5">
+              <div className="flex flex-wrap items-center justify-between gap-2 text-[11px] mb-1.5">
                 <span className="font-bold text-cyan-300">
                   Agora RTC: {statement.totalAgoraMinutes.toFixed(1)} min ({agoraPct}%)
                 </span>
                 <span className="font-bold text-orange-300">
                   Cloudflare SFU: {statement.totalCloudflareMinutes.toFixed(1)} min ({cloudflarePct}%)
+                </span>
+                <span className="font-bold text-emerald-300">
+                  Built-in WebRTC: {statement.totalBuiltinWebrtcMinutes.toFixed(1)} min ({builtinPct}%)
                 </span>
               </div>
               <div className="w-full h-2.5 rounded-full bg-white/10 overflow-hidden flex">
@@ -493,6 +516,10 @@ export const RtcUsageMinutesModule: React.FC<RtcUsageMinutesModuleProps> = ({
                 <div
                   className="h-full bg-gradient-to-r from-orange-400 to-amber-500 transition-all duration-300"
                   style={{ width: `${cloudflarePct}%` }}
+                />
+                <div
+                  className="h-full bg-gradient-to-r from-emerald-400 to-teal-500 transition-all duration-300"
+                  style={{ width: `${builtinPct}%` }}
                 />
               </div>
             </div>
@@ -520,22 +547,24 @@ export const RtcUsageMinutesModule: React.FC<RtcUsageMinutesModuleProps> = ({
                   <th className="py-2.5 px-3">Live Video</th>
                   <th className="py-2.5 px-3">Agora RTC</th>
                   <th className="py-2.5 px-3">Cloudflare SFU</th>
+                  <th className="py-2.5 px-3">Built-in WebRTC</th>
                   <th className="py-2.5 px-3 text-right">Total Minutes</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/5 text-xs">
                 {!statement || statement.rows.length === 0 ? (
                   <tr>
-                    <td colSpan={6} className="py-8 px-4 text-center text-white/45">
+                    <td colSpan={7} className="py-8 px-4 text-center text-white/45">
                       <CheckCircle2 className="w-5 h-5 mx-auto mb-1.5 text-white/30" />
                       No RTC minutes recorded in this date range yet. Active Party Room & Live Stream minutes
-                      automatically accumulate every 60 seconds across Agora & Cloudflare SFU.
+                      automatically accumulate every 60 seconds across Agora, Cloudflare SFU & Built-in WebRTC.
                     </td>
                   </tr>
                 ) : (
                   statement.rows.map((row) => {
                     const rowAgora = row.partyAgoraMinutes + row.liveAgoraMinutes;
                     const rowCf = row.partyCloudflareMinutes + row.liveCloudflareMinutes;
+                    const rowBuiltin = row.partyBuiltinWebrtcMinutes + row.liveBuiltinWebrtcMinutes;
                     return (
                       <tr key={row.dateKey} className="hover:bg-white/[0.03] transition">
                         <td className="py-2.5 px-3 font-mono font-bold text-white whitespace-nowrap">
@@ -549,13 +578,15 @@ export const RtcUsageMinutesModule: React.FC<RtcUsageMinutesModuleProps> = ({
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           <div className="font-bold text-violet-200">{row.partyAudioMinutes.toFixed(2)} min</div>
                           <div className="text-[10px] text-white/45">
-                            A: {row.partyAgoraMinutes.toFixed(1)} | CF: {row.partyCloudflareMinutes.toFixed(1)}
+                            A: {row.partyAgoraMinutes.toFixed(1)} | CF: {row.partyCloudflareMinutes.toFixed(1)} | W:{' '}
+                            {row.partyBuiltinWebrtcMinutes.toFixed(1)}
                           </div>
                         </td>
                         <td className="py-2.5 px-3 whitespace-nowrap">
                           <div className="font-bold text-pink-200">{row.liveVideoMinutes.toFixed(2)} min</div>
                           <div className="text-[10px] text-white/45">
-                            A: {row.liveAgoraMinutes.toFixed(1)} | CF: {row.liveCloudflareMinutes.toFixed(1)}
+                            A: {row.liveAgoraMinutes.toFixed(1)} | CF: {row.liveCloudflareMinutes.toFixed(1)} | W:{' '}
+                            {row.liveBuiltinWebrtcMinutes.toFixed(1)}
                           </div>
                         </td>
                         <td className="py-2.5 px-3 font-semibold text-cyan-300 whitespace-nowrap">
@@ -563,6 +594,9 @@ export const RtcUsageMinutesModule: React.FC<RtcUsageMinutesModuleProps> = ({
                         </td>
                         <td className="py-2.5 px-3 font-semibold text-orange-300 whitespace-nowrap">
                           {rowCf.toFixed(2)} min
+                        </td>
+                        <td className="py-2.5 px-3 font-semibold text-emerald-300 whitespace-nowrap">
+                          {rowBuiltin.toFixed(2)} min
                         </td>
                         <td className="py-2.5 px-3 text-right font-black text-white whitespace-nowrap">
                           {row.totalMinutes.toFixed(2)} min

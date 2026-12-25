@@ -172,6 +172,51 @@ export interface RoomBatchSocketEvent {
   events: RoomSocketEvent[];
 }
 
+export interface WebRtcPeerInfo {
+  uid: string;
+  role: 'publisher' | 'subscriber';
+  mode: 'live' | 'party';
+  joinedAtMs?: number;
+}
+
+export type WebRtcSocketEvent =
+  | {
+      type: 'webrtc:peers';
+      channelId: string;
+      mode: 'live' | 'party';
+      peers: WebRtcPeerInfo[];
+      ts: number;
+    }
+  | {
+      type: 'webrtc:peer_joined';
+      channelId: string;
+      peer: WebRtcPeerInfo;
+      ts: number;
+    }
+  | {
+      type: 'webrtc:peer_role';
+      channelId: string;
+      uid: string;
+      role: 'publisher' | 'subscriber';
+      ts: number;
+    }
+  | {
+      type: 'webrtc:peer_left';
+      channelId: string;
+      uid: string;
+      ts: number;
+    }
+  | {
+      type: 'webrtc:signal';
+      channelId: string;
+      fromUserId: string;
+      signalType: 'offer' | 'answer' | 'ice' | 'media_state' | 'renegotiate';
+      sdp?: RTCSessionDescriptionInit;
+      candidate?: RTCIceCandidateInit;
+      meta?: Record<string, any>;
+      ts: number;
+    };
+
 function resolveBackendHttpBase(): string {
   const envUrl = ((import.meta as any).env?.VITE_RAILWAY_API_URL || '').trim();
   if (envUrl && !envUrl.includes('YOUR-RAILWAY-DOMAIN') && /^https?:\/\//i.test(envUrl)) {
@@ -243,6 +288,8 @@ class RealtimeSocketService {
   private rtcConfigListeners = new Set<(config: any) => void>();
   private roomListeners = new Map<string, Set<(event: RoomSocketEvent) => void>>();
   private roomBatchListeners = new Map<string, Set<(events: RoomSocketEvent[]) => void>>();
+  private webrtcListeners = new Map<string, Set<(event: WebRtcSocketEvent) => void>>();
+  private activeWebRtcChannels = new Map<string, { mode: 'live' | 'party'; role: 'publisher' | 'subscriber' }>();
 
   constructor() {
     this.bindNetworkRecoveryListeners();
@@ -413,6 +460,7 @@ class RealtimeSocketService {
   public disconnect(): void {
     this.manuallyDisconnected = true;
     this.activeJoinedRoom = null;
+    this.activeWebRtcChannels.clear();
     this.lastRoomSeqByKey.clear();
     this.pendingOutbox = [];
     this.clearTimers();
@@ -851,6 +899,17 @@ class RealtimeSocketService {
         partyRooms: Array.isArray(msg.partyRooms) ? msg.partyRooms : [],
       });
       this.flushOutbox();
+      // Automatically re-register any active Built-in WebRTC signaling channels after socket reconnect
+      if (this.activeWebRtcChannels.size > 0) {
+        this.activeWebRtcChannels.forEach((meta, channelId) => {
+          this.sendRaw({
+            type: 'webrtc:join',
+            channelId,
+            mode: meta.mode,
+            role: meta.role,
+          });
+        });
+      }
       this.emitConnectionChange('connected');
       return;
     }
@@ -888,6 +947,28 @@ class RealtimeSocketService {
           // ignore
         }
       });
+      return;
+    }
+
+    if (
+      msg.type === 'webrtc:peers' ||
+      msg.type === 'webrtc:peer_joined' ||
+      msg.type === 'webrtc:peer_role' ||
+      msg.type === 'webrtc:peer_left' ||
+      msg.type === 'webrtc:signal'
+    ) {
+      const channelId = typeof msg.channelId === 'string' ? msg.channelId : '';
+      if (!channelId) return;
+      const listeners = this.webrtcListeners.get(channelId);
+      if (listeners && listeners.size > 0) {
+        listeners.forEach((cb) => {
+          try {
+            cb(msg as WebRtcSocketEvent);
+          } catch {
+            // ignore listener error
+          }
+        });
+      }
       return;
     }
 
@@ -1105,6 +1186,86 @@ class RealtimeSocketService {
         current.delete(cb);
         if (current.size === 0) {
           this.roomBatchListeners.delete(key);
+        }
+      }
+    };
+  }
+
+  // ============================================================================
+  // BUILT-IN WEBRTC SIGNALING CHANNEL API (Zero-Cost Native P2P & Star Mesh)
+  // ============================================================================
+
+  public joinWebRtcChannel(
+    channelId: string,
+    mode: 'live' | 'party',
+    role: 'publisher' | 'subscriber'
+  ): void {
+    if (!channelId) return;
+    this.activeWebRtcChannels.set(channelId, { mode, role });
+    this.sendAuthed({
+      type: 'webrtc:join',
+      channelId,
+      mode,
+      role,
+    });
+  }
+
+  public updateWebRtcRole(channelId: string, role: 'publisher' | 'subscriber'): void {
+    if (!channelId) return;
+    const existing = this.activeWebRtcChannels.get(channelId);
+    if (existing) {
+      this.activeWebRtcChannels.set(channelId, { ...existing, role });
+    }
+    this.sendAuthed({
+      type: 'webrtc:role_update',
+      channelId,
+      role,
+    });
+  }
+
+  public leaveWebRtcChannel(channelId: string): void {
+    if (!channelId) return;
+    this.activeWebRtcChannels.delete(channelId);
+    if (this.ws && this.ws.readyState === WebSocket.OPEN && this.isAuthed) {
+      this.sendRaw({ type: 'webrtc:leave', channelId });
+    }
+  }
+
+  public sendWebRtcSignal(
+    channelId: string,
+    targetUserId: string,
+    signalType: 'offer' | 'answer' | 'ice' | 'media_state' | 'renegotiate',
+    payload?: {
+      sdp?: RTCSessionDescriptionInit;
+      candidate?: RTCIceCandidateInit;
+      meta?: Record<string, any>;
+    }
+  ): void {
+    if (!channelId || !targetUserId) return;
+    this.sendAuthed({
+      type: 'webrtc:signal',
+      channelId,
+      targetUserId,
+      signalType,
+      ...(payload?.sdp ? { sdp: payload.sdp } : {}),
+      ...(payload?.candidate ? { candidate: payload.candidate } : {}),
+      ...(payload?.meta ? { meta: payload.meta } : {}),
+    });
+  }
+
+  public onWebRtcEvent(channelId: string, cb: (event: WebRtcSocketEvent) => void): () => void {
+    let set = this.webrtcListeners.get(channelId);
+    if (!set) {
+      set = new Set();
+      this.webrtcListeners.set(channelId, set);
+    }
+    set.add(cb);
+    return () => {
+      const current = this.webrtcListeners.get(channelId);
+      if (current) {
+        current.delete(cb);
+        if (current.size === 0) {
+          this.webrtcListeners.delete(channelId);
         }
       }
     };

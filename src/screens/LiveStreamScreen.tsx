@@ -1403,6 +1403,8 @@ export const LiveStreamScreen: React.FC = () => {
     String(activeStream?.sfuSessionId || '').startsWith('agora:')
   ) {
     resolvedHostRtcEngineRef.current = 'agora';
+  } else if (String(activeStream?.sfuSessionId || '').startsWith('builtin_webrtc:')) {
+    resolvedHostRtcEngineRef.current = 'builtin_webrtc';
   }
   // Removed full-stream reconnect switcher refs — PK host support switching now happens seamlessly in-place!
 
@@ -3563,18 +3565,27 @@ export const LiveStreamScreen: React.FC = () => {
     subscribedPartnerSfuKeyRef.current = null;
 
     const subscribePartnerRtc = async (sfuSessionId: string, publishedTracks: any[], meta: any) => {
-      const inferredEngine =
-        meta?.rtcEngine === 'agora' || meta?.rtcEngine === 'cloudflare_sfu'
+      const inferredEngine: RtcEngineId =
+        meta?.rtcEngine === 'agora' ||
+        meta?.rtcEngine === 'cloudflare_sfu' ||
+        meta?.rtcEngine === 'builtin_webrtc'
           ? meta.rtcEngine
           : sfuSessionId.startsWith('agora:') || Boolean(meta?.agoraChannelName)
           ? 'agora'
+          : sfuSessionId.startsWith('builtin_webrtc:')
+          ? 'builtin_webrtc'
           : 'cloudflare_sfu';
       const effectiveSessionKey =
-        sfuSessionId || (meta?.agoraChannelName ? `agora:${meta.agoraChannelName}` : '');
+        sfuSessionId ||
+        (meta?.agoraChannelName
+          ? `agora:${meta.agoraChannelName}`
+          : inferredEngine === 'builtin_webrtc'
+          ? `builtin_webrtc:${partnerStreamId}`
+          : '');
       const key = `${inferredEngine}:${effectiveSessionKey}:${(publishedTracks || [])
         .map((t: any) => t.trackName)
         .join(',')}`;
-      if (!effectiveSessionKey && inferredEngine !== 'agora') return;
+      if (!effectiveSessionKey && inferredEngine !== 'agora' && inferredEngine !== 'builtin_webrtc') return;
       if (subscribedPartnerSfuKeyRef.current === key) return;
       subscribedPartnerSfuKeyRef.current = key;
 
@@ -3692,12 +3703,21 @@ export const LiveStreamScreen: React.FC = () => {
           data.rtcEngine === 'agora' ||
           Boolean(data.agoraChannelName) ||
           String(data.sfuSessionId || '').startsWith('agora:');
+        const hasBuiltin =
+          data.rtcEngine === 'builtin_webrtc' ||
+          String(data.sfuSessionId || '').startsWith('builtin_webrtc:');
         if (
           (data.sfuSessionId && Array.isArray(data.publishedTracks) && data.publishedTracks.length > 0) ||
-          hasAgora
+          hasAgora ||
+          hasBuiltin
         ) {
           void subscribePartnerRtc(
-            data.sfuSessionId || (data.agoraChannelName ? `agora:${data.agoraChannelName}` : ''),
+            data.sfuSessionId ||
+              (data.agoraChannelName
+                ? `agora:${data.agoraChannelName}`
+                : hasBuiltin
+                ? `builtin_webrtc:${partnerStreamId}`
+                : ''),
             Array.isArray(data.publishedTracks) ? data.publishedTracks : [],
             data
           );
@@ -4159,7 +4179,9 @@ export const LiveStreamScreen: React.FC = () => {
         guestRtcSignalCacheRef.current.set(targetUid, {
           ...prevCached,
           ...(sig.publishStreamId ? { publishStreamId: String(sig.publishStreamId) } : {}),
-          ...(sig.rtcEngine === 'agora' || sig.rtcEngine === 'cloudflare_sfu'
+          ...(sig.rtcEngine === 'agora' ||
+          sig.rtcEngine === 'cloudflare_sfu' ||
+          sig.rtcEngine === 'builtin_webrtc'
             ? { rtcEngine: sig.rtcEngine }
             : {}),
           ...(typeof sig.sfuSessionId === 'string' && sig.sfuSessionId
@@ -4181,7 +4203,9 @@ export const LiveStreamScreen: React.FC = () => {
             return {
               ...g,
               ...(sig.publishStreamId ? { publishStreamId: String(sig.publishStreamId) } : {}),
-              ...(sig.rtcEngine === 'agora' || sig.rtcEngine === 'cloudflare_sfu'
+              ...(sig.rtcEngine === 'agora' ||
+              sig.rtcEngine === 'cloudflare_sfu' ||
+              sig.rtcEngine === 'builtin_webrtc'
                 ? { rtcEngine: sig.rtcEngine }
                 : {}),
               ...(typeof sig.sfuSessionId === 'string' && sig.sfuSessionId
@@ -4380,14 +4404,23 @@ export const LiveStreamScreen: React.FC = () => {
       let viewerRetryCount = 0;
 
       const attemptViewerSubscribe = async (sfuSessionId: string, publishedTracks: any[], meta?: any) => {
-        const inferredEngine =
+        const inferredEngine: RtcEngineId =
           meta?.rtcEngine === 'agora' ||
-          meta?.rtcEngine === 'cloudflare_sfu'
+          meta?.rtcEngine === 'cloudflare_sfu' ||
+          meta?.rtcEngine === 'builtin_webrtc'
             ? meta.rtcEngine
             : sfuSessionId.startsWith('agora:') || Boolean(meta?.agoraChannelName)
             ? 'agora'
+            : sfuSessionId.startsWith('builtin_webrtc:')
+            ? 'builtin_webrtc'
             : 'cloudflare_sfu';
-        const effectiveSessionKey = sfuSessionId || (meta?.agoraChannelName ? `agora:${meta.agoraChannelName}` : '');
+        const effectiveSessionKey =
+          sfuSessionId ||
+          (meta?.agoraChannelName
+            ? `agora:${meta.agoraChannelName}`
+            : inferredEngine === 'builtin_webrtc'
+            ? `builtin_webrtc:${activeStream.id}`
+            : '');
         const trackKey = `${inferredEngine}:${effectiveSessionKey}:${(publishedTracks || []).map((t) => t.trackName).join(',')}`;
         if (subscribedSfuKeyRef.current === trackKey) return;
         subscribedSfuKeyRef.current = trackKey;
@@ -4477,14 +4510,21 @@ export const LiveStreamScreen: React.FC = () => {
         }
       };
 
-      // Subscribe immediately if activeStream already carries SFU or Agora session metadata, and track Firestore updates
+      // Subscribe immediately if activeStream already carries SFU, Agora, or Built-in WebRTC session metadata
       if (
         (activeStream.sfuSessionId && activeStream.publishedTracks?.length) ||
         activeStream.rtcEngine === 'agora' ||
+        activeStream.rtcEngine === 'builtin_webrtc' ||
+        String(activeStream.sfuSessionId || '').startsWith('builtin_webrtc:') ||
         activeStream.agoraChannelName
       ) {
         attemptViewerSubscribe(
-          activeStream.sfuSessionId || (activeStream.agoraChannelName ? `agora:${activeStream.agoraChannelName}` : ''),
+          activeStream.sfuSessionId ||
+            (activeStream.agoraChannelName
+              ? `agora:${activeStream.agoraChannelName}`
+              : activeStream.rtcEngine === 'builtin_webrtc'
+              ? `builtin_webrtc:${activeStream.id}`
+              : ''),
           activeStream.publishedTracks || [],
           activeStream
         );
@@ -4520,17 +4560,26 @@ export const LiveStreamScreen: React.FC = () => {
         }
 
         const hasAgoraChannel = data.rtcEngine === 'agora' || Boolean(data.agoraChannelName) || String(data.sfuSessionId || '').startsWith('agora:');
+        const hasBuiltinChannel = data.rtcEngine === 'builtin_webrtc' || String(data.sfuSessionId || '').startsWith('builtin_webrtc:');
         if (hasAgoraChannel) {
           resolvedHostRtcEngineRef.current = 'agora';
+        } else if (hasBuiltinChannel) {
+          resolvedHostRtcEngineRef.current = 'builtin_webrtc';
         } else if (data.rtcEngine === 'cloudflare_sfu' || (data.sfuSessionId && !String(data.sfuSessionId).startsWith('agora:'))) {
           resolvedHostRtcEngineRef.current = 'cloudflare_sfu';
         }
         if (
           (data.sfuSessionId && Array.isArray(data.publishedTracks) && data.publishedTracks.length > 0) ||
-          hasAgoraChannel
+          hasAgoraChannel ||
+          hasBuiltinChannel
         ) {
           attemptViewerSubscribe(
-            data.sfuSessionId || (data.agoraChannelName ? `agora:${data.agoraChannelName}` : ''),
+            data.sfuSessionId ||
+              (data.agoraChannelName
+                ? `agora:${data.agoraChannelName}`
+                : hasBuiltinChannel
+                ? `builtin_webrtc:${activeStream.id}`
+                : ''),
             Array.isArray(data.publishedTracks) ? data.publishedTracks : [],
             data
           );
@@ -4550,12 +4599,19 @@ export const LiveStreamScreen: React.FC = () => {
           if (typeof item.isVideoOn === 'boolean') setIsRemoteVideoOn(item.isVideoOn);
           if (typeof item.isMicOn === 'boolean') setIsRemoteMicOn(item.isMicOn);
           const hasAgoraItem = item.rtcEngine === 'agora' || Boolean(item.agoraChannelName) || String(item.sfuSessionId || '').startsWith('agora:');
+          const hasBuiltinItem = item.rtcEngine === 'builtin_webrtc' || String(item.sfuSessionId || '').startsWith('builtin_webrtc:');
           if (
             (item.sfuSessionId && Array.isArray(item.publishedTracks) && item.publishedTracks.length > 0) ||
-            hasAgoraItem
+            hasAgoraItem ||
+            hasBuiltinItem
           ) {
             attemptViewerSubscribe(
-              item.sfuSessionId || (item.agoraChannelName ? `agora:${item.agoraChannelName}` : ''),
+              item.sfuSessionId ||
+                (item.agoraChannelName
+                  ? `agora:${item.agoraChannelName}`
+                  : hasBuiltinItem
+                  ? `builtin_webrtc:${activeStream.id}`
+                  : ''),
               Array.isArray(item.publishedTracks) ? item.publishedTracks : [],
               item
             );
@@ -4602,7 +4658,7 @@ export const LiveStreamScreen: React.FC = () => {
         sfuSessionId: string,
         publishedTracks: any[],
         stream: MediaStream,
-        rtcEngine: 'agora' | 'cloudflare_sfu' = 'cloudflare_sfu',
+        rtcEngine: RtcEngineId = 'builtin_webrtc',
         agoraChannelName?: string
       ) => {
         const key = `${rtcEngine}:${sfuSessionId}:${publishedTracks.map((t) => t.trackName).join(',')}`;

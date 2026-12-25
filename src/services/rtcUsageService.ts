@@ -21,9 +21,11 @@ export interface RtcUsageDailyRecord {
   partyAudioMinutes: number;
   partyAgoraMinutes: number;
   partyCloudflareMinutes: number;
+  partyBuiltinWebrtcMinutes: number;
   liveVideoMinutes: number;
   liveAgoraMinutes: number;
   liveCloudflareMinutes: number;
+  liveBuiltinWebrtcMinutes: number;
   totalMinutes: number;
   partySessionsCount: number;
   liveSessionsCount: number;
@@ -37,11 +39,14 @@ export interface RtcUsageSummaryTotals {
   partyAudioMinutes: number;
   partyAgoraMinutes: number;
   partyCloudflareMinutes: number;
+  partyBuiltinWebrtcMinutes: number;
   liveVideoMinutes: number;
   liveAgoraMinutes: number;
   liveCloudflareMinutes: number;
+  liveBuiltinWebrtcMinutes: number;
   totalAgoraMinutes: number;
   totalCloudflareMinutes: number;
+  totalBuiltinWebrtcMinutes: number;
   totalMinutes: number;
   partySessionsCount: number;
   liveSessionsCount: number;
@@ -118,9 +123,11 @@ export function createEmptyDailyRecord(dateKey: string): RtcUsageDailyRecord {
     partyAudioMinutes: 0,
     partyAgoraMinutes: 0,
     partyCloudflareMinutes: 0,
+    partyBuiltinWebrtcMinutes: 0,
     liveVideoMinutes: 0,
     liveAgoraMinutes: 0,
     liveCloudflareMinutes: 0,
+    liveBuiltinWebrtcMinutes: 0,
     totalMinutes: 0,
     partySessionsCount: 0,
     liveSessionsCount: 0,
@@ -133,13 +140,15 @@ function normalizeDailyDoc(raw: Record<string, any>, fallbackDateKey: string): R
   const dateKey = isValidDateKey(String(raw?.dateKey || '')) ? String(raw.dateKey) : fallbackDateKey;
   const partyAgora = roundMinutes(Number(raw?.partyAgoraMinutes ?? 0));
   const partyCf = roundMinutes(Number(raw?.partyCloudflareMinutes ?? 0));
+  const partyBuiltin = roundMinutes(Number(raw?.partyBuiltinWebrtcMinutes ?? 0));
   const partyAudio = roundMinutes(
-    Math.max(Number(raw?.partyAudioMinutes ?? 0), partyAgora + partyCf)
+    Math.max(Number(raw?.partyAudioMinutes ?? 0), partyAgora + partyCf + partyBuiltin)
   );
   const liveAgora = roundMinutes(Number(raw?.liveAgoraMinutes ?? 0));
   const liveCf = roundMinutes(Number(raw?.liveCloudflareMinutes ?? 0));
+  const liveBuiltin = roundMinutes(Number(raw?.liveBuiltinWebrtcMinutes ?? 0));
   const liveVideo = roundMinutes(
-    Math.max(Number(raw?.liveVideoMinutes ?? 0), liveAgora + liveCf)
+    Math.max(Number(raw?.liveVideoMinutes ?? 0), liveAgora + liveCf + liveBuiltin)
   );
   const totalMinutes = roundMinutes(Math.max(Number(raw?.totalMinutes ?? 0), partyAudio + liveVideo));
 
@@ -149,9 +158,11 @@ function normalizeDailyDoc(raw: Record<string, any>, fallbackDateKey: string): R
     partyAudioMinutes: partyAudio,
     partyAgoraMinutes: partyAgora,
     partyCloudflareMinutes: partyCf,
+    partyBuiltinWebrtcMinutes: partyBuiltin,
     liveVideoMinutes: liveVideo,
     liveAgoraMinutes: liveAgora,
     liveCloudflareMinutes: liveCf,
+    liveBuiltinWebrtcMinutes: liveBuiltin,
     totalMinutes,
     partySessionsCount: Math.max(0, Math.floor(Number(raw?.partySessionsCount ?? 0))),
     liveSessionsCount: Math.max(0, Math.floor(Number(raw?.liveSessionsCount ?? 0))),
@@ -168,9 +179,11 @@ export function summarizeRtcUsageRows(
   let partyAudioMinutes = 0;
   let partyAgoraMinutes = 0;
   let partyCloudflareMinutes = 0;
+  let partyBuiltinWebrtcMinutes = 0;
   let liveVideoMinutes = 0;
   let liveAgoraMinutes = 0;
   let liveCloudflareMinutes = 0;
+  let liveBuiltinWebrtcMinutes = 0;
   let partySessionsCount = 0;
   let liveSessionsCount = 0;
   let daysWithActivity = 0;
@@ -179,9 +192,11 @@ export function summarizeRtcUsageRows(
     partyAudioMinutes += row.partyAudioMinutes;
     partyAgoraMinutes += row.partyAgoraMinutes;
     partyCloudflareMinutes += row.partyCloudflareMinutes;
+    partyBuiltinWebrtcMinutes += row.partyBuiltinWebrtcMinutes || 0;
     liveVideoMinutes += row.liveVideoMinutes;
     liveAgoraMinutes += row.liveAgoraMinutes;
     liveCloudflareMinutes += row.liveCloudflareMinutes;
+    liveBuiltinWebrtcMinutes += row.liveBuiltinWebrtcMinutes || 0;
     partySessionsCount += row.partySessionsCount;
     liveSessionsCount += row.liveSessionsCount;
     if (row.totalMinutes > 0 || row.partySessionsCount > 0 || row.liveSessionsCount > 0) {
@@ -197,11 +212,14 @@ export function summarizeRtcUsageRows(
     partyAudioMinutes: roundMinutes(partyAudioMinutes),
     partyAgoraMinutes: roundMinutes(partyAgoraMinutes),
     partyCloudflareMinutes: roundMinutes(partyCloudflareMinutes),
+    partyBuiltinWebrtcMinutes: roundMinutes(partyBuiltinWebrtcMinutes),
     liveVideoMinutes: roundMinutes(liveVideoMinutes),
     liveAgoraMinutes: roundMinutes(liveAgoraMinutes),
     liveCloudflareMinutes: roundMinutes(liveCloudflareMinutes),
+    liveBuiltinWebrtcMinutes: roundMinutes(liveBuiltinWebrtcMinutes),
     totalAgoraMinutes: roundMinutes(partyAgoraMinutes + liveAgoraMinutes),
     totalCloudflareMinutes: roundMinutes(partyCloudflareMinutes + liveCloudflareMinutes),
+    totalBuiltinWebrtcMinutes: roundMinutes(partyBuiltinWebrtcMinutes + liveBuiltinWebrtcMinutes),
     totalMinutes: roundMinutes(partyAudioMinutes + liveVideoMinutes),
     partySessionsCount,
     liveSessionsCount,
@@ -246,6 +264,8 @@ export async function recordRtcUsageDelta(params: {
       payload.partyAudioMinutes = increment(clampedMinutes);
       if (params.engine === 'agora') {
         payload.partyAgoraMinutes = increment(clampedMinutes);
+      } else if (params.engine === 'builtin_webrtc') {
+        payload.partyBuiltinWebrtcMinutes = increment(clampedMinutes);
       } else {
         payload.partyCloudflareMinutes = increment(clampedMinutes);
       }
@@ -253,6 +273,8 @@ export async function recordRtcUsageDelta(params: {
       payload.liveVideoMinutes = increment(clampedMinutes);
       if (params.engine === 'agora') {
         payload.liveAgoraMinutes = increment(clampedMinutes);
+      } else if (params.engine === 'builtin_webrtc') {
+        payload.liveBuiltinWebrtcMinutes = increment(clampedMinutes);
       } else {
         payload.liveCloudflareMinutes = increment(clampedMinutes);
       }
@@ -523,11 +545,14 @@ export function buildRtcUsageStatementCsv(summary: RtcUsageSummaryTotals): strin
     'Party Audio Total (min)',
     'Party Agora (min)',
     'Party Cloudflare SFU (min)',
+    'Party Built-in WebRTC (min)',
     'Live Video Total (min)',
     'Live Agora (min)',
     'Live Cloudflare SFU (min)',
+    'Live Built-in WebRTC (min)',
     'Total Agora (min)',
     'Total Cloudflare SFU (min)',
+    'Total Built-in WebRTC (min)',
     'Grand Total (min)',
     'Party Sessions',
     'Live Sessions',
@@ -541,11 +566,14 @@ export function buildRtcUsageStatementCsv(summary: RtcUsageSummaryTotals): strin
         row.partyAudioMinutes.toFixed(2),
         row.partyAgoraMinutes.toFixed(2),
         row.partyCloudflareMinutes.toFixed(2),
+        (row.partyBuiltinWebrtcMinutes || 0).toFixed(2),
         row.liveVideoMinutes.toFixed(2),
         row.liveAgoraMinutes.toFixed(2),
         row.liveCloudflareMinutes.toFixed(2),
+        (row.liveBuiltinWebrtcMinutes || 0).toFixed(2),
         (row.partyAgoraMinutes + row.liveAgoraMinutes).toFixed(2),
         (row.partyCloudflareMinutes + row.liveCloudflareMinutes).toFixed(2),
+        ((row.partyBuiltinWebrtcMinutes || 0) + (row.liveBuiltinWebrtcMinutes || 0)).toFixed(2),
         row.totalMinutes.toFixed(2),
         row.partySessionsCount,
         row.liveSessionsCount,
@@ -561,11 +589,14 @@ export function buildRtcUsageStatementCsv(summary: RtcUsageSummaryTotals): strin
       summary.partyAudioMinutes.toFixed(2),
       summary.partyAgoraMinutes.toFixed(2),
       summary.partyCloudflareMinutes.toFixed(2),
+      (summary.partyBuiltinWebrtcMinutes || 0).toFixed(2),
       summary.liveVideoMinutes.toFixed(2),
       summary.liveAgoraMinutes.toFixed(2),
       summary.liveCloudflareMinutes.toFixed(2),
+      (summary.liveBuiltinWebrtcMinutes || 0).toFixed(2),
       summary.totalAgoraMinutes.toFixed(2),
       summary.totalCloudflareMinutes.toFixed(2),
+      (summary.totalBuiltinWebrtcMinutes || 0).toFixed(2),
       summary.totalMinutes.toFixed(2),
       summary.partySessionsCount,
       summary.liveSessionsCount,

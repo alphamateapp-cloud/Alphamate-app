@@ -1,5 +1,6 @@
 import { agoraPartyEngine, type PartyCallbacks, type PartyProfile } from './agoraPartyEngine';
 import { p2pStreamingEngine } from './webrtcService';
+import { builtinWebRtcEngine } from './builtinWebRtcEngine';
 import { rtcEngineManager } from './rtcEngineManager';
 import { rtcUsageTracker } from './rtcUsageService';
 import type { VoiceFilterPresetId } from './audioFilter';
@@ -42,6 +43,9 @@ class PartyRtcRouter {
     agoraPartyEngine.subscribeAudioTracks(() => {
       this.notifyAudioTrackListeners();
     });
+    builtinWebRtcEngine.subscribeAudioTracks(() => {
+      this.notifyAudioTrackListeners();
+    });
   }
 
   private notifyAudioTrackListeners(): void {
@@ -80,31 +84,42 @@ class PartyRtcRouter {
     }
   }
 
-  private startSfuAuxiliaryBridges(roomId: string): void {
+  private startWebRtcAuxiliaryBridges(roomId: string, engine: 'cloudflare_sfu' | 'builtin_webrtc'): void {
     this.clearSfuTimers();
     this.sfuSpeakingTimer = setInterval(async () => {
-      if (this.currentRoomId !== roomId || this.activeEngineByRoom.get(roomId) !== 'cloudflare_sfu') {
+      if (this.currentRoomId !== roomId || this.activeEngineByRoom.get(roomId) !== engine) {
         return;
       }
       try {
-        const localVol = this.sfuMuted || !this.sfuCanPublish ? 0 : p2pStreamingEngine.getSpeakingVolume();
+        const localVol =
+          this.sfuMuted || !this.sfuCanPublish
+            ? 0
+            : engine === 'builtin_webrtc'
+            ? builtinWebRtcEngine.getPartySpeakingVolume(roomId)
+            : p2pStreamingEngine.getSpeakingVolume();
         const localSpeaking = !this.sfuMuted && this.sfuCanPublish && localVol >= 14;
-        const remoteSpeaking = await p2pStreamingEngine.getPartyRemoteAudioActivity(roomId);
+        const remoteSpeaking =
+          engine === 'builtin_webrtc'
+            ? await builtinWebRtcEngine.getPartyRemoteAudioActivity(roomId)
+            : await p2pStreamingEngine.getPartyRemoteAudioActivity(roomId);
         this.sfuCallbacks.onSpeakingChange?.(localSpeaking, remoteSpeaking);
       } catch {
         // ignore transient audio polling issues
       }
     }, 350);
 
-    const sampleSfuStats = async () => {
-      if (this.currentRoomId !== roomId || this.activeEngineByRoom.get(roomId) !== 'cloudflare_sfu') {
+    const sampleStats = async () => {
+      if (this.currentRoomId !== roomId || this.activeEngineByRoom.get(roomId) !== engine) {
         return;
       }
       try {
-        const stats = await p2pStreamingEngine.getPartyNetworkLatencyStats(roomId);
+        const stats =
+          engine === 'builtin_webrtc'
+            ? await builtinWebRtcEngine.getPartyNetworkLatencyStats(roomId)
+            : await p2pStreamingEngine.getPartyNetworkLatencyStats(roomId);
         this.sfuLatencyByRoom.set(roomId, { ...stats, updatedAtMs: Date.now() });
         rtcEngineManager.reportTelemetry({
-          engine: 'cloudflare_sfu',
+          engine,
           sessionType: 'party',
           event: 'stats',
           roomId,
@@ -117,9 +132,9 @@ class PartyRtcRouter {
       }
     };
 
-    void sampleSfuStats();
+    void sampleStats();
     this.sfuStatsTimer = setInterval(() => {
-      void sampleSfuStats();
+      void sampleStats();
     }, 10_000);
   }
 
@@ -155,10 +170,13 @@ class PartyRtcRouter {
     listenOnly: boolean,
     options: PartyRouterStartOptions
   ): Promise<void> {
-    // Enforce strict mutual exclusion: stop the OTHER engine first so mic/audio never duplicates
+    // Enforce strict mutual exclusion: stop OTHER engines first so mic/audio never duplicates
     if (engine === 'agora') {
       this.clearSfuTimers();
-      await p2pStreamingEngine.stopPartyVoice(roomId).catch(() => {});
+      await Promise.all([
+        p2pStreamingEngine.stopPartyVoice(roomId).catch(() => {}),
+        builtinWebRtcEngine.stopPartyVoice(roomId).catch(() => {}),
+      ]);
       this.activeEngineByRoom.set(roomId, 'agora');
       this.currentRoomId = roomId;
 
@@ -193,8 +211,60 @@ class PartyRtcRouter {
       return;
     }
 
+    if (engine === 'builtin_webrtc') {
+      await Promise.all([
+        agoraPartyEngine.stopPartyVoice(roomId, true).catch(() => {}),
+        p2pStreamingEngine.stopPartyVoice(roomId).catch(() => {}),
+      ]);
+      this.activeEngineByRoom.set(roomId, 'builtin_webrtc');
+      this.currentRoomId = roomId;
+      this.sfuCallbacks = options;
+      this.sfuCanPublish = !listenOnly;
+      this.sfuMuted = isMuted || listenOnly;
+
+      await builtinWebRtcEngine.startPartyVoice(roomId, userId, isMuted, listenOnly, {
+        ...options,
+        onConnectionStateChange: (state) => {
+          if (state === 'connected') {
+            rtcUsageTracker.startSession(`party:${roomId}`, 'party_audio', 'builtin_webrtc');
+            rtcEngineManager.reportTelemetry({
+              engine: 'builtin_webrtc',
+              sessionType: 'party',
+              event: 'connect_success',
+              roomId,
+            });
+          } else if (state === 'failed' || state === 'disconnected') {
+            rtcUsageTracker.stopSession(`party:${roomId}`);
+            if (state === 'failed') {
+              rtcEngineManager.reportTelemetry({
+                engine: 'builtin_webrtc',
+                sessionType: 'party',
+                event: 'connect_fail',
+                roomId,
+                errorCode: 'BUILTIN_WEBRTC_PARTY_FAILED',
+                errorMessage: 'Built-in WebRTC Party voice connection failed',
+              });
+            }
+          }
+          options.onConnectionStateChange?.(state);
+        },
+        onParticipantsChange: (participants) => {
+          options.onParticipantsChange?.(participants);
+          this.notifyAudioTrackListeners();
+        },
+      });
+
+      rtcUsageTracker.startSession(`party:${roomId}`, 'party_audio', 'builtin_webrtc');
+      this.startWebRtcAuxiliaryBridges(roomId, 'builtin_webrtc');
+      this.notifyAudioTrackListeners();
+      return;
+    }
+
     // Cloudflare SFU Party Voice
-    await agoraPartyEngine.stopPartyVoice(roomId, true).catch(() => {});
+    await Promise.all([
+      agoraPartyEngine.stopPartyVoice(roomId, true).catch(() => {}),
+      builtinWebRtcEngine.stopPartyVoice(roomId).catch(() => {}),
+    ]);
     this.activeEngineByRoom.set(roomId, 'cloudflare_sfu');
     this.currentRoomId = roomId;
     this.sfuCallbacks = options;
@@ -246,7 +316,7 @@ class PartyRtcRouter {
     });
 
     rtcUsageTracker.startSession(`party:${roomId}`, 'party_audio', 'cloudflare_sfu');
-    this.startSfuAuxiliaryBridges(roomId);
+    this.startWebRtcAuxiliaryBridges(roomId, 'cloudflare_sfu');
     this.notifyAudioTrackListeners();
   }
 
@@ -304,6 +374,12 @@ class PartyRtcRouter {
     profile?: PartyProfile
   ): Promise<void> {
     const engine = this.getActiveEngine(roomId);
+    if (engine === 'builtin_webrtc') {
+      this.sfuCanPublish = canSpeak;
+      this.sfuMuted = !canSpeak || muted;
+      await builtinWebRtcEngine.setPartySpeakingMode(roomId, userId, canSpeak, muted);
+      return;
+    }
     if (engine === 'cloudflare_sfu') {
       this.sfuCanPublish = canSpeak;
       this.sfuMuted = !canSpeak || muted;
@@ -352,14 +428,18 @@ class PartyRtcRouter {
     if ((!activeEngine || activeEngine === 'cloudflare_sfu' || force) && targetRoomId) {
       tasks.push(p2pStreamingEngine.stopPartyVoice(targetRoomId).catch(() => {}));
     }
+    if (!activeEngine || activeEngine === 'builtin_webrtc' || force) {
+      tasks.push(builtinWebRtcEngine.stopPartyVoice(targetRoomId).catch(() => {}));
+    }
     await Promise.all(tasks);
     this.notifyAudioTrackListeners();
   }
 
   public setSpeaker(enabled: boolean) {
     this.sfuSpeakerEnabled = Boolean(enabled);
-    if (this.currentRoomId && this.activeEngineByRoom.get(this.currentRoomId) === 'cloudflare_sfu') {
-      // Mute/unmute rendered Cloudflare SFU remote audio elements on speaker toggle
+    const active = this.currentRoomId ? this.activeEngineByRoom.get(this.currentRoomId) : undefined;
+    if (active === 'cloudflare_sfu' || active === 'builtin_webrtc') {
+      // Mute/unmute rendered WebRTC remote audio elements on speaker toggle
       if (typeof document !== 'undefined') {
         document.querySelectorAll<HTMLAudioElement>('audio[data-party-sfu="true"]').forEach((el) => {
           try {
@@ -375,7 +455,13 @@ class PartyRtcRouter {
   }
 
   public toggleMicrophone(enabled: boolean) {
-    if (this.currentRoomId && this.activeEngineByRoom.get(this.currentRoomId) === 'cloudflare_sfu') {
+    const active = this.currentRoomId ? this.activeEngineByRoom.get(this.currentRoomId) : undefined;
+    if (active === 'builtin_webrtc' && this.currentRoomId) {
+      const res = builtinWebRtcEngine.togglePartyMicrophone(this.currentRoomId, enabled && this.sfuCanPublish);
+      this.sfuMuted = res.muted;
+      return Promise.resolve(res);
+    }
+    if (active === 'cloudflare_sfu') {
       this.sfuMuted = !enabled || !this.sfuCanPublish;
       p2pStreamingEngine.toggleMicrophone(enabled && this.sfuCanPublish);
       return Promise.resolve({ muted: this.sfuMuted });
@@ -384,7 +470,8 @@ class PartyRtcRouter {
   }
 
   public resumeAudioPlayback(): void {
-    if (this.currentRoomId && this.activeEngineByRoom.get(this.currentRoomId) === 'cloudflare_sfu') {
+    const active = this.currentRoomId ? this.activeEngineByRoom.get(this.currentRoomId) : undefined;
+    if (active === 'cloudflare_sfu' || active === 'builtin_webrtc') {
       if (typeof document !== 'undefined') {
         document.querySelectorAll<HTMLAudioElement>('audio[data-party-sfu="true"]').forEach((el) => {
           try {
@@ -401,7 +488,13 @@ class PartyRtcRouter {
   }
 
   public async handleForegroundResume(roomId: string, reason = 'Returned to foreground'): Promise<void> {
-    if (this.activeEngineByRoom.get(roomId) === 'cloudflare_sfu') {
+    const active = this.activeEngineByRoom.get(roomId);
+    if (active === 'builtin_webrtc') {
+      this.resumeAudioPlayback();
+      await builtinWebRtcEngine.recoverPartyConnection(roomId).catch(() => {});
+      return;
+    }
+    if (active === 'cloudflare_sfu') {
       this.resumeAudioPlayback();
       return;
     }
@@ -409,7 +502,13 @@ class PartyRtcRouter {
   }
 
   public recoverConnectionIfNeeded(roomId: string, reason = 'Network recovery'): void {
-    if (this.activeEngineByRoom.get(roomId) === 'cloudflare_sfu') {
+    const active = this.activeEngineByRoom.get(roomId);
+    if (active === 'builtin_webrtc') {
+      this.resumeAudioPlayback();
+      void builtinWebRtcEngine.recoverPartyConnection(roomId).catch(() => {});
+      return;
+    }
+    if (active === 'cloudflare_sfu') {
       this.resumeAudioPlayback();
       return;
     }
@@ -417,21 +516,27 @@ class PartyRtcRouter {
   }
 
   public updateSessionMeta(meta: { roomTitle?: string; isHost?: boolean; active?: boolean }): void {
-    if (this.currentRoomId && this.activeEngineByRoom.get(this.currentRoomId) === 'cloudflare_sfu') {
+    const active = this.currentRoomId ? this.activeEngineByRoom.get(this.currentRoomId) : undefined;
+    if (active === 'cloudflare_sfu' || active === 'builtin_webrtc') {
       return;
     }
     agoraPartyEngine.updateSessionMeta(meta);
   }
 
   public syncRoomParticipants(roomId: string, profiles: PartyProfile[]): void {
-    if (this.activeEngineByRoom.get(roomId) === 'cloudflare_sfu') {
+    const active = this.activeEngineByRoom.get(roomId);
+    if (active === 'cloudflare_sfu' || active === 'builtin_webrtc') {
       return;
     }
     agoraPartyEngine.syncRoomParticipants(roomId, profiles);
   }
 
   public updatePartySpeakingIndicator(roomId: string, speaking: boolean): void {
-    if (this.activeEngineByRoom.get(roomId) === 'cloudflare_sfu') {
+    const active = this.activeEngineByRoom.get(roomId);
+    if (active === 'builtin_webrtc') {
+      return;
+    }
+    if (active === 'cloudflare_sfu') {
       p2pStreamingEngine.updatePartySpeakingIndicator(roomId, speaking);
       return;
     }
@@ -439,21 +544,35 @@ class PartyRtcRouter {
   }
 
   public getSpeakingVolume(): number {
-    if (this.currentRoomId && this.activeEngineByRoom.get(this.currentRoomId) === 'cloudflare_sfu') {
+    const active = this.currentRoomId ? this.activeEngineByRoom.get(this.currentRoomId) : undefined;
+    if (active === 'builtin_webrtc') {
+      return this.sfuMuted || !this.sfuCanPublish
+        ? 0
+        : builtinWebRtcEngine.getPartySpeakingVolume(this.currentRoomId);
+    }
+    if (active === 'cloudflare_sfu') {
       return this.sfuMuted || !this.sfuCanPublish ? 0 : p2pStreamingEngine.getSpeakingVolume();
     }
     return agoraPartyEngine.getSpeakingVolume();
   }
 
   public getActivePartyRemoteStreams(roomId: string): Array<{ peerId: string; stream: MediaStream }> {
-    if (this.activeEngineByRoom.get(roomId) === 'cloudflare_sfu') {
+    const active = this.activeEngineByRoom.get(roomId);
+    if (active === 'builtin_webrtc') {
+      return builtinWebRtcEngine.getActivePartyRemoteStreams(roomId);
+    }
+    if (active === 'cloudflare_sfu') {
       return p2pStreamingEngine.getActivePartyRemoteStreams(roomId);
     }
     return agoraPartyEngine.getActivePartyRemoteStreams(roomId);
   }
 
   public async getPartyRemoteAudioActivity(roomId: string): Promise<Set<string>> {
-    if (this.activeEngineByRoom.get(roomId) === 'cloudflare_sfu') {
+    const active = this.activeEngineByRoom.get(roomId);
+    if (active === 'builtin_webrtc') {
+      return builtinWebRtcEngine.getPartyRemoteAudioActivity(roomId);
+    }
+    if (active === 'cloudflare_sfu') {
       return p2pStreamingEngine.getPartyRemoteAudioActivity(roomId);
     }
     return agoraPartyEngine.getPartyRemoteAudioActivity(roomId);
@@ -462,7 +581,11 @@ class PartyRtcRouter {
   public getVisualizerAudioTracks(
     roomId: string
   ): Array<{ id: string; track: MediaStreamTrack; kind: 'local' | 'remote' }> {
-    if (this.activeEngineByRoom.get(roomId) === 'cloudflare_sfu') {
+    const active = this.activeEngineByRoom.get(roomId);
+    if (active === 'builtin_webrtc') {
+      return builtinWebRtcEngine.getVisualizerAudioTracks(roomId);
+    }
+    if (active === 'cloudflare_sfu') {
       const tracks: Array<{ id: string; track: MediaStreamTrack; kind: 'local' | 'remote' }> = [];
       const remoteStreams = p2pStreamingEngine.getActivePartyRemoteStreams(roomId);
       for (const item of remoteStreams) {
@@ -478,7 +601,8 @@ class PartyRtcRouter {
   }
 
   public getAudioEnergySnapshot(roomId: string) {
-    if (this.activeEngineByRoom.get(roomId) === 'cloudflare_sfu') {
+    const active = this.activeEngineByRoom.get(roomId);
+    if (active === 'cloudflare_sfu' || active === 'builtin_webrtc') {
       const vol = this.getSpeakingVolume();
       const norm = Math.min(1, Math.max(0, vol / 100));
       return {
@@ -491,7 +615,8 @@ class PartyRtcRouter {
   }
 
   public getNetworkLatencyStats(roomId: string) {
-    if (this.activeEngineByRoom.get(roomId) === 'cloudflare_sfu') {
+    const active = this.activeEngineByRoom.get(roomId);
+    if (active === 'cloudflare_sfu' || active === 'builtin_webrtc') {
       const cached = this.sfuLatencyByRoom.get(roomId);
       const rtt = cached?.rttMs ?? null;
       const loss = cached?.packetLossPct ?? null;
@@ -518,7 +643,11 @@ class PartyRtcRouter {
     roomId: string,
     preset: VoiceFilterPresetId
   ): Promise<VoiceFilterPresetId> {
-    if (this.activeEngineByRoom.get(roomId) === 'cloudflare_sfu') {
+    const active = this.activeEngineByRoom.get(roomId);
+    if (active === 'builtin_webrtc') {
+      return builtinWebRtcEngine.setPartyVoiceFilter(roomId, preset);
+    }
+    if (active === 'cloudflare_sfu') {
       return p2pStreamingEngine.setPartyVoiceFilter(roomId, preset);
     }
     return agoraPartyEngine.setPartyVoiceFilter(roomId, preset);

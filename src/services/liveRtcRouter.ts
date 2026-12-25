@@ -1,5 +1,6 @@
 import { p2pStreamingEngine, type ConnectionState, type BroadcastState } from './webrtcService';
 import { agoraLiveEngine } from './agoraLiveEngine';
+import { builtinWebRtcEngine } from './builtinWebRtcEngine';
 import { rtcEngineManager } from './rtcEngineManager';
 import { rtcUsageTracker } from './rtcUsageService';
 import type { RtcEngineId } from '../types';
@@ -50,8 +51,17 @@ class LiveRtcRouter {
   public getViewerEngine(streamId: string, hintedEngine?: RtcEngineId, sfuSessionId?: string): RtcEngineId {
     const existing = this.viewerEngineByStream.get(streamId);
     if (existing) return existing;
-    if (hintedEngine === 'agora' || hintedEngine === 'cloudflare_sfu') return hintedEngine;
-    if (typeof sfuSessionId === 'string' && sfuSessionId.startsWith('agora:')) return 'agora';
+    if (
+      hintedEngine === 'agora' ||
+      hintedEngine === 'cloudflare_sfu' ||
+      hintedEngine === 'builtin_webrtc'
+    ) {
+      return hintedEngine;
+    }
+    if (typeof sfuSessionId === 'string') {
+      if (sfuSessionId.startsWith('agora:')) return 'agora';
+      if (sfuSessionId.startsWith('builtin_webrtc:')) return 'builtin_webrtc';
+    }
     return 'cloudflare_sfu';
   }
 
@@ -63,19 +73,22 @@ class LiveRtcRouter {
     }
   }
 
-  private startSfuHostStatsTelemetry(streamId: string): void {
+  private startHostStatsTelemetry(streamId: string, engine: 'cloudflare_sfu' | 'builtin_webrtc'): void {
     this.clearSfuStatsTimer(streamId);
     const timer = setInterval(async () => {
-      if (this.hostEngineByStream.get(streamId) !== 'cloudflare_sfu') {
+      if (this.hostEngineByStream.get(streamId) !== engine) {
         this.clearSfuStatsTimer(streamId);
         return;
       }
       try {
-        const stats = await p2pStreamingEngine.getHostNetworkLatencyStats(streamId);
+        const stats =
+          engine === 'builtin_webrtc'
+            ? await builtinWebRtcEngine.getHostNetworkLatencyStats(streamId)
+            : await p2pStreamingEngine.getHostNetworkLatencyStats(streamId);
         const jitterMs = (stats as any)?.jitterMs ?? null;
         if (stats && (stats.rttMs !== null || stats.packetLossPct !== null || jitterMs !== null)) {
           rtcEngineManager.reportTelemetry({
-            engine: 'cloudflare_sfu',
+            engine,
             sessionType: 'live',
             event: 'stats',
             roomId: streamId,
@@ -149,7 +162,10 @@ class LiveRtcRouter {
 
     if (engine === 'agora') {
       this.clearSfuStatsTimer(streamId);
-      await p2pStreamingEngine.stopHostBroadcast(streamId).catch(() => {});
+      await Promise.all([
+        p2pStreamingEngine.stopHostBroadcast(streamId).catch(() => {}),
+        builtinWebRtcEngine.stopHostBroadcast(streamId).catch(() => {}),
+      ]);
       this.hostEngineByStream.set(streamId, 'agora');
 
       const res = await agoraLiveEngine.startSoloLiveHost({
@@ -189,8 +205,83 @@ class LiveRtcRouter {
       };
     }
 
+    if (engine === 'builtin_webrtc') {
+      this.clearSfuStatsTimer(streamId);
+      await Promise.all([
+        agoraLiveEngine.stopHostBroadcast(streamId).catch(() => {}),
+        p2pStreamingEngine.stopHostBroadcast(streamId).catch(() => {}),
+      ]);
+      this.hostEngineByStream.set(streamId, 'builtin_webrtc');
+
+      const res = await builtinWebRtcEngine.startSoloLiveHost({
+        streamId,
+        hostId: params.hostId,
+        facing: params.facing,
+        isVideoOn: params.isVideoOn,
+        isMicOn: params.isMicOn,
+        isGuestPublisher: params.isGuestPublisher,
+        onLocalStreamReady: params.onLocalStreamReady,
+        onPublishedEarly: (early) => {
+          params.onPublishedEarly?.({
+            sfuSessionId: early.sfuSessionId,
+            publishedTracks: early.publishedTracks,
+            stream: early.stream,
+            rtcEngine: 'builtin_webrtc',
+          });
+        },
+        onConnectionStateChange: (state) => {
+          if (state === 'connected') {
+            rtcEngineManager.reportTelemetry({
+              engine: 'builtin_webrtc',
+              sessionType: 'live',
+              event: 'connect_success',
+              roomId: streamId,
+            });
+          } else if (state === 'failed') {
+            rtcEngineManager.reportTelemetry({
+              engine: 'builtin_webrtc',
+              sessionType: 'live',
+              event: 'connect_fail',
+              roomId: streamId,
+              errorCode: 'BUILTIN_WEBRTC_LIVE_HOST_FAILED',
+              errorMessage: 'Built-in WebRTC Live host connection failed',
+            });
+          }
+          params.onConnectionStateChange?.(state);
+        },
+        onReconnected: (r) => {
+          rtcEngineManager.reportTelemetry({
+            engine: 'builtin_webrtc',
+            sessionType: 'live',
+            event: 'reconnect_success',
+            roomId: streamId,
+          });
+          params.onReconnected?.({
+            stream: r.stream,
+            sfuSessionId: r.sfuSessionId,
+            publishedTracks: r.publishedTracks,
+          });
+        },
+      });
+
+      this.startHostStatsTelemetry(streamId, 'builtin_webrtc');
+      rtcUsageTracker.startSession(`live_host:${streamId}`, 'live_video', 'builtin_webrtc');
+
+      return {
+        stream: res.stream,
+        sfuSessionId: res.sfuSessionId,
+        publishedTracks: res.publishedTracks,
+        rtcEngine: 'builtin_webrtc',
+        isVideoOn: res.isVideoOn,
+        isMicOn: res.isMicOn,
+      };
+    }
+
     // Cloudflare SFU Live Host
-    await agoraLiveEngine.stopHostBroadcast(streamId).catch(() => {});
+    await Promise.all([
+      agoraLiveEngine.stopHostBroadcast(streamId).catch(() => {}),
+      builtinWebRtcEngine.stopHostBroadcast(streamId).catch(() => {}),
+    ]);
     this.hostEngineByStream.set(streamId, 'cloudflare_sfu');
 
     const res = await p2pStreamingEngine.startSoloLiveHost({
@@ -244,7 +335,7 @@ class LiveRtcRouter {
       },
     });
 
-    this.startSfuHostStatsTelemetry(streamId);
+    this.startHostStatsTelemetry(streamId, 'cloudflare_sfu');
     rtcUsageTracker.startSession(`live_host:${streamId}`, 'live_video', 'cloudflare_sfu');
 
     const hasLiveVideo = res.stream.getVideoTracks().some((t) => t.readyState === 'live');
@@ -339,7 +430,10 @@ class LiveRtcRouter {
     const resolvedEngine = this.getViewerEngine(streamId, options.rtcEngine, options.sfuSessionId);
 
     if (resolvedEngine === 'agora') {
-      await p2pStreamingEngine.unsubscribeFromRemoteBroadcast(streamId).catch(() => {});
+      await Promise.all([
+        p2pStreamingEngine.unsubscribeFromRemoteBroadcast(streamId).catch(() => {}),
+        builtinWebRtcEngine.unsubscribeFromRemoteBroadcast(streamId).catch(() => {}),
+      ]);
       this.viewerEngineByStream.set(streamId, 'agora');
 
       const res = await agoraLiveEngine.subscribeToRemoteBroadcast(streamId, {
@@ -359,8 +453,58 @@ class LiveRtcRouter {
       };
     }
 
+    if (resolvedEngine === 'builtin_webrtc') {
+      await Promise.all([
+        agoraLiveEngine.unsubscribeFromRemoteBroadcast(streamId).catch(() => {}),
+        p2pStreamingEngine.unsubscribeFromRemoteBroadcast(streamId).catch(() => {}),
+      ]);
+      this.viewerEngineByStream.set(streamId, 'builtin_webrtc');
+
+      const res = await builtinWebRtcEngine.subscribeToRemoteBroadcast(
+        streamId,
+        {
+          isVideoOn: options.isVideoOn,
+          isMicOn: options.isMicOn,
+          onConnectionStateChange: (state) => {
+            if (state === 'connected') {
+              rtcEngineManager.reportTelemetry({
+                engine: 'builtin_webrtc',
+                sessionType: 'live',
+                event: 'connect_success',
+                roomId: streamId,
+              });
+            } else if (state === 'failed') {
+              rtcEngineManager.reportTelemetry({
+                engine: 'builtin_webrtc',
+                sessionType: 'live',
+                event: 'connect_fail',
+                roomId: streamId,
+                errorCode: 'BUILTIN_WEBRTC_LIVE_VIEWER_FAILED',
+                errorMessage: 'Built-in WebRTC Live viewer subscription failed',
+              });
+            }
+            options.onConnectionStateChange?.(state);
+          },
+          onStreamReconnected: options.onStreamReconnected,
+          onTrackAdded: options.onTrackAdded,
+        },
+        onStateChange
+      );
+
+      rtcUsageTracker.startSession(`live_viewer:${streamId}`, 'live_video', 'builtin_webrtc');
+      return {
+        stream: res.stream,
+        isVideoOn: res.isVideoOn,
+        isMicOn: res.isMicOn,
+        rtcEngine: 'builtin_webrtc',
+      };
+    }
+
     // Cloudflare SFU Live Viewer
-    await agoraLiveEngine.unsubscribeFromRemoteBroadcast(streamId).catch(() => {});
+    await Promise.all([
+      agoraLiveEngine.unsubscribeFromRemoteBroadcast(streamId).catch(() => {}),
+      builtinWebRtcEngine.unsubscribeFromRemoteBroadcast(streamId).catch(() => {}),
+    ]);
     this.viewerEngineByStream.set(streamId, 'cloudflare_sfu');
 
     const res = await p2pStreamingEngine.subscribeToRemoteBroadcast(
@@ -409,23 +553,37 @@ class LiveRtcRouter {
   }
 
   public async flipCamera(streamId: string): Promise<MediaStream | null> {
-    if (this.hostEngineByStream.get(streamId) === 'agora') {
+    const engine = this.hostEngineByStream.get(streamId);
+    if (engine === 'agora') {
       return agoraLiveEngine.flipCamera(streamId);
+    }
+    if (engine === 'builtin_webrtc') {
+      return builtinWebRtcEngine.flipCamera(streamId);
     }
     return p2pStreamingEngine.flipCamera(streamId);
   }
 
   public setHostMicState(streamId: string, isMicOn: boolean): void {
-    if (this.hostEngineByStream.get(streamId) === 'agora') {
+    const engine = this.hostEngineByStream.get(streamId);
+    if (engine === 'agora') {
       agoraLiveEngine.setHostMicState(streamId, isMicOn);
+      return;
+    }
+    if (engine === 'builtin_webrtc') {
+      builtinWebRtcEngine.setHostMicState(streamId, isMicOn);
       return;
     }
     p2pStreamingEngine.setHostMicState(streamId, isMicOn);
   }
 
   public setHostCameraState(streamId: string, isVideoOn: boolean): void {
-    if (this.hostEngineByStream.get(streamId) === 'agora') {
+    const engine = this.hostEngineByStream.get(streamId);
+    if (engine === 'agora') {
       agoraLiveEngine.setHostCameraState(streamId, isVideoOn);
+      return;
+    }
+    if (engine === 'builtin_webrtc') {
+      builtinWebRtcEngine.setHostCameraState(streamId, isVideoOn);
       return;
     }
     p2pStreamingEngine.setHostCameraState(streamId, isVideoOn);
@@ -435,8 +593,12 @@ class LiveRtcRouter {
     streamId: string,
     customVideoTrack: MediaStreamTrack | null
   ): Promise<boolean> {
-    if (this.hostEngineByStream.get(streamId) === 'agora') {
+    const engine = this.hostEngineByStream.get(streamId);
+    if (engine === 'agora') {
       return agoraLiveEngine.replaceHostVideoTrack(streamId, customVideoTrack);
+    }
+    if (engine === 'builtin_webrtc') {
+      return builtinWebRtcEngine.replaceHostVideoTrack(streamId, customVideoTrack);
     }
     return p2pStreamingEngine.replaceHostVideoTrack(streamId, customVideoTrack);
   }
@@ -461,12 +623,20 @@ class LiveRtcRouter {
 
   public setViewerAudioMuted(streamId: string, muted: boolean): void {
     if (!streamId) return;
+    if (this.viewerEngineByStream.get(streamId) === 'builtin_webrtc') {
+      builtinWebRtcEngine.setViewerAudioMuted(streamId, muted);
+      return;
+    }
     agoraLiveEngine.setViewerAudioMuted(streamId, muted);
   }
 
   public async getHostNetworkLatencyStats(streamId: string) {
-    if (this.hostEngineByStream.get(streamId) === 'agora') {
+    const engine = this.hostEngineByStream.get(streamId);
+    if (engine === 'agora') {
       return agoraLiveEngine.getHostNetworkLatencyStats(streamId);
+    }
+    if (engine === 'builtin_webrtc') {
+      return builtinWebRtcEngine.getHostNetworkLatencyStats(streamId);
     }
     return p2pStreamingEngine.getHostNetworkLatencyStats(streamId);
   }
@@ -484,6 +654,9 @@ class LiveRtcRouter {
     if (!active || active === 'agora' || keepalive) {
       tasks.push(agoraLiveEngine.stopHostBroadcast(streamId).catch(() => {}));
     }
+    if (!active || active === 'builtin_webrtc' || keepalive) {
+      tasks.push(builtinWebRtcEngine.stopHostBroadcast(streamId).catch(() => {}));
+    }
     await Promise.all(tasks);
   }
 
@@ -498,6 +671,9 @@ class LiveRtcRouter {
     }
     if (!active || active === 'agora' || keepalive) {
       tasks.push(agoraLiveEngine.unsubscribeFromRemoteBroadcast(streamId).catch(() => {}));
+    }
+    if (!active || active === 'builtin_webrtc' || keepalive) {
+      tasks.push(builtinWebRtcEngine.unsubscribeFromRemoteBroadcast(streamId).catch(() => {}));
     }
     await Promise.all(tasks);
   }

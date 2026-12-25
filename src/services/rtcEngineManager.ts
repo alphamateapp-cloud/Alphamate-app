@@ -17,21 +17,22 @@ const RTC_CONFIG_STORAGE_KEY = 'alphamate_rtc_engine_config_v1';
 
 export const DEFAULT_RTC_ENGINE_CONFIG: RtcEngineConfig = {
   globalMode: 'independent',
-  partyEngine: 'agora',
-  liveEngine: 'cloudflare_sfu',
+  partyEngine: 'builtin_webrtc',
+  liveEngine: 'builtin_webrtc',
   autoFailoverEnabled: true,
   backupPartyEngine: 'cloudflare_sfu',
-  backupLiveEngine: 'agora',
+  backupLiveEngine: 'cloudflare_sfu',
   version: 1,
   lastSwitchedAt: null,
   lastSwitchedBy: 'system',
-  lastSwitchReason: 'Default Multi-Engine configuration (Party: Agora, Live: Cloudflare SFU)',
+  lastSwitchReason: 'Built-in WebRTC active for Party & Live (switchable to Agora RTC or Cloudflare SFU anytime)',
   switchHistory: [],
 };
 
 export interface RtcAvailabilityCache {
   agora: { configured: boolean; healthy: boolean };
   cloudflare_sfu: { configured: boolean; healthy: boolean };
+  builtin_webrtc: { configured: boolean; healthy: boolean };
   turn: { configured: boolean; healthy: boolean };
   fetchedAtMs: number;
 }
@@ -56,11 +57,22 @@ export interface RtcTelemetryPayload {
 }
 
 function normalizeEngine(val: unknown, fallback: RtcEngineId): RtcEngineId {
-  return val === 'agora' || val === 'cloudflare_sfu' ? val : fallback;
+  return val === 'agora' || val === 'cloudflare_sfu' || val === 'builtin_webrtc' ? val : fallback;
 }
 
 function normalizeGlobalMode(val: unknown, fallback: RtcGlobalMode): RtcGlobalMode {
-  return val === 'independent' || val === 'agora' || val === 'cloudflare_sfu' ? val : fallback;
+  return val === 'independent' ||
+    val === 'agora' ||
+    val === 'cloudflare_sfu' ||
+    val === 'builtin_webrtc'
+    ? val
+    : fallback;
+}
+
+function defaultBackupFor(primary: RtcEngineId): RtcEngineId {
+  if (primary === 'agora') return 'cloudflare_sfu';
+  if (primary === 'cloudflare_sfu') return 'builtin_webrtc';
+  return 'cloudflare_sfu';
 }
 
 export function normalizeRtcConfig(raw: any, base: RtcEngineConfig = DEFAULT_RTC_ENGINE_CONFIG): RtcEngineConfig {
@@ -74,6 +86,9 @@ export function normalizeRtcConfig(raw: any, base: RtcEngineConfig = DEFAULT_RTC
   } else if (globalMode === 'cloudflare_sfu') {
     partyEngine = 'cloudflare_sfu';
     liveEngine = 'cloudflare_sfu';
+  } else if (globalMode === 'builtin_webrtc') {
+    partyEngine = 'builtin_webrtc';
+    liveEngine = 'builtin_webrtc';
   }
 
   const autoFailoverEnabled =
@@ -84,8 +99,8 @@ export function normalizeRtcConfig(raw: any, base: RtcEngineConfig = DEFAULT_RTC
     partyEngine,
     liveEngine,
     autoFailoverEnabled,
-    backupPartyEngine: partyEngine === 'agora' ? 'cloudflare_sfu' : 'agora',
-    backupLiveEngine: liveEngine === 'agora' ? 'cloudflare_sfu' : 'agora',
+    backupPartyEngine: defaultBackupFor(partyEngine),
+    backupLiveEngine: defaultBackupFor(liveEngine),
     version: Math.max(1, Number(raw?.version) || base.version || 1),
     lastSwitchedAt: typeof raw?.lastSwitchedAt === 'string' ? raw.lastSwitchedAt : base.lastSwitchedAt,
     lastSwitchedBy: typeof raw?.lastSwitchedBy === 'string' ? raw.lastSwitchedBy : base.lastSwitchedBy,
@@ -100,7 +115,9 @@ export function normalizeRtcConfig(raw: any, base: RtcEngineConfig = DEFAULT_RTC
 }
 
 export function getRtcEngineDisplayName(engine: RtcEngineId): string {
-  return engine === 'agora' ? 'Agora RTC' : 'Cloudflare SFU';
+  if (engine === 'agora') return 'Agora RTC';
+  if (engine === 'builtin_webrtc') return 'Built-in WebRTC';
+  return 'Cloudflare SFU';
 }
 
 class RtcEngineManager {
@@ -108,6 +125,7 @@ class RtcEngineManager {
   private availability: RtcAvailabilityCache = {
     agora: { configured: true, healthy: true },
     cloudflare_sfu: { configured: true, healthy: true },
+    builtin_webrtc: { configured: true, healthy: true },
     turn: { configured: true, healthy: true },
     fetchedAtMs: 0,
   };
@@ -287,6 +305,7 @@ class RtcEngineManager {
     return {
       agora: { ...this.availability.agora },
       cloudflare_sfu: { ...this.availability.cloudflare_sfu },
+      builtin_webrtc: { ...this.availability.builtin_webrtc },
       turn: { ...this.availability.turn },
       fetchedAtMs: this.availability.fetchedAtMs,
     };
@@ -321,6 +340,10 @@ class RtcEngineManager {
                 configured: Boolean(data.availability.cloudflare_sfu?.configured),
                 healthy: Boolean(data.availability.cloudflare_sfu?.healthy),
               },
+              builtin_webrtc: {
+                configured: data.availability.builtin_webrtc?.configured !== false,
+                healthy: data.availability.builtin_webrtc?.healthy !== false,
+              },
               turn: {
                 configured: Boolean(data.availability.turn?.configured),
                 healthy: Boolean(data.availability.turn?.healthy),
@@ -342,6 +365,18 @@ class RtcEngineManager {
     return this.getConfig();
   }
 
+  private getAvailabilityFor(engine: RtcEngineId): { configured: boolean; healthy: boolean } {
+    if (engine === 'agora') return this.availability.agora;
+    if (engine === 'builtin_webrtc') return this.availability.builtin_webrtc;
+    return this.availability.cloudflare_sfu;
+  }
+
+  private getFallbackCandidates(primary: RtcEngineId): RtcEngineId[] {
+    if (primary === 'agora') return ['cloudflare_sfu', 'builtin_webrtc'];
+    if (primary === 'cloudflare_sfu') return ['builtin_webrtc', 'agora'];
+    return ['cloudflare_sfu', 'agora'];
+  }
+
   /**
    * Resolves which RTC engine should be used when starting a BRAND-NEW Party Room or Live Stream.
    * Existing active rooms/streams NEVER switch mid-session; they stay pinned to their room/stream engine.
@@ -353,26 +388,29 @@ class RtcEngineManager {
         ? 'agora'
         : cfg.globalMode === 'cloudflare_sfu'
         ? 'cloudflare_sfu'
+        : cfg.globalMode === 'builtin_webrtc'
+        ? 'builtin_webrtc'
         : sessionType === 'party'
         ? cfg.partyEngine
         : cfg.liveEngine;
 
-    const backup: RtcEngineId = primary === 'agora' ? 'cloudflare_sfu' : 'agora';
-
-    // Proactive automatic failover if recent availability check proved primary is unhealthy while backup is healthy
+    // Proactive automatic failover if recent availability check proved primary is unhealthy while a backup is healthy
     const isFresh = this.availability.fetchedAtMs > 0 && Date.now() - this.availability.fetchedAtMs < 120_000;
     if (cfg.autoFailoverEnabled && isFresh) {
-      const primaryAvail = primary === 'agora' ? this.availability.agora : this.availability.cloudflare_sfu;
-      const backupAvail = backup === 'agora' ? this.availability.agora : this.availability.cloudflare_sfu;
-      if (!primaryAvail.healthy && backupAvail.healthy) {
-        this.reportTelemetry({
-          engine: primary,
-          sessionType,
-          event: 'failover',
-          errorCode: 'PROACTIVE_FAILOVER',
-          errorMessage: `Primary engine (${primary}) marked unhealthy; auto-routing new ${sessionType} session to ${backup}`,
-        });
-        return backup;
+      const primaryAvail = this.getAvailabilityFor(primary);
+      if (!primaryAvail.healthy) {
+        for (const candidate of this.getFallbackCandidates(primary)) {
+          if (this.getAvailabilityFor(candidate).healthy) {
+            this.reportTelemetry({
+              engine: primary,
+              sessionType,
+              event: 'failover',
+              errorCode: 'PROACTIVE_FAILOVER',
+              errorMessage: `Primary engine (${primary}) marked unhealthy; auto-routing new ${sessionType} session to ${candidate}`,
+            });
+            return candidate;
+          }
+        }
       }
     }
 
@@ -381,7 +419,7 @@ class RtcEngineManager {
 
   /**
    * Called at runtime when a primary engine fails to initialize or obtain a token/session.
-   * Verifies live availability of the backup engine before approving failover.
+   * Verifies live availability of backup engines before approving failover.
    */
   public async resolveBackupEngineIfHealthy(
     sessionType: 'party' | 'live',
@@ -392,28 +430,28 @@ class RtcEngineManager {
     if (!this.config.autoFailoverEnabled) {
       return null;
     }
-    const backup: RtcEngineId = failedEngine === 'agora' ? 'cloudflare_sfu' : 'agora';
 
     // Refresh availability from backend to verify backup is actually configured & healthy
     await this.refreshFromBackend().catch(() => {});
-    const backupAvail = backup === 'agora' ? this.availability.agora : this.availability.cloudflare_sfu;
     const hasFreshAvailability = this.availability.fetchedAtMs > 0;
 
-    if (hasFreshAvailability && (!backupAvail.configured || !backupAvail.healthy)) {
-      return null;
+    for (const candidate of this.getFallbackCandidates(failedEngine)) {
+      const avail = this.getAvailabilityFor(candidate);
+      if (!hasFreshAvailability || (avail.configured && avail.healthy)) {
+        this.reportTelemetry({
+          engine: failedEngine,
+          sessionType,
+          event: 'failover',
+          roomId,
+          errorCode: 'RUNTIME_AUTO_FAILOVER',
+          errorMessage: reason
+            ? `Auto-failover from ${failedEngine} to ${candidate}: ${reason}`
+            : `Auto-failover from ${failedEngine} to ${candidate}`,
+        });
+        return candidate;
+      }
     }
-
-    this.reportTelemetry({
-      engine: failedEngine,
-      sessionType,
-      event: 'failover',
-      roomId,
-      errorCode: 'RUNTIME_AUTO_FAILOVER',
-      errorMessage: reason
-        ? `Auto-failover from ${failedEngine} to ${backup}: ${reason}`
-        : `Auto-failover from ${failedEngine} to ${backup}`,
-    });
-    return backup;
+    return null;
   }
 
   public reportTelemetry(payload: RtcTelemetryPayload): void {
@@ -521,7 +559,12 @@ class RtcEngineManager {
         if (health) {
           const targets = Array.from(new Set<RtcEngineId>([proposed.partyEngine, proposed.liveEngine]));
           for (const eng of targets) {
-            const engStatus = eng === 'agora' ? health.engines.agora : health.engines.cloudflare_sfu;
+            const engStatus =
+              eng === 'agora'
+                ? health.engines.agora
+                : eng === 'builtin_webrtc'
+                ? health.engines.builtin_webrtc
+                : health.engines.cloudflare_sfu;
             if (!engStatus.healthy) {
               return {
                 success: false,
@@ -643,6 +686,10 @@ class RtcEngineManager {
               configured: Boolean(data.engines.cloudflare_sfu?.configured),
               healthy: Boolean(data.engines.cloudflare_sfu?.healthy),
             },
+            builtin_webrtc: {
+              configured: data.engines.builtin_webrtc?.configured !== false,
+              healthy: data.engines.builtin_webrtc?.healthy !== false,
+            },
             turn: {
               configured: Boolean(data.engines.cloudflare_turn?.configured),
               healthy: Boolean(data.engines.cloudflare_turn?.healthy),
@@ -655,12 +702,54 @@ class RtcEngineManager {
               ? data.switchHistory
               : this.config.switchHistory || [];
 
+          const normalizedEngines = {
+            agora: data.engines.agora,
+            cloudflare_sfu: data.engines.cloudflare_sfu,
+            builtin_webrtc: data.engines.builtin_webrtc || {
+              configured: true,
+              healthy: true,
+              status: 'healthy' as const,
+              reason: null,
+            },
+            cloudflare_turn: data.engines.cloudflare_turn,
+          };
+
+          const normalizedTelemetry = {
+            ...data.telemetry,
+            byEngine: {
+              agora: data.telemetry?.byEngine?.agora || {
+                successes: 0,
+                failures: 0,
+                failovers: 0,
+                avgLatencyMs: null,
+                avgPacketLossPct: null,
+                avgJitterMs: null,
+              },
+              cloudflare_sfu: data.telemetry?.byEngine?.cloudflare_sfu || {
+                successes: 0,
+                failures: 0,
+                failovers: 0,
+                avgLatencyMs: null,
+                avgPacketLossPct: null,
+                avgJitterMs: null,
+              },
+              builtin_webrtc: data.telemetry?.byEngine?.builtin_webrtc || {
+                successes: 0,
+                failures: 0,
+                failovers: 0,
+                avgLatencyMs: null,
+                avgPacketLossPct: null,
+                avgJitterMs: null,
+              },
+            },
+          };
+
           return {
             checkedAt: data.checkedAt || new Date().toISOString(),
             config: this.getConfig(),
-            engines: data.engines,
+            engines: normalizedEngines,
             liveCounts: data.liveCounts || { connectedUsers: 0, activePartyRooms: 0, activeLiveStreams: 0 },
-            telemetry: data.telemetry,
+            telemetry: normalizedTelemetry,
             switchHistory: mergedHistory,
             errorLogs: Array.isArray(data.errorLogs) ? data.errorLogs : [],
           };
@@ -696,6 +785,12 @@ class RtcEngineManager {
               status: h.sfuValid ? 'healthy' : h.sfuConfigured ? 'degraded' : 'unconfigured',
               reason: h.checks?.sfu?.reason || null,
             },
+            builtin_webrtc: {
+              configured: true,
+              healthy: true,
+              status: 'healthy',
+              reason: null,
+            },
             cloudflare_turn: {
               configured: Boolean(h.turnConfigured),
               healthy: Boolean(h.turnConfigured),
@@ -727,6 +822,7 @@ class RtcEngineManager {
             byEngine: {
               agora: { successes: 0, failures: 0, failovers: 0, avgLatencyMs: null, avgPacketLossPct: null, avgJitterMs: null },
               cloudflare_sfu: { successes: 0, failures: 0, failovers: 0, avgLatencyMs: null, avgPacketLossPct: null, avgJitterMs: null },
+              builtin_webrtc: { successes: 0, failures: 0, failovers: 0, avgLatencyMs: null, avgPacketLossPct: null, avgJitterMs: null },
             },
           },
           switchHistory: this.config.switchHistory || [],
@@ -741,7 +837,7 @@ class RtcEngineManager {
   }
 
   public async runEngineSelfTest(
-    engine: 'agora' | 'cloudflare_sfu' | 'all'
+    engine: 'agora' | 'cloudflare_sfu' | 'builtin_webrtc' | 'all'
   ): Promise<Record<string, RtcEngineTestResult>> {
     const user = auth.currentUser;
     if (!user) {
@@ -799,6 +895,17 @@ class RtcEngineManager {
         error: health.engines.cloudflare_sfu.healthy
           ? undefined
           : health.engines.cloudflare_sfu.reason || 'Cloudflare SFU check failed',
+      };
+    }
+    if (engine === 'builtin_webrtc' || engine === 'all') {
+      const wsReady = realtimeSocket.isConnected();
+      out.builtin_webrtc = {
+        engine: 'builtin_webrtc',
+        ok: true,
+        configured: true,
+        latencyMs: 0,
+        signalingVerified: wsReady,
+        turnVerified: health.engines.cloudflare_turn.healthy,
       };
     }
     return out;

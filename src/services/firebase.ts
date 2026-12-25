@@ -1674,7 +1674,9 @@ export async function syncPartyRoomToFirestore(room: any, options?: { overwrite?
     const sanitizedRoom = {
       id: room.id,
       sessionId: typeof room.sessionId === 'string' ? room.sessionId.slice(0, 128) : '',
-      ...(room.rtcEngine === 'agora' || room.rtcEngine === 'cloudflare_sfu'
+      ...(room.rtcEngine === 'agora' ||
+      room.rtcEngine === 'cloudflare_sfu' ||
+      room.rtcEngine === 'builtin_webrtc'
         ? { rtcEngine: room.rtcEngine }
         : {}),
       title: (room.title || '').slice(0, 100),
@@ -3016,7 +3018,9 @@ export async function syncLiveStreamToFirestore(stream: any) {
           ? null
           : undefined,
       isActive: stream.isActive !== false && Boolean(stream.sfuSessionId || stream.agoraChannelName),
-      ...(stream.rtcEngine === 'agora' || stream.rtcEngine === 'cloudflare_sfu'
+      ...(stream.rtcEngine === 'agora' ||
+      stream.rtcEngine === 'cloudflare_sfu' ||
+      stream.rtcEngine === 'builtin_webrtc'
         ? { rtcEngine: stream.rtcEngine }
         : {}),
       ...(typeof stream.agoraChannelName === 'string' && stream.agoraChannelName

@@ -219,6 +219,36 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
   const pendingUserDisconnectTimers = new Map(); // `${roomKey}:${uid}` -> Timeout
   // Per-room broadcast batching queues: roomKey -> { timer: Timeout | null, items: Array<{ event, excludeWs }> }
   const roomBroadcastQueues = new Map();
+  // Built-in WebRTC signaling channels: channelId -> Map<uid, { ws, uid, role, mode, joinedAtMs }>
+  const webrtcChannels = new Map();
+
+  function isValidWebRtcChannelId(value) {
+    return typeof value === 'string' && /^[a-zA-Z0-9:_-]{2,160}$/.test(value);
+  }
+
+  function removeSocketFromWebRtcChannel(ws, channelId) {
+    if (!channelId || !ws) return;
+    if (ws.webrtcChannels) {
+      ws.webrtcChannels.delete(channelId);
+    }
+    const channel = webrtcChannels.get(channelId);
+    if (!channel || !ws.uid) return;
+    const entry = channel.get(ws.uid);
+    if (!entry || entry.ws !== ws) return;
+    channel.delete(ws.uid);
+    const leaveMsg = JSON.stringify({
+      type: 'webrtc:peer_left',
+      channelId,
+      uid: ws.uid,
+      ts: Date.now(),
+    });
+    for (const peer of channel.values()) {
+      safeRawSend(peer.ws, leaveMsg, true);
+    }
+    if (channel.size === 0) {
+      webrtcChannels.delete(channelId);
+    }
+  }
 
   function clearHostDisconnectTimer(streamId) {
     const t = pendingLiveHostDisconnectTimers.get(streamId);
@@ -2670,6 +2700,113 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         break;
       }
 
+      case 'webrtc:join': {
+        const channelId = msg.channelId;
+        if (!isValidWebRtcChannelId(channelId)) return;
+        const mode = msg.mode === 'party' ? 'party' : 'live';
+        const role = msg.role === 'publisher' ? 'publisher' : 'subscriber';
+        let channel = webrtcChannels.get(channelId);
+        if (!channel) {
+          channel = new Map();
+          webrtcChannels.set(channelId, channel);
+        }
+        const joinedAtMs = Date.now();
+        channel.set(uid, { ws, uid, role, mode, joinedAtMs });
+        if (!ws.webrtcChannels) ws.webrtcChannels = new Set();
+        ws.webrtcChannels.add(channelId);
+
+        const peers = [];
+        const peerJoinedRaw = JSON.stringify({
+          type: 'webrtc:peer_joined',
+          channelId,
+          peer: { uid, role, mode, joinedAtMs },
+          ts: joinedAtMs,
+        });
+        for (const [peerUid, peerEntry] of channel.entries()) {
+          if (peerUid === uid) continue;
+          if (!peerEntry.ws || peerEntry.ws.readyState !== 1) {
+            channel.delete(peerUid);
+            continue;
+          }
+          peers.push({
+            uid: peerEntry.uid,
+            role: peerEntry.role,
+            mode: peerEntry.mode,
+            joinedAtMs: peerEntry.joinedAtMs,
+          });
+          safeRawSend(peerEntry.ws, peerJoinedRaw, true);
+        }
+        safeJsonSend(ws, {
+          type: 'webrtc:peers',
+          channelId,
+          mode,
+          peers,
+          ts: joinedAtMs,
+        });
+        break;
+      }
+
+      case 'webrtc:role_update': {
+        const channelId = msg.channelId;
+        if (!isValidWebRtcChannelId(channelId)) return;
+        const role = msg.role === 'publisher' ? 'publisher' : 'subscriber';
+        const channel = webrtcChannels.get(channelId);
+        if (!channel) return;
+        const selfEntry = channel.get(uid);
+        if (!selfEntry) return;
+        selfEntry.role = role;
+        const updateRaw = JSON.stringify({
+          type: 'webrtc:peer_role',
+          channelId,
+          uid,
+          role,
+          ts: Date.now(),
+        });
+        for (const [peerUid, peerEntry] of channel.entries()) {
+          if (peerUid === uid) continue;
+          safeRawSend(peerEntry.ws, updateRaw, true);
+        }
+        break;
+      }
+
+      case 'webrtc:signal': {
+        const channelId = msg.channelId;
+        const targetUserId = typeof msg.targetUserId === 'string' ? msg.targetUserId.trim() : '';
+        const signalType = typeof msg.signalType === 'string' ? msg.signalType : '';
+        if (!isValidWebRtcChannelId(channelId) || !isValidId(targetUserId) || !signalType) return;
+        if (
+          signalType !== 'offer' &&
+          signalType !== 'answer' &&
+          signalType !== 'ice' &&
+          signalType !== 'media_state' &&
+          signalType !== 'renegotiate'
+        ) {
+          return;
+        }
+        const channel = webrtcChannels.get(channelId);
+        if (!channel) return;
+        const targetPeer = channel.get(targetUserId);
+        if (!targetPeer || !targetPeer.ws || targetPeer.ws.readyState !== 1) return;
+        safeJsonSend(targetPeer.ws, {
+          type: 'webrtc:signal',
+          channelId,
+          fromUserId: uid,
+          signalType,
+          ...(msg.sdp ? { sdp: msg.sdp } : {}),
+          ...(msg.candidate ? { candidate: msg.candidate } : {}),
+          ...(msg.meta && typeof msg.meta === 'object' ? { meta: msg.meta } : {}),
+          ts: Date.now(),
+        });
+        break;
+      }
+
+      case 'webrtc:leave': {
+        const channelId = msg.channelId;
+        if (!isValidWebRtcChannelId(channelId)) return;
+        removeSocketFromWebRtcChannel(ws, channelId);
+        break;
+      }
+
       default:
         break;
     }
@@ -2727,6 +2864,7 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
     ws.isAuthed = false;
     ws.uid = null;
     ws.joinedRooms = new Set();
+    ws.webrtcChannels = new Set();
     ws.supportsBatching = Boolean(supportsBatching);
     ws.supportsSequencing = Boolean(supportsSequencing);
 
@@ -2741,6 +2879,10 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
       authenticatedClients.delete(ws);
       const disconnectedUid = ws.uid;
       const wasBackgrounded = ws.presenceState === 'background';
+      const joinedWebRtc = Array.from(ws.webrtcChannels || []);
+      for (const chId of joinedWebRtc) {
+        removeSocketFromWebRtcChannel(ws, chId);
+      }
       const joined = Array.from(ws.joinedRooms || []);
       for (const roomKey of joined) {
         removeSocketFromRoom(ws, roomKey, false);

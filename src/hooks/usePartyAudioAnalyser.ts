@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react';
-import { agoraPartyEngine } from '../services/agoraPartyEngine';
+import { partyRtcRouter } from '../services/partyRtcRouter';
 import { partyMusicPlayer } from '../services/partyMusicPlayer';
 
 export interface PartyAudioSpectrumFrame {
@@ -115,9 +115,9 @@ export function usePartyAudioAnalyser({
 
     const desiredTracks = new Map<string, MediaStreamTrack>();
 
-    // 1. Live local & remote Agora WebRTC audio tracks
-    const agoraTracks = agoraPartyEngine.getVisualizerAudioTracks(activeRoomId);
-    for (const item of agoraTracks) {
+    // 1. Live local & remote Party audio tracks across Agora, Cloudflare SFU, and Built-in WebRTC
+    const routerTracks = partyRtcRouter.getVisualizerAudioTracks(activeRoomId);
+    for (const item of routerTracks) {
       if (item.track && item.track.readyState === 'live') {
         desiredTracks.set(item.id, item.track);
       }
@@ -196,7 +196,7 @@ export function usePartyAudioAnalyser({
     ensureAnalyserGraph();
     syncActiveStreamTracks();
 
-    const unsubscribeTracks = agoraPartyEngine.subscribeAudioTracks(() => {
+    const unsubscribeTracks = partyRtcRouter.subscribeAudioTracks(() => {
       syncActiveStreamTracks();
     });
 
@@ -325,7 +325,7 @@ export function usePartyAudioAnalyser({
       }
 
       const snapshot = activeRoomId
-        ? agoraPartyEngine.getAudioEnergySnapshot(activeRoomId)
+        ? partyRtcRouter.getAudioEnergySnapshot(activeRoomId)
         : { peakVolume: 0, activeSpeakers: 0, speakerLevels: [] };
 
       if (!fftHasEnergy) {

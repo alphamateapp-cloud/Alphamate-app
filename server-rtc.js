@@ -2,8 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { isSuperAdminEmail } from './server-super-admin.js';
 
-const VALID_ENGINES = new Set(['agora', 'cloudflare_sfu']);
-const VALID_GLOBAL_MODES = new Set(['independent', 'agora', 'cloudflare_sfu']);
+const VALID_ENGINES = new Set(['agora', 'cloudflare_sfu', 'builtin_webrtc']);
+const VALID_GLOBAL_MODES = new Set(['independent', 'agora', 'cloudflare_sfu', 'builtin_webrtc']);
 const VALID_TELEMETRY_EVENTS = new Set([
   'connect_success',
   'connect_fail',
@@ -22,16 +22,28 @@ const RTC_CONFIG_FILE = path.resolve(process.cwd(), 'data', 'rtc-engine-config.j
 
 export const DEFAULT_RTC_ENGINE_CONFIG = {
   globalMode: 'independent',
-  partyEngine: 'agora',
-  liveEngine: 'cloudflare_sfu',
+  partyEngine: 'builtin_webrtc',
+  liveEngine: 'builtin_webrtc',
   autoFailoverEnabled: true,
   backupPartyEngine: 'cloudflare_sfu',
-  backupLiveEngine: 'agora',
+  backupLiveEngine: 'cloudflare_sfu',
   version: 1,
   lastSwitchedAt: null,
   lastSwitchedBy: 'system',
-  lastSwitchReason: 'Default Multi-Engine configuration (Party: Agora, Live: Cloudflare SFU)',
+  lastSwitchReason: 'Built-in WebRTC active for Party & Live (zero external RTC cost; switchable to Agora or SFU anytime)',
 };
+
+function getEngineLabel(engine) {
+  if (engine === 'agora') return 'Agora RTC';
+  if (engine === 'builtin_webrtc') return 'Built-in WebRTC';
+  return 'Cloudflare SFU';
+}
+
+function resolveDefaultBackupEngine(primary) {
+  if (primary === 'agora') return 'cloudflare_sfu';
+  if (primary === 'cloudflare_sfu') return 'builtin_webrtc';
+  return 'cloudflare_sfu';
+}
 
 function sanitizeRtcConfigPatch(input, current) {
   const globalMode = VALID_GLOBAL_MODES.has(input?.globalMode)
@@ -40,10 +52,10 @@ function sanitizeRtcConfigPatch(input, current) {
 
   let partyEngine = VALID_ENGINES.has(input?.partyEngine)
     ? input.partyEngine
-    : current.partyEngine || 'agora';
+    : current.partyEngine || 'builtin_webrtc';
   let liveEngine = VALID_ENGINES.has(input?.liveEngine)
     ? input.liveEngine
-    : current.liveEngine || 'cloudflare_sfu';
+    : current.liveEngine || 'builtin_webrtc';
 
   if (globalMode === 'agora') {
     partyEngine = 'agora';
@@ -51,6 +63,9 @@ function sanitizeRtcConfigPatch(input, current) {
   } else if (globalMode === 'cloudflare_sfu') {
     partyEngine = 'cloudflare_sfu';
     liveEngine = 'cloudflare_sfu';
+  } else if (globalMode === 'builtin_webrtc') {
+    partyEngine = 'builtin_webrtc';
+    liveEngine = 'builtin_webrtc';
   }
 
   const autoFailoverEnabled =
@@ -58,8 +73,8 @@ function sanitizeRtcConfigPatch(input, current) {
       ? input.autoFailoverEnabled
       : Boolean(current.autoFailoverEnabled ?? true);
 
-  const backupPartyEngine = partyEngine === 'agora' ? 'cloudflare_sfu' : 'agora';
-  const backupLiveEngine = liveEngine === 'agora' ? 'cloudflare_sfu' : 'agora';
+  const backupPartyEngine = resolveDefaultBackupEngine(partyEngine);
+  const backupLiveEngine = resolveDefaultBackupEngine(liveEngine);
 
   return {
     globalMode,
@@ -156,6 +171,7 @@ export function registerRtcEngineRoutes(
     byEngine: {
       agora: { successes: 0, failures: 0, failovers: 0, rttSamples: [], lossSamples: [], jitterSamples: [] },
       cloudflare_sfu: { successes: 0, failures: 0, failovers: 0, rttSamples: [], lossSamples: [], jitterSamples: [] },
+      builtin_webrtc: { successes: 0, failures: 0, failovers: 0, rttSamples: [], lossSamples: [], jitterSamples: [] },
     },
     errorLogs: [],
   };
@@ -287,6 +303,20 @@ export function registerRtcEngineRoutes(
       }
     }
 
+    if (engine === 'builtin_webrtc') {
+      const hasRealtimeSignaling = Boolean(app.locals.realtimeRegistry);
+      const turnRes = await generateTurnIceServers(300).catch(() => null);
+      return {
+        engine: 'builtin_webrtc',
+        ok: hasRealtimeSignaling,
+        configured: true,
+        latencyMs: Date.now() - startedAt,
+        signalingVerified: hasRealtimeSignaling,
+        turnVerified: Boolean(turnRes?.iceServers?.length),
+        ...(hasRealtimeSignaling ? {} : { error: 'Realtime WebSocket signaling server is not attached.' }),
+      };
+    }
+
     return {
       engine,
       ok: false,
@@ -300,14 +330,17 @@ export function registerRtcEngineRoutes(
     const allRtt = [
       ...telemetry.byEngine.agora.rttSamples,
       ...telemetry.byEngine.cloudflare_sfu.rttSamples,
+      ...telemetry.byEngine.builtin_webrtc.rttSamples,
     ];
     const allLoss = [
       ...telemetry.byEngine.agora.lossSamples,
       ...telemetry.byEngine.cloudflare_sfu.lossSamples,
+      ...telemetry.byEngine.builtin_webrtc.lossSamples,
     ];
     const allJitter = [
       ...telemetry.byEngine.agora.jitterSamples,
       ...telemetry.byEngine.cloudflare_sfu.jitterSamples,
+      ...telemetry.byEngine.builtin_webrtc.jitterSamples,
     ];
     const totalAttempts = telemetry.connectSuccesses + telemetry.connectFailures;
     const successRatePct =
@@ -342,6 +375,14 @@ export function registerRtcEngineRoutes(
           avgPacketLossPct: avg(telemetry.byEngine.cloudflare_sfu.lossSamples),
           avgJitterMs: avg(telemetry.byEngine.cloudflare_sfu.jitterSamples),
         },
+        builtin_webrtc: {
+          successes: telemetry.byEngine.builtin_webrtc.successes,
+          failures: telemetry.byEngine.builtin_webrtc.failures,
+          failovers: telemetry.byEngine.builtin_webrtc.failovers,
+          avgLatencyMs: avg(telemetry.byEngine.builtin_webrtc.rttSamples),
+          avgPacketLossPct: avg(telemetry.byEngine.builtin_webrtc.lossSamples),
+          avgJitterMs: avg(telemetry.byEngine.builtin_webrtc.jitterSamples),
+        },
       },
     };
   }
@@ -350,6 +391,7 @@ export function registerRtcEngineRoutes(
   app.get('/api/rtc/config', async (_req, res) => {
     try {
       const health = await validateSystemHealth(false).catch(() => null);
+      const signalingReady = Boolean(app.locals.realtimeRegistry);
       return res.json({
         success: true,
         config: activeConfig,
@@ -361,6 +403,10 @@ export function registerRtcEngineRoutes(
           cloudflare_sfu: {
             configured: Boolean(health?.sfuConfigured),
             healthy: Boolean(health?.sfuValid),
+          },
+          builtin_webrtc: {
+            configured: true,
+            healthy: signalingReady,
           },
           turn: {
             configured: Boolean(health?.turnConfigured),
@@ -405,7 +451,7 @@ export function registerRtcEngineRoutes(
               success: false,
               rolledBack: true,
               code: 'ENGINE_VALIDATION_FAILED',
-              error: `Cannot switch to ${eng === 'agora' ? 'Agora RTC' : 'Cloudflare SFU'}: ${
+              error: `Cannot switch to ${getEngineLabel(eng)}: ${
                 validationResults[eng].error || 'Health check failed'
               }. Active configuration preserved.`,
               validationResults,
@@ -512,6 +558,14 @@ export function registerRtcEngineRoutes(
             status: health.sfuValid ? 'healthy' : health.sfuConfigured ? 'degraded' : 'unconfigured',
             reason: health.checks?.sfu?.reason || null,
           },
+          builtin_webrtc: {
+            configured: true,
+            healthy: Boolean(app.locals.realtimeRegistry),
+            status: app.locals.realtimeRegistry ? 'healthy' : 'degraded',
+            reason: app.locals.realtimeRegistry
+              ? null
+              : 'WebSocket signaling registry unavailable',
+          },
           cloudflare_turn: {
             configured: Boolean(health.turnConfigured),
             healthy: Boolean(health.turnConfigured),
@@ -538,11 +592,11 @@ export function registerRtcEngineRoutes(
     }
   });
 
-  // 4. Admin Live Engine Self-Test (verifies real Agora token gen OR real Cloudflare SFU session creation)
+  // 4. Admin Live Engine Self-Test (verifies Agora token, Cloudflare SFU session, and Built-in WebRTC signaling)
   app.post('/api/rtc/test', requireFirebaseAuth, requireRtcAdmin, async (req, res) => {
     try {
       const requested = String(req.body?.engine || 'all').toLowerCase();
-      if (requested === 'agora' || requested === 'cloudflare_sfu') {
+      if (requested === 'agora' || requested === 'cloudflare_sfu' || requested === 'builtin_webrtc') {
         const result = await testSingleEngine(requested);
         if (!result.ok) {
           recordErrorLog({
@@ -556,15 +610,17 @@ export function registerRtcEngineRoutes(
         return res.json({ success: result.ok, results: { [requested]: result } });
       }
 
-      const [agoraRes, sfuRes] = await Promise.all([
+      const [agoraRes, sfuRes, builtinRes] = await Promise.all([
         testSingleEngine('agora'),
         testSingleEngine('cloudflare_sfu'),
+        testSingleEngine('builtin_webrtc'),
       ]);
       return res.json({
-        success: Boolean(agoraRes.ok || sfuRes.ok),
+        success: Boolean(agoraRes.ok || sfuRes.ok || builtinRes.ok),
         results: {
           agora: agoraRes,
           cloudflare_sfu: sfuRes,
+          builtin_webrtc: builtinRes,
         },
       });
     } catch (err) {
