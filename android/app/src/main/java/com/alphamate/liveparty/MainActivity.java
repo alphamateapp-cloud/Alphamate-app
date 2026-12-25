@@ -66,6 +66,10 @@ public class MainActivity extends BridgeActivity {
                 // on ARM Mali GPUs (e.g. Infinix HOT 11 / Mali-G52 on Android 11) during live video loading.
                 webView.setLayerType(View.LAYER_TYPE_NONE, null);
                 webView.setBackgroundColor(ALPHA_MATE_DARK_BG);
+                // Ensure native Android IME (Gboard / Samsung Keyboard Voice Typing, Auto-Correct,
+                // Predictions & Urdu/English composition) attaches cleanly to HTML text inputs.
+                webView.setFocusable(true);
+                webView.setFocusableInTouchMode(true);
 
                 this.bridge.addWebViewListener(new WebViewListener() {
                     @Override

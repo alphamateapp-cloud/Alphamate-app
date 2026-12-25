@@ -78,6 +78,7 @@ import {
 } from 'lucide-react';
 import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
 import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
+import { NATIVE_CHAT_INPUT_PROPS, preventSubmitWhileComposing } from '../utils/nativeKeyboardProps';
 import {
   GEMINI_ASSISTANT_AVATAR,
   GEMINI_ASSISTANT_CONVERSATION_ID,
@@ -2279,16 +2280,11 @@ export const ChatScreen: React.FC = () => {
             </button>
             <input
               ref={messageInputRef}
-              type="text"
-              inputMode="text"
-              enterKeyHint="send"
-              autoComplete="on"
-              autoCorrect="on"
-              spellCheck={true}
-              autoCapitalize="sentences"
+              {...NATIVE_CHAT_INPUT_PROPS}
               disabled={!isGeminiConversation && isCurrentlyBanned}
               value={draft}
               onChange={(e) => setDraft(e.target.value)}
+              onKeyDown={preventSubmitWhileComposing}
               placeholder={
                 !isGeminiConversation && isCurrentlyBanned
                   ? 'Messaging suspended for 24 hours...'

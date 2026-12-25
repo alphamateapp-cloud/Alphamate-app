@@ -10,7 +10,9 @@ const config: CapacitorConfig = {
   },
   android: {
     allowMixedContent: true,
-    captureInput: true,
+    // Keep captureInput=false so Chromium WebView exposes its full native InputConnection
+    // (enables device keyboard Voice Typing mic, Auto-Correction, Word Predictions & Urdu IME).
+    captureInput: false,
     backgroundColor: '#09070F',
     buildOptions: {
       keystorePath: 'release-key.jks',

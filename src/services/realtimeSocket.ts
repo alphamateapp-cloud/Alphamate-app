@@ -1022,6 +1022,10 @@ class RealtimeSocketService {
     this.sendAuthed({ type: 'room:signal', roomType, roomId, signal });
   }
 
+  public isConnected(): boolean {
+    return Boolean(this.ws && this.ws.readyState === WebSocket.OPEN && this.isAuthed);
+  }
+
   /**
    * Immediately broadcasts committed authoritative party seat state to all room viewers
    * with strict monotonic seatVersion so seat joins/leaves/switches/mutes sync in <100ms.

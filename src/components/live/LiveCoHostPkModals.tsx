@@ -637,7 +637,7 @@ export const PkContributorsModal: React.FC<PkContributorsModalProps> = ({
 };
 
 interface LiveHostExitModalProps {
-  mode: 'pk' | 'close_broadcast' | null;
+  mode: 'pk' | 'cohost_1v1' | 'close_broadcast' | null;
   partnerHostName?: string;
   onEndPkTo1v1: () => void;
   onExitToSolo: () => void;
@@ -669,31 +669,54 @@ export const LiveHostExitModal: React.FC<LiveHostExitModalProps> = ({
             <div className="w-12 h-12 rounded-2xl bg-gradient-to-tr from-amber-500 to-rose-600 flex items-center justify-center mx-auto mb-3 shadow-lg">
               <Swords className="w-6 h-6 text-white" />
             </div>
-            <h3 className="text-base font-black text-white mb-1">Exit PK Match?</h3>
-            <p className="text-xs text-zinc-300 mb-4 leading-relaxed">
-              Ending PK with <span className="font-bold text-amber-300">{partnerHostName || 'Co-Host'}</span> will keep your live broadcast running.
+            <h3 className="text-base font-black text-white mb-1">Cancel PK Match?</h3>
+            <p className="text-xs text-zinc-300 mb-5 leading-relaxed">
+              Do you want to cancel this PK match with{' '}
+              <span className="font-bold text-amber-300">{partnerHostName || 'Co-Host'}</span>? You
+              will stay connected in 1v1 Co-Host.
             </p>
-            <div className="space-y-2">
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={onCancel}
+                className="flex-1 min-h-[44px] rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold cursor-pointer"
+              >
+                Cancel
+              </button>
               <button
                 type="button"
                 onClick={onEndPkTo1v1}
-                className="w-full min-h-[44px] rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-black cursor-pointer active:scale-[0.98]"
+                className="flex-1 min-h-[44px] rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-black cursor-pointer active:scale-[0.98]"
               >
-                Cancel PK &amp; Return to 1v1
+                Yes, Cancel PK
+              </button>
+            </div>
+          </>
+        ) : mode === 'cohost_1v1' ? (
+          <>
+            <div className="w-12 h-12 rounded-2xl bg-purple-500/20 border border-purple-400/40 flex items-center justify-center mx-auto mb-3 shadow-lg">
+              <Users className="w-6 h-6 text-purple-300" />
+            </div>
+            <h3 className="text-base font-black text-white mb-1">Return to Solo Live?</h3>
+            <p className="text-xs text-zinc-300 mb-5 leading-relaxed">
+              Do you want to leave 1v1 Co-Host with{' '}
+              <span className="font-bold text-purple-300">{partnerHostName || 'Co-Host'}</span> and
+              return to Solo Live?
+            </p>
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={onCancel}
+                className="flex-1 min-h-[44px] rounded-xl bg-zinc-800 hover:bg-zinc-700 text-zinc-200 text-xs font-bold cursor-pointer"
+              >
+                Cancel
               </button>
               <button
                 type="button"
                 onClick={onExitToSolo}
-                className="w-full min-h-[44px] rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-white text-xs font-bold cursor-pointer active:scale-[0.98]"
+                className="flex-1 min-h-[44px] rounded-xl bg-gradient-to-r from-[#7928CA] to-[#EC4899] text-white text-xs font-black cursor-pointer active:scale-[0.98]"
               >
-                Exit to Solo Live
-              </button>
-              <button
-                type="button"
-                onClick={onCancel}
-                className="w-full min-h-[40px] rounded-xl text-zinc-400 hover:text-white text-xs font-semibold cursor-pointer"
-              >
-                Keep Playing PK
+                Return to Solo
               </button>
             </div>
           </>
@@ -702,9 +725,9 @@ export const LiveHostExitModal: React.FC<LiveHostExitModalProps> = ({
             <div className="w-12 h-12 rounded-2xl bg-rose-500/20 border border-rose-500/40 flex items-center justify-center mx-auto mb-3">
               <X className="w-6 h-6 text-rose-400" />
             </div>
-            <h3 className="text-base font-black text-white mb-1">Close Broadcast?</h3>
+            <h3 className="text-base font-black text-white mb-1">End Broadcast?</h3>
             <p className="text-xs text-zinc-300 mb-5 leading-relaxed">
-              Do you want to end your live broadcast now? All viewers will be disconnected.
+              Do you want to end this broadcast? All viewers will be disconnected.
             </p>
             <div className="flex gap-2.5">
               <button
@@ -719,7 +742,7 @@ export const LiveHostExitModal: React.FC<LiveHostExitModalProps> = ({
                 onClick={onConfirmCloseBroadcast}
                 className="flex-1 min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-500 text-white text-xs font-black cursor-pointer active:scale-[0.98]"
               >
-                Close Live
+                Yes, End Broad
               </button>
             </div>
           </>

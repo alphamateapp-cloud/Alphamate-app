@@ -548,6 +548,7 @@ const AppContent: React.FC = () => {
     currentScreen,
     setCurrentScreen,
     deviceMode,
+    activeStream,
     activePartyRoom,
     isPartyMinimized,
     setIsPartyMinimized,
@@ -587,7 +588,7 @@ const AppContent: React.FC = () => {
       case 'account_recovery':
         return <AccountRecoveryScreen />;
       case 'live_stream':
-        return <LiveStreamScreen />;
+        return <LiveStreamScreen key={activeStream?.id || 'live_stream'} />;
       case 'pk_battle':
         return <PKBattleScreen />;
       case 'wallet':

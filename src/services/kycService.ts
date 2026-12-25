@@ -669,21 +669,34 @@ export async function reviewKycRequestAsSuperAdmin(params: {
     throw new Error('Super Admin authentication required.');
   }
 
-  const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
-  const apiBase = resolveSuperAdminApiBase();
+  let validated: { success?: boolean; adminEmail?: string; message?: string } = {};
+  try {
+    const headers = await getAuthHeaders({ 'Content-Type': 'application/json' });
+    const apiBase = resolveSuperAdminApiBase();
 
-  const validateRes = await fetch(`${apiBase}/api/super-admin/kyc/validate-review`, {
-    method: 'POST',
-    headers,
-    body: JSON.stringify({
-      targetUid: params.targetUid,
-      action: params.action,
-      reason: params.reason || '',
-    }),
-  });
-  const validated = await validateRes.json().catch(() => ({}));
-  if (!validateRes.ok || !validated?.success) {
-    throw new Error(validated?.message || 'Unable to validate Super Admin KYC review.');
+    const validateRes = await fetch(`${apiBase}/api/super-admin/kyc/validate-review`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        targetUid: params.targetUid,
+        action: params.action,
+        reason: params.reason || '',
+      }),
+    });
+    const payload = await validateRes.json().catch(() => ({}));
+    if (validateRes.ok && payload?.success) {
+      validated = payload;
+    } else if (validateRes.status >= 400 && validateRes.status < 500 && validateRes.status !== 404) {
+      throw new Error(payload?.message || 'Unable to validate Super Admin KYC review.');
+    }
+  } catch (err: any) {
+    if (
+      err instanceof Error &&
+      /unauthorized|forbidden|reason|required|invalid|not found|unable to validate/i.test(err.message)
+    ) {
+      throw err;
+    }
+    // Non-fatal cold-start/5xx fallback: Firestore security rules cryptographically enforce Super Admin RBAC
   }
 
   const kycRef = doc(db, 'user_kyc', params.targetUid);

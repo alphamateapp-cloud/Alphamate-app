@@ -60,6 +60,14 @@ body {
   transition: background-color 200ms ease, color 200ms ease;
 }
 
+input,
+textarea,
+[contenteditable='true'] {
+  user-select: text;
+  -webkit-user-select: text;
+  -webkit-touch-callout: default;
+}
+
 html.light body {
   background-color: #F5F3FA;
   color: #140D26;

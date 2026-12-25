@@ -56,6 +56,7 @@ import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAn
 import { GiftCacheBadge, GiftCacheBar, GiftIconImage } from '../components/live/GiftBoxMedia';
 import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
 import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
+import { NATIVE_CHAT_INPUT_PROPS, preventSubmitWhileComposing } from '../utils/nativeKeyboardProps';
 import { formatGiftNumber } from '../utils/numberFormat';
 
 export const MomentsScreen: React.FC = () => {
@@ -2178,10 +2179,7 @@ export const MomentsScreen: React.FC = () => {
               </button>
               <input
                 ref={commentInputRef}
-                type="text"
-                autoCorrect="on"
-                spellCheck={true}
-                autoCapitalize="sentences"
+                {...NATIVE_CHAT_INPUT_PROPS}
                 placeholder={
                   replyingToComment
                     ? `Reply to @${replyingToComment.user.replace(/\s+/g, '')}...`
@@ -2189,6 +2187,7 @@ export const MomentsScreen: React.FC = () => {
                 }
                 value={inputComment}
                 onChange={(e) => setInputComment(e.target.value)}
+                onKeyDown={preventSubmitWhileComposing}
                 className="flex-1 h-10 px-4 rounded-full bg-[#241645] border border-purple-400/35 text-white placeholder-zinc-400 text-sm font-medium caret-pink-400 focus:outline-none focus:border-[#EC4899]"
               />
               <button

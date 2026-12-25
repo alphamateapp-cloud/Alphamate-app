@@ -13,12 +13,12 @@ const MAX_HEART_BATCH_COUNT = 25;
 const ROOM_REPLAY_BUFFER_SIZE = 120;
 const ROOM_REPLAY_MAX_AGE_MS = 60_000;
 const ROOM_RECONNECT_REPLAY_AGE_MS = 25_000;
-const RECONNECT_GRACE_MS = 60_000;
-const SEATED_RECONNECT_GRACE_MS = 300_000;
-const BACKGROUND_RECONNECT_GRACE_MS = 300_000;
-const BACKGROUND_HOST_TTL_MS = 300_000;
-const MAX_FOREGROUND_MISSED_PONGS = 6;
-const MAX_BACKGROUND_MISSED_PONGS = 10;
+const RECONNECT_GRACE_MS = 12_000;
+const SEATED_RECONNECT_GRACE_MS = 18_000;
+const BACKGROUND_RECONNECT_GRACE_MS = 45_000;
+const BACKGROUND_HOST_TTL_MS = 120_000;
+const MAX_FOREGROUND_MISSED_PONGS = 3;
+const MAX_BACKGROUND_MISSED_PONGS = 6;
 const MAX_SYNC_RESPONSE_EVENTS = 60;
 const MAX_VIEWER_PROFILES_SNAPSHOT = 80;
 const VIEWERS_THROTTLE_SMALL_MS = 250;
@@ -1335,11 +1335,10 @@ export function attachRealtimeWebSocketServer(httpServer, { app, verifyFirebaseI
         if (isExplicitLeave) {
           finalizeUserDepartureFromRoom(roomKey, uid, departedProfile, departedJoinSessionId, true);
         } else {
-          // Reconnection grace window:
-          // - Foreground viewer drop: 45s grace for mobile/WiFi network fluctuations.
-          // - Seated guest drop: 90s grace so seated users NEVER fall off seats due to temporary blips.
-          // - Backgrounded Android/mobile participant: 180s grace so seats, presence & Host room
-          //   stay 100% intact while native Agora audio continues running in the foreground service!
+          // Crisp reconnection grace windows:
+          // - Foreground viewer drop: 12s grace for brief WiFi/4G handoffs, then immediate removal.
+          // - Seated guest drop: 18s grace so lost-internet/closed-app guests vacate seats promptly without ghosting.
+          // - Backgrounded Android participant: 45s grace if OS kills WS (while active foreground service keeps pings alive).
           const now = Date.now();
           const isBackgrounded =
             entry.presenceState === 'background' || ws.presenceState === 'background';

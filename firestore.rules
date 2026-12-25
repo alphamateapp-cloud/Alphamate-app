@@ -267,7 +267,10 @@ service cloud.firestore {
         && data.senderId is string && data.senderId.size() > 0 && data.senderId.size() <= 128
         && data.type in [
           'live_on', 'live_invite', 'party_invite', 'friend_request', 'follow', 'gift',
-          'comment', 'message', 'like', 'pk_invite', 'wallet', 'agency', 'system'
+          'comment', 'message', 'like', 'pk_invite', 'wallet', 'agency', 'system',
+          'kyc_submitted', 'kyc_approved', 'kyc_rejected', 'kyc_resubmission_required', 'kyc_revoked', 'kyc_update',
+          'withdrawal', 'withdrawal_submitted', 'withdrawal_cancelled', 'withdrawal_approved',
+          'withdrawal_rejected', 'withdrawal_processing', 'withdrawal_paid', 'withdrawal_failed', 'withdrawal_refund'
         ]
         && data.title is string && data.title.size() > 0 && data.title.size() <= 160
         && data.message is string && data.message.size() > 0 && data.message.size() <= 600
@@ -2666,7 +2669,7 @@ service cloud.firestore {
     }
     match /super_admin_media/{assetId} {
       allow read: if request.auth != null;
-      allow write: if isInAppSuperAdmin();
+      allow write: if isAdmin() || isInAppSuperAdmin();
     }
     match /super_admin_audit_logs/{logId} {
       allow read, write: if isInAppSuperAdmin() || isOwnerAdmin();
@@ -3068,7 +3071,7 @@ service cloud.firestore {
           && request.resource.data.updatedAtMs is number
         )
       );
-      allow delete: if false;
+      allow delete: if isAdmin() || isInAppSuperAdmin();
     }
 
     match /kyc_documents/{docId} {
@@ -3083,7 +3086,7 @@ service cloud.firestore {
         && request.resource.data.userId == request.auth.uid
         && isValidKycDocumentRecord(request.resource.data, docId);
       allow update: if isAdmin() || isInAppSuperAdmin();
-      allow delete: if false;
+      allow delete: if isAdmin() || isInAppSuperAdmin();
     }
 
     match /kyc_reviews/{reviewId} {

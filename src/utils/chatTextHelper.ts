@@ -47,7 +47,7 @@ export function applyChatAutoCorrect(input: string, isFinalSubmit = false): stri
 
   for (let i = 0; i < parts.length; i += 1) {
     const token = parts[i];
-    if (!token || /^\s+$/.test(token) || token.startsWith('@')) continue;
+    if (!token || /^\s+$/.test(token) || token.startsWith('@') || /[^\x20-\x7E]/.test(token)) continue;
     // Only auto-correct finished words (not the very last word unless submitting)
     if (!isFinalSubmit && i === parts.length - 1) continue;
 

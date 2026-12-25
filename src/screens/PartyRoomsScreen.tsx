@@ -167,6 +167,7 @@ import { PartyLudoGameModal } from '../components/party/PartyLudoGameModal';
 import { PartyGiftBox, subscribeToPartyGiftBoxes } from '../services/giftBoxService';
 import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
 import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
+import { NATIVE_CHAT_INPUT_PROPS, preventSubmitWhileComposing } from '../utils/nativeKeyboardProps';
 import { formatGiftNumber } from '../utils/numberFormat';
 import {
   VipEntryBannerOverlay,
@@ -381,6 +382,21 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const partyStageRef = useRef<HTMLDivElement | null>(null);
   const lastHandledPartyRefreshTickRef = useRef<number>(partyRefreshTick);
   const lastVoiceRoomIdRef = useRef<string | null>(null);
+  const activePartyRoomRef = useRef(activePartyRoom);
+  activePartyRoomRef.current = activePartyRoom;
+  const wsPartyViewersRef = useRef<RealtimeViewerProfile[]>(wsPartyViewers);
+  wsPartyViewersRef.current = wsPartyViewers;
+  const activeVoiceParticipantsRef = useRef<PartyParticipantPresence[]>(activeVoiceParticipants);
+  activeVoiceParticipantsRef.current = activeVoiceParticipants;
+  const seatFirstMissingAtRef = useRef<Map<string, number>>(new Map());
+  const appendRoomPresenceCommentRef = useRef<
+    | ((
+        kind: 'join' | 'leave',
+        userInfo: { id: string; displayName: string; avatar?: string; vipTier?: number; level?: number; isHost?: boolean },
+        dedupKey: string
+      ) => void)
+    | null
+  >(null);
 
   // Synchronized Room Background Music State (Host/Mod DJ + All Listeners)
   const [isMusicPlaying, setIsMusicPlaying] = useState(false);
@@ -4280,6 +4296,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         },
       ]);
     };
+    appendRoomPresenceCommentRef.current = appendRoomPresenceComment;
 
     const unsubWsPartyRoom = partyRoomDataService.subscribeRoomBatch(roomId, (events) => {
       if (cancelled) return;
@@ -4409,6 +4426,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           if (ev.userId) {
             const isConfirmedDeparture = Boolean(ev.explicit || ev.confirmedLeave);
             setWsPartyViewers((prev) => prev.filter((v) => v.id !== ev.userId));
+            // Immediately drop departed user from live voice participants so viewer list & count stay real-time
+            setActiveVoiceParticipants((prev) => prev.filter((p) => p.userId !== ev.userId));
+            seatFirstMissingAtRef.current.delete(ev.userId);
             // Only clear presence & emit leave notification on confirmed departure (explicit leave
             // OR grace-expired disconnect) so brief network hiccups NEVER spam leave notices or replay VIP entry,
             // while a genuine leave/disconnect + rejoin plays VIP entry once again!
@@ -4417,8 +4437,12 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
               seenPartyWelcomeIdsRef.current.delete(ev.userId);
               if (ev.userId !== effectiveUserId) {
                 const cachedProfile = knownProfileByUserIdRef.current.get(ev.userId);
+                const seatedEntry = (activePartyRoomRef.current?.seats || []).find(
+                  (s: any) => s?.user?.id === ev.userId
+                );
                 const resolvedName =
                   (typeof ev.displayName === 'string' && ev.displayName.trim()) ||
+                  seatedEntry?.user?.displayName ||
                   cachedProfile?.displayName ||
                   'Guest';
                 const leaveKey = ev.joinSessionId
@@ -4429,22 +4453,29 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   {
                     id: ev.userId,
                     displayName: resolvedName,
-                    avatar: ev.avatar || cachedProfile?.avatar || '',
+                    avatar: ev.avatar || seatedEntry?.user?.avatar || cachedProfile?.avatar || '',
                     vipTier: typeof ev.vipTier === 'number' ? ev.vipTier : cachedProfile?.vipTier,
                     level: typeof ev.level === 'number' ? ev.level : cachedProfile?.level,
                     isHost: typeof ev.isHost === 'boolean' ? ev.isHost : cachedProfile?.isHost,
                   },
                   leaveKey
                 );
-              }
-              // Sync server-released seat to Firestore atomically ONLY if user is genuinely absent
-              if (
-                ev.seatReleased &&
-                isUserHost &&
-                ev.userId !== effectiveUserId &&
-                !activePresentUserIdsRef.current.has(ev.userId)
-              ) {
-                releaseDisconnectedPartyUserSeatAtomic(roomId, ev.userId).catch(() => {});
+                // Always clear any Firestore seat held by the departed user (even if WS cache restarted)
+                const hasFirestoreSeat = Boolean(seatedEntry);
+                const canCleanSeat =
+                  isUserHost ||
+                  canModerateRef.current ||
+                  activePartyRoomRef.current?.actingHostId === effectiveUserId;
+                if ((ev.seatReleased || hasFirestoreSeat) && canCleanSeat) {
+                  deleteDoc(doc(db, 'partyRooms', roomId, 'voiceParticipants', ev.userId)).catch(() => {});
+                  releaseDisconnectedPartyUserSeatAtomic(roomId, ev.userId)
+                    .then((res) => {
+                      if (res?.success && Array.isArray(res.seats) && typeof res.seatVersion === 'number') {
+                        realtimeSocket.syncPartySeats(roomId, res.seats, res.seatVersion);
+                      }
+                    })
+                    .catch(() => {});
+                }
               }
             }
           }
@@ -4806,10 +4837,20 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       void partyRtcRouter.handleForegroundResume(roomId, 'Network restored');
       unlockAllRemoteAudioPlayback().catch(() => {});
     };
+    const handleTabUnload = () => {
+      // On browser tab close / page unload, immediately send explicit leave for non-host guests
+      // so seats vacate and "<Name> left the room." appears right away without waiting for timeout.
+      if (!isUserHost) {
+        partyRoomDataService.leavePartyRoom(roomId);
+      }
+    };
     window.addEventListener('online', handleNetworkOnline);
+    window.addEventListener('beforeunload', handleTabUnload);
 
     return () => {
       cancelled = true;
+      appendRoomPresenceCommentRef.current = null;
+      seatFirstMissingAtRef.current.clear();
       partyBackgroundLifecycle.deactivatePartyRoom(roomId);
       unsubWsPartyRoom();
       partyRoomDataService.leavePartyRoom(roomId);
@@ -4818,6 +4859,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         joinNotificationTimerRef.current = null;
       }
       window.removeEventListener('online', handleNetworkOnline);
+      window.removeEventListener('beforeunload', handleTabUnload);
       partyRtcRouter.stopPartyVoice(roomId).catch(() => {});
     };
     // CRITICAL: Depend ONLY on activePartyRoom?.id & effectiveUserId (NOT sessionId) so async sessionId hydration
@@ -5041,6 +5083,101 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     };
   }, [activePartyRoom?.id, partyAudioAutoplayBlocked, unlockAllRemoteAudioPlayback]);
 
+  // Real-time Ghost Seat Reconciler: removes any seated user whose internet dropped or who closed the app
+  // without leaving cleanly. Runs automatically every 10s (18s grace) and INSTANTLY when Host refreshes.
+  const reconcileGhostPartySeats = useCallback(
+    async (forceImmediate = false): Promise<number> => {
+      const room = activePartyRoomRef.current;
+      const roomId = room?.id;
+      if (!roomId || !effectiveUserId) return 0;
+      const canManageSeats =
+        room.host?.id === effectiveUserId ||
+        canModerateRef.current ||
+        room.actingHostId === effectiveUserId;
+      if (!canManageSeats) return 0;
+      // Never prune seats when our own WebSocket presence is offline or not yet hydrated
+      if (!wsViewersSeededRef.current || !realtimeSocket.isConnected()) return 0;
+
+      const onlineIds = new Set<string>([effectiveUserId]);
+      wsPartyViewersRef.current.forEach((v) => {
+        if (v?.id) onlineIds.add(v.id);
+      });
+      activeVoiceParticipantsRef.current.forEach((p) => {
+        if (p?.userId) onlineIds.add(p.userId);
+      });
+
+      const seats = Array.isArray(room.seats) ? room.seats : [];
+      const now = Date.now();
+      const GHOST_SEAT_GRACE_MS = 18_000;
+      const ghostsToEvict: Array<{ id: string; displayName: string; avatar?: string; vipTier?: number; level?: number }> = [];
+
+      for (const seat of seats) {
+        const seatUser = seat?.user;
+        const uid = seatUser?.id;
+        if (!uid || uid === effectiveUserId) continue;
+
+        if (onlineIds.has(uid)) {
+          seatFirstMissingAtRef.current.delete(uid);
+          continue;
+        }
+
+        const firstMissingAt = seatFirstMissingAtRef.current.get(uid) ?? now;
+        if (!seatFirstMissingAtRef.current.has(uid)) {
+          seatFirstMissingAtRef.current.set(uid, firstMissingAt);
+        }
+
+        if (forceImmediate || now - firstMissingAt >= GHOST_SEAT_GRACE_MS) {
+          ghostsToEvict.push({
+            id: uid,
+            displayName: seatUser.displayName || 'Guest',
+            avatar: seatUser.avatar,
+            vipTier: seatUser.vipTier,
+            level: seatUser.level,
+          });
+        }
+      }
+
+      if (ghostsToEvict.length === 0) return 0;
+
+      let evictedCount = 0;
+      for (const ghost of ghostsToEvict) {
+        seatFirstMissingAtRef.current.delete(ghost.id);
+        activePresentUserIdsRef.current.delete(ghost.id);
+        seenPartyWelcomeIdsRef.current.delete(ghost.id);
+        deleteDoc(doc(db, 'partyRooms', roomId, 'voiceParticipants', ghost.id)).catch(() => {});
+        const res = await releaseDisconnectedPartyUserSeatAtomic(roomId, ghost.id).catch(() => null);
+        if (res?.success && Array.isArray(res.seats) && typeof res.seatVersion === 'number') {
+          realtimeSocket.syncPartySeats(roomId, res.seats, res.seatVersion);
+          evictedCount += 1;
+          appendRoomPresenceCommentRef.current?.(
+            'leave',
+            {
+              id: ghost.id,
+              displayName: ghost.displayName,
+              avatar: ghost.avatar || '',
+              vipTier: ghost.vipTier,
+              level: ghost.level,
+              isHost: false,
+            },
+            `leave_ghost:${ghost.id}:${Math.floor(now / 15_000)}`
+          );
+        }
+      }
+      return evictedCount;
+    },
+    [effectiveUserId]
+  );
+
+  useEffect(() => {
+    if (!activePartyRoom?.id) return;
+    const canManageSeats = isHost || isActingHost || canModerate;
+    if (!canManageSeats) return;
+    const timer = setInterval(() => {
+      void reconcileGhostPartySeats(false);
+    }, 10_000);
+    return () => clearInterval(timer);
+  }, [activePartyRoom?.id, isHost, isActingHost, canModerate, reconcileGhostPartySeats]);
+
   // Scoped recovery when user pulls down or taps Refresh inside the active Party Room
   useEffect(() => {
     if (partyRefreshTick <= 0 || partyRefreshTick === lastHandledPartyRefreshTickRef.current) return;
@@ -5050,10 +5187,23 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     setPartyVoiceError(null);
     setPartyVoiceRetryToken((prev) => prev + 1);
     unlockAllRemoteAudioPlayback().catch(() => {});
-    showToast('Party Room & audio refreshed');
-  }, [partyRefreshTick, activePartyRoom?.id, unlockAllRemoteAudioPlayback]);
 
-  // Build deduplicated active audience list strictly from real live voiceParticipants + self
+    // When Host/Mod refreshes the broad, immediately prune any offline ghost seats & stale viewers
+    if (wsViewersSeededRef.current && realtimeSocket.isConnected()) {
+      const liveWsIds = new Set(wsPartyViewersRef.current.map((v) => v.id));
+      if (effectiveUserId) liveWsIds.add(effectiveUserId);
+      setActiveVoiceParticipants((prev) => prev.filter((p) => liveWsIds.has(p.userId)));
+    }
+    void reconcileGhostPartySeats(true).then((pruned) => {
+      showToast(
+        pruned > 0
+          ? `Refreshed — cleared ${pruned} offline seat${pruned > 1 ? 's' : ''}`
+          : 'Party Room & audio refreshed'
+      );
+    });
+  }, [partyRefreshTick, activePartyRoom?.id, effectiveUserId, unlockAllRemoteAudioPlayback, reconcileGhostPartySeats]);
+
+  // Build deduplicated active audience list strictly from real-time online viewers + active voice peers
   const realViewersList: User[] = useMemo(() => {
     if (!activePartyRoom) return [];
     const byId = new Map<string, User>();
@@ -5067,8 +5217,38 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       byId.set(u.id, u);
     };
 
+    const wsAuthoritative = wsViewersSeededRef.current && realtimeSocket.isConnected();
+
+    // 1. Primary authoritative real-time presence: WebSocket live room roster
+    wsPartyViewers.forEach((v) => {
+      const isHostPeer = v.isHost || v.id === activePartyRoom.host?.id;
+      const baseHost = isHostPeer ? activePartyRoom.host : undefined;
+      addUniqueViewer({
+        id: v.id,
+        uniqueId: v.uniqueId || baseHost?.uniqueId || v.id,
+        username: (v.displayName || baseHost?.username || 'user').replace(/\s+/g, ''),
+        displayName: v.displayName || baseHost?.displayName || 'Alpha User',
+        avatar: safeImageSrc(v.avatar || baseHost?.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
+        bio: baseHost?.bio || 'Alpha Mate live party member',
+        followersCount: baseHost?.followersCount || 0,
+        followingCount: baseHost?.followingCount || 0,
+        likesCount: baseHost?.likesCount || 0,
+        level: Number(v.level ?? baseHost?.level ?? 0),
+        xp: baseHost?.xp || 0,
+        nextLevelXp: baseHost?.nextLevelXp || 50000,
+        vipTier: v.vipTier ?? baseHost?.vipTier ?? 0,
+        countryFlag: v.countryFlag || baseHost?.countryFlag,
+        coins: baseHost?.coins || 0,
+        diamonds: baseHost?.diamonds || 0,
+        isVerified: baseHost?.isVerified || false,
+        isHost: isHostPeer,
+      });
+    });
+
+    // 2. Merge live Agora speakers (only when WS roster is not yet hydrated, OR when peer is actively publishing)
     if (voiceParticipantsLoadedRef.current) {
       activeVoiceParticipants.forEach((p) => {
+        if (wsAuthoritative && !p.isPublishing) return;
         const isHostPeer = p.isHost || p.userId === activePartyRoom.host?.id;
         const baseHost = isHostPeer ? activePartyRoom.host : undefined;
         addUniqueViewer({
@@ -5092,74 +5272,30 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           isHost: isHostPeer,
         });
       });
+    }
 
-      wsPartyViewers.forEach((v) => {
-        const isHostPeer = v.isHost || v.id === activePartyRoom.host?.id;
-        const baseHost = isHostPeer ? activePartyRoom.host : undefined;
-        addUniqueViewer({
-          id: v.id,
-          uniqueId: v.uniqueId || baseHost?.uniqueId || v.id,
-          username: (v.displayName || baseHost?.username || 'user').replace(/\s+/g, ''),
-          displayName: v.displayName || baseHost?.displayName || 'Alpha User',
-          avatar: safeImageSrc(v.avatar || baseHost?.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
-          bio: baseHost?.bio || 'Alpha Mate live party member',
-          followersCount: baseHost?.followersCount || 0,
-          followingCount: baseHost?.followingCount || 0,
-          likesCount: baseHost?.likesCount || 0,
-          level: Number(v.level ?? baseHost?.level ?? 0),
-          xp: baseHost?.xp || 0,
-          nextLevelXp: baseHost?.nextLevelXp || 50000,
-          vipTier: v.vipTier ?? baseHost?.vipTier ?? 0,
-          countryFlag: v.countryFlag || baseHost?.countryFlag,
-          coins: baseHost?.coins || 0,
-          diamonds: baseHost?.diamonds || 0,
-          isVerified: baseHost?.isVerified || false,
-          isHost: isHostPeer,
-        });
+    if (effectiveUserId) {
+      addUniqueViewer({
+        ...currentUser,
+        id: effectiveUserId,
+        isHost: effectiveUserId === activePartyRoom.host?.id,
       });
-
-      if (effectiveUserId) {
-        addUniqueViewer({
-          ...currentUser,
-          id: effectiveUserId,
-          isHost: effectiveUserId === activePartyRoom.host?.id,
-        });
-      }
-    } else {
-      wsPartyViewers.forEach((v) => {
-        const isHostPeer = v.isHost || v.id === activePartyRoom.host?.id;
-        addUniqueViewer({
-          ...currentUser,
-          id: v.id,
-          uniqueId: v.uniqueId || v.id,
-          displayName: v.displayName || 'Alpha User',
-          avatar: safeImageSrc(v.avatar, DEFAULT_AVATAR_URL) || DEFAULT_AVATAR_URL,
-          level: Number(v.level ?? 0),
-          vipTier: Number(v.vipTier ?? 0),
-          isHost: isHostPeer,
-        });
-      });
-      if (effectiveUserId) {
-        addUniqueViewer({
-          ...currentUser,
-          id: effectiveUserId,
-          isHost: effectiveUserId === activePartyRoom.host?.id,
-        });
-      }
     }
 
     return Array.from(byId.values());
   }, [activePartyRoom, activeVoiceParticipants, wsPartyViewers, effectiveUserId, currentUser]);
 
-  // Synchronize live activeViewers count from authoritative WS count + real participants.
-  // CRITICAL SCALING FIX: Only the Host writes viewer counts to Firestore (throttled every 4s)
-  // so 50–500+ concurrent viewers never create Firestore write contention that breaks atomic seat transactions!
+  // Synchronize live activeViewers count strictly from real-time online roster.
+  // Only the Host persists throttled viewer counts to Firestore to avoid multi-viewer write contention.
   useEffect(() => {
     if (!activePartyRoom?.id) {
       setActiveViewers(0);
       return;
     }
-    const realCount = Math.max(realViewersList.length, wsPartyViewerCount);
+    const wsAuthoritative = wsViewersSeededRef.current && realtimeSocket.isConnected();
+    const realCount = wsAuthoritative
+      ? Math.max(1, wsPartyViewerCount || realViewersList.length)
+      : Math.max(1, realViewersList.length, wsPartyViewerCount);
     setActiveViewers(realCount);
 
     // Only the Host persists viewer count updates to Firestore (WS server already tracks live counts authoritatively)
@@ -6960,17 +7096,15 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   <form onSubmit={handleSendChat} className="relative flex-1 min-w-0 flex items-center">
                     <input
                       ref={chatInputRef}
-                      type="text"
-                      autoCorrect="on"
-                      autoCapitalize="sentences"
-                      spellCheck={true}
+                      {...NATIVE_CHAT_INPUT_PROPS}
                       placeholder={
                         replyTarget
                           ? `Reply to ${replyTarget.senderName}...`
                           : 'Say...'
                       }
                       value={inputChat}
-                      onChange={(e) => setInputChat(applyChatAutoCorrect(e.target.value, false))}
+                      onChange={(e) => setInputChat(e.target.value)}
+                      onKeyDown={preventSubmitWhileComposing}
                       className="w-full h-10 pl-3.5 pr-16 rounded-full bg-black/45 backdrop-blur-md border border-white/15 text-white placeholder-zinc-300/80 text-[13px] focus:outline-none focus:border-emerald-400/60 focus:bg-black/60 transition-colors"
                     />
                     <div className="absolute right-1.5 flex items-center gap-0.5">

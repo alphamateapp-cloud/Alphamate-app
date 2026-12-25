@@ -1,5 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useMemo, useCallback, useRef } from 'react';
 import { Capacitor } from '@capacitor/core';
+import { deleteDoc, doc } from 'firebase/firestore';
 import { DEFAULT_AVATAR_URL } from '../utils/imageHd';
 import {
   ScreenType,
@@ -7366,6 +7367,26 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       const uid = auth.currentUser?.uid || currentUser.id;
       const isOwnerHost = Boolean(uid && roomToClose.host?.id === uid);
 
+      if (!shouldDelete && !isOwnerHost) {
+        // Vacate any occupied guest/VIP seat BEFORE sending room:leave so the server & all clients
+        // immediately clear the seat DP and never leave a ghost seat behind.
+        const preSafeSeats = Array.isArray(roomToClose.seats) ? roomToClose.seats : [];
+        const preSeated = preSafeSeats.find((s) => s.user?.id === uid);
+        if (preSeated) {
+          const vacated = preSafeSeats.map((s) =>
+            s.user?.id === uid
+              ? { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false, receivedCoins: 0 }
+              : s
+          );
+          const nextSeatVer = Math.max(0, Number((roomToClose as any).seatVersion || 0)) + 1;
+          realtimeSocket.syncPartySeats(roomToClose.id, vacated, nextSeatVer);
+          updatePartyRoomSeat(roomToClose.id, preSeated.seatIndex, null, uid).catch(() => {});
+        }
+        if (uid) {
+          deleteDoc(doc(db, 'partyRooms', roomToClose.id, 'voiceParticipants', uid)).catch(() => {});
+        }
+      }
+
       realtimeSocket.leaveRoom('party', roomToClose.id);
       partyRtcRouter.stopPartyVoice(roomToClose.id).catch(() => {});
 
@@ -7516,12 +7537,12 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             partyHostAutoCloseTimersRef.current.set(roomToClose.id, autoCloseTimer);
           }
         } else {
-          // Guest / Viewer left: release any guest seat they occupied and sync accurate remaining viewer count
+          // Guest / Viewer left: reflect vacated seat locally & sync accurate remaining viewer count
           const mySeated = safeSeats.find((s) => s.user?.id === uid);
           const vacatedSeats = mySeated
             ? safeSeats.map((s) =>
                 s.user?.id === uid
-                  ? { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false }
+                  ? { ...s, user: null, isSpeaking: false, isMuted: false, isHostMuted: false, receivedCoins: 0 }
                   : s
               )
             : safeSeats;
@@ -7531,14 +7552,8 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             activeViewers: nextViewers,
           };
           setPartyRooms((prev) => prev.map((r) => (r.id === roomToClose.id ? updatedRoom : r)));
-          // Sync seat departure even while owner is temporarily away so room stays accurate
           const isRoomOpen = roomToClose.isHostPresent !== false || roomToClose.ownerAway === true;
           if (isRoomOpen) {
-            if (mySeated) {
-              const nextSeatVersion = Math.max(0, Number((roomToClose as any).seatVersion || 0)) + 1;
-              realtimeSocket.syncPartySeats(roomToClose.id, vacatedSeats, nextSeatVersion);
-              updatePartyRoomSeat(roomToClose.id, mySeated.seatIndex, null, uid).catch(() => {});
-            }
             realtimeSocket.announcePartyRoom({
               id: roomToClose.id,
               ...(roomToClose.sessionId ? { sessionId: roomToClose.sessionId } : {}),
