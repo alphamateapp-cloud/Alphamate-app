@@ -392,7 +392,7 @@ export const DEFAULT_APP_CONFIG: SuperAdminAppConfig = {
   maintenanceMode: false,
   maintenanceMessage: 'Alpha Mate is undergoing scheduled maintenance. Please check back shortly.',
   minSupportedVersion: '1.5.3',
-  latestVersion: '1.5.7',
+  latestVersion: '1.5.8',
   minAndroidBuildCode: 18,
   forceUpdateEnabled: true,
   autoEnforceAndroidServerVersion: false,

@@ -345,6 +345,15 @@ export interface LiveStream {
   coverImageUrl?: string;
   country?: string;
   countryFlag?: string;
+  /** Synchronized Live Stream background music state */
+  isMusicPlaying?: boolean;
+  musicTrack?: PartyMusicTrack | null;
+  musicStartedAtMs?: number;
+  musicPositionSec?: number;
+  musicQueue?: PartyMusicTrack[];
+  musicLoop?: boolean;
+  musicUpdatedBy?: string;
+  nowPlaying?: string;
 }
 
 export interface PartySeat {

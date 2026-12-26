@@ -79,6 +79,12 @@ import {
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
 import { FastGiftDrawer, FastGiftRecipient, FastGiftSendOptions } from '../components/live/FastGiftDrawer';
 import {
+  FloatingGiftComboButton,
+  FloatingComboSession,
+  FLOATING_COMBO_MAX,
+  FLOATING_COMBO_WINDOW_MS,
+} from '../components/live/FloatingGiftComboButton';
+import {
   downloadGiftToLocalCache,
   hydrateGiftMediaCacheIndex,
   syncAdminGiftsCache,
@@ -414,6 +420,11 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
 
   // Modals & Drawers
   const [showGiftDrawer, setShowGiftDrawer] = useState(false);
+  const [floatingPartyCombo, setFloatingPartyCombo] = useState<
+    (FloatingComboSession & {
+      targets: Array<{ id: string; displayName: string }>;
+    }) | null
+  >(null);
   const [selectedGift, setSelectedGift] = useState<Gift | null>(() => publishedCatalogGifts[0] || null);
   const publishedCatalogGiftsRef = useRef<Gift[]>(publishedCatalogGifts);
   // Keep the selected gift synchronized when Admin adds, edits, pauses, or removes gifts live.
@@ -5696,21 +5707,41 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     }
   };
 
+  // Clear floating combo whenever leaving/switching party rooms or reopening the Gift Drawer
+  useEffect(() => {
+    setFloatingPartyCombo(null);
+  }, [activePartyRoom?.id]);
+
+  useEffect(() => {
+    if (showGiftDrawer) {
+      setFloatingPartyCombo(null);
+    }
+  }, [showGiftDrawer]);
+
   // Send Virtual Gift to 1, multiple, or ALL selected seated users (validated upfront, accurate per-recipient settlement)
-  const handleSendSelectedGift = (options?: FastGiftSendOptions) => {
+  const handleSendSelectedGift = (
+    options?: FastGiftSendOptions & {
+      overrideGift?: Gift;
+      lockedTargets?: Array<{ id: string; displayName: string }>;
+      fromFloatingCombo?: boolean;
+    }
+  ) => {
     if (!activePartyRoom?.id) return;
-    if (!selectedGift) {
+    const giftToSend = options?.overrideGift || selectedGift;
+    if (!giftToSend) {
       showToast('No gifts are available right now.');
       return;
     }
-    const giftCost = selectedGift.costInCoins ?? selectedGift.coins;
+    const giftCost = giftToSend.costInCoins ?? giftToSend.coins;
 
-    // Resolve target recipients from multi-select seated bar, or direct Action Sheet target
+    // Resolve target recipients from locked combo targets, multi-select seated bar, or direct Action Sheet target
     const validSelectedTargets = seatedGiftRecipients.filter((r) =>
       selectedGiftRecipientIds.includes(r.id)
     );
     const targets: Array<{ id: string; displayName: string }> =
-      validSelectedTargets.length > 0
+      options?.lockedTargets && options.lockedTargets.length > 0
+        ? options.lockedTargets
+        : validSelectedTargets.length > 0
         ? validSelectedTargets.map((r) => ({ id: r.id, displayName: r.displayName }))
         : giftRecipientUser
           ? [{ id: giftRecipientUser.id, displayName: giftRecipientUser.displayName }]
@@ -5727,19 +5758,19 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     if (coins < totalRequiredCoins) {
       showToast(
         targets.length > 1
-          ? `Insufficient coins! You need ${totalRequiredCoins.toLocaleString()} coins (${targets.length} × ${giftCost.toLocaleString()}) for ${selectedGift.name}. Recharge in Wallet 💰`
-          : `Insufficient coins! You need ${totalRequiredCoins.toLocaleString()} coins for ${selectedGift.name}. Recharge in Wallet 💰`
+          ? `Insufficient coins! You need ${totalRequiredCoins.toLocaleString()} coins (${targets.length} × ${giftCost.toLocaleString()}) for ${giftToSend.name}. Recharge in Wallet 💰`
+          : `Insufficient coins! You need ${totalRequiredCoins.toLocaleString()} coins for ${giftToSend.name}. Recharge in Wallet 💰`
       );
       return;
     }
 
-    const comboNum = Math.max(1, Number(options?.comboCount || 1));
+    const comboNum = Math.min(FLOATING_COMBO_MAX, Math.max(1, Number(options?.comboCount || 1)));
     const keepDrawerOpen = Boolean(options?.keepDrawerOpen);
 
     // Execute accurate coin deduction & recipient credit for each selected recipient (zero double-charging)
     const succeededTargets: Array<{ id: string; displayName: string }> = [];
     for (const target of targets) {
-      const sentOk = sendLiveGift(selectedGift, target.id, 1, target.displayName, {
+      const sentOk = sendLiveGift(giftToSend, target.id, 1, target.displayName, {
         context: 'party',
         roomId: activePartyRoom.id,
       });
@@ -5766,7 +5797,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     spawnHeart();
 
     const hydratedGiftToSend = resolveGiftWithOfficialCatalog(
-      { gift: selectedGift },
+      { gift: giftToSend },
       publishedCatalogGiftsRef.current
     );
 
@@ -5800,7 +5831,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     const giftMsgId = giftEventId;
     const comboSuffix = comboNum > 1 ? ` (Combo x${comboNum})` : '';
     const multiPrefix = succeededTargets.length > 1 ? `${succeededTargets.length}× ` : '';
-    const giftSyncText = `sent ${multiPrefix}${selectedGift.name} to ${recipientSummary}${comboSuffix}`;
+    const giftSyncText = `sent ${multiPrefix}${giftToSend.name} to ${recipientSummary}${comboSuffix}`;
 
     // Persist gift event to Firestore for cross-device gift animation sync & session leaderboard ONLY
     // (never displayed inside the bottom comment feed — shown exclusively via the top sliding gift banner)
@@ -5817,9 +5848,9 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
         },
         text: giftSyncText,
         type: 'gift',
-        giftId: selectedGift.id,
-        giftName: selectedGift.name,
-        giftIcon: selectedGift.icon,
+        giftId: giftToSend.id,
+        giftName: giftToSend.name,
+        giftIcon: giftToSend.icon,
         giftCoins: totalChargedCoins,
         quantity: succeededTargets.length,
         recipientId: succeededTargets[0].id,
@@ -5871,8 +5902,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                 ...g,
                 totalCoins: g.totalCoins + totalChargedCoins,
                 giftCount: (g.giftCount || 0) + succeededTargets.length,
-                lastGiftName: selectedGift.name,
-                lastGiftIcon: selectedGift.icon,
+                lastGiftName: giftToSend.name,
+                lastGiftIcon: giftToSend.icon,
               }
             : g
         );
@@ -5883,8 +5914,8 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             user: { ...currentUser, id: mySenderId },
             totalCoins: totalChargedCoins,
             giftCount: succeededTargets.length,
-            lastGiftName: selectedGift.name,
-            lastGiftIcon: selectedGift.icon,
+            lastGiftName: giftToSend.name,
+            lastGiftIcon: giftToSend.icon,
           },
         ];
       }
@@ -5895,17 +5926,41 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       setLeftRoomPKScore((prev) => prev + totalChargedCoins);
     }
 
-    if (!keepDrawerOpen) {
+    // Activate / refresh TikTok-style floating round COMBO button (drawer closes, user taps COMBO up to x100)
+    const comboSessionKey = `${giftToSend.id}_${succeededTargets.map((t) => t.id).join(',')}`;
+    setFloatingPartyCombo({
+      sessionKey: comboSessionKey,
+      gift: hydratedGiftToSend,
+      comboCount: comboNum,
+      unitTapCost: totalChargedCoins,
+      recipientLabel: recipientSummary,
+      lastTapAtMs: now,
+      durationMs: FLOATING_COMBO_WINDOW_MS,
+      targets: succeededTargets,
+    });
+
+    if (!keepDrawerOpen && !options?.fromFloatingCombo) {
       setShowGiftDrawer(false);
       setGiftRecipientUser(null);
       showToast(
         succeededTargets.length > 1
-          ? `Sent ${selectedGift.name} to ${recipientSummary} (${totalChargedCoins.toLocaleString()} 💰)! 🎁`
-          : `Sent ${selectedGift.name} to ${recipientSummary}! 🎁`
+          ? `Sent ${giftToSend.name} to ${recipientSummary} (${totalChargedCoins.toLocaleString()} 💰)! 🎁`
+          : `Sent ${giftToSend.name} to ${recipientSummary}! 🎁`
       );
-    } else if (comboNum === 1 || comboNum % 5 === 0) {
-      showToast(`🔥 Combo x${comboNum} ${selectedGift.name} → ${recipientSummary}!`);
     }
+  };
+
+  const handlePartyFloatingComboTap = () => {
+    if (!floatingPartyCombo) return;
+    if (floatingPartyCombo.comboCount >= FLOATING_COMBO_MAX) return;
+    const nextCount = Math.min(FLOATING_COMBO_MAX, floatingPartyCombo.comboCount + 1);
+    handleSendSelectedGift({
+      keepDrawerOpen: false,
+      comboCount: nextCount,
+      overrideGift: floatingPartyCombo.gift,
+      lockedTargets: floatingPartyCombo.targets,
+      fromFloatingCombo: true,
+    });
   };
 
   // Seat Click handler (take empty seat / step down / lock / interact with occupied seat / VIP 1 Host-only controls)
@@ -7411,6 +7466,17 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
             setCurrentScreen('wallet');
           }}
         />
+
+        {/* TikTok-Style Floating Round COMBO Button (pops up after closing Gift Box; continuous combo up to x100) */}
+        {!showGiftDrawer && (
+          <FloatingGiftComboButton
+            session={floatingPartyCombo}
+            coins={coins}
+            onComboTap={handlePartyFloatingComboTap}
+            onExpire={() => setFloatingPartyCombo(null)}
+            bottomOffsetClassName="bottom-[calc(var(--app-safe-bottom,0px)+84px)]"
+          />
+        )}
 
         {/* User Action Sheet Modal for Guest Seats, Host, Viewers & Comments */}
         {selectedUserForActionSheet && (

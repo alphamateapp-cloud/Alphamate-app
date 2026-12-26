@@ -169,7 +169,9 @@ function createFirestoreInstance() {
 function createFirebaseAuth() {
   if (Capacitor.isNativePlatform()) {
     try {
-      return initializeAuth(app, { persistence: indexedDBLocalPersistence });
+      return initializeAuth(app, {
+        persistence: [indexedDBLocalPersistence, browserLocalPersistence],
+      });
     } catch (error) {
       // Another module may already have initialized Auth.
       console.warn('Firebase Auth already initialized; using existing instance.', error);
@@ -380,24 +382,29 @@ export function isFirestoreContentionError(error: unknown): boolean {
   );
 }
 
-const partyRoomTxQueue = new Map<string, Promise<unknown>>();
-const activePartyRoomTxCount = new Map<string, number>();
+const serializedTxQueue = new Map<string, Promise<unknown>>();
+const activeSerializedTxCount = new Map<string, number>();
 
-async function runPartyRoomTransactionWithRetry<T>(
-  roomId: string,
+/**
+ * Serializes concurrent Firestore transactions targeting the same document key on this client
+ * and automatically retries with jittered backoff on Firestore Enterprise Edition optimistic
+ * concurrency errors ("the stored version does not match the required base version" / aborted).
+ */
+export async function runSerializedTransactionWithRetry<T>(
+  queueKey: string,
   txFn: (transaction: Parameters<Parameters<typeof runTransaction>[1]>[0]) => Promise<T>,
   maxAttempts = 10
 ): Promise<T> {
-  const prev = partyRoomTxQueue.get(roomId) || Promise.resolve();
+  const prev = serializedTxQueue.get(queueKey) || Promise.resolve();
   let releaseQueue!: () => void;
   const currentGate = new Promise<void>((resolve) => {
     releaseQueue = resolve;
   });
   const chained = prev.catch(() => {}).then(() => currentGate);
-  partyRoomTxQueue.set(roomId, chained);
+  serializedTxQueue.set(queueKey, chained);
 
   await prev.catch(() => {});
-  activePartyRoomTxCount.set(roomId, (activePartyRoomTxCount.get(roomId) || 0) + 1);
+  activeSerializedTxCount.set(queueKey, (activeSerializedTxCount.get(queueKey) || 0) + 1);
   try {
     let lastError: unknown;
     for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
@@ -417,17 +424,25 @@ async function runPartyRoomTransactionWithRetry<T>(
     }
     throw lastError;
   } finally {
-    const nextCount = (activePartyRoomTxCount.get(roomId) || 1) - 1;
+    const nextCount = (activeSerializedTxCount.get(queueKey) || 1) - 1;
     if (nextCount <= 0) {
-      activePartyRoomTxCount.delete(roomId);
+      activeSerializedTxCount.delete(queueKey);
     } else {
-      activePartyRoomTxCount.set(roomId, nextCount);
+      activeSerializedTxCount.set(queueKey, nextCount);
     }
     releaseQueue();
-    if (partyRoomTxQueue.get(roomId) === chained) {
-      partyRoomTxQueue.delete(roomId);
+    if (serializedTxQueue.get(queueKey) === chained) {
+      serializedTxQueue.delete(queueKey);
     }
   }
+}
+
+async function runPartyRoomTransactionWithRetry<T>(
+  roomId: string,
+  txFn: (transaction: Parameters<Parameters<typeof runTransaction>[1]>[0]) => Promise<T>,
+  maxAttempts = 10
+): Promise<T> {
+  return runSerializedTransactionWithRetry(`party_room_${roomId}`, txFn, maxAttempts);
 }
 
 let firestoreQuotaExceededState = false;
@@ -546,6 +561,11 @@ export function handleBackgroundWriteError(
   if (isFirestoreQuotaExceededError(error)) {
     notifyFirestoreQuotaExceeded();
     console.warn(`Firestore Quota Exceeded on background write (${path || 'unknown'}); pausing non-essential syncs.`);
+    return;
+  }
+  if (isFirestoreContentionError(error)) {
+    const msg = error instanceof Error ? error.message : String(error);
+    console.warn(`Firestore concurrent write contention (${path || 'unknown'}): ${msg}`);
     return;
   }
   if (isTransientFirestoreNetworkError(error)) {
@@ -1241,61 +1261,130 @@ function stripUndefinedFields<T>(value: T): T {
  */
 export async function syncUserProfileToFirestore(
   userData: any,
-  options?: { background?: boolean; isNewUserDoc?: boolean; allowWalletWrite?: boolean }
-) {
-  if (!userData?.id) return;
-  if (options?.background && isFirestoreQuotaExceeded()) return;
-  const path = `users/${userData.id}`;
-  try {
-    const {
-      password: _omitPassword,
-      coverImage,
-      coins,
-      diamonds,
-      heldDiamonds,
-      lastAgencyCreditTxId: _omitAgencyTx,
-      lastGiftCreditTxId: _omitGiftTx,
-      ...restUser
-    } = userData;
-    const rawProfile: Record<string, any> = {
-      ...restUser,
-      usernameLower: String(userData.username || '').trim().toLowerCase(),
-      displayNameLower: String(userData.displayName || '').trim().toLowerCase(),
-      uniqueIdLower: String(userData.uniqueId || '').trim().toLowerCase(),
-      avatar: sanitizeAvatarString(userData.avatar),
-      updatedAt: new Date().toISOString(),
-    };
-
-    // Never allow background profile syncs to overwrite authoritative Firestore wallet balances
-    // (coins / diamonds / heldDiamonds are mutated exclusively by atomic financial transactions
-    // or explicit wallet operations that pass allowWalletWrite: true or initial account creation).
-    if (options?.isNewUserDoc === true || options?.allowWalletWrite === true) {
-      if (coins !== undefined) rawProfile.coins = coins;
-      if (diamonds !== undefined) rawProfile.diamonds = diamonds;
-      if (heldDiamonds !== undefined) rawProfile.heldDiamonds = heldDiamonds;
-    }
-
-    // Prevent oversized base64 cover images (>80KB) or undefined values from breaking setDoc
-    if (typeof coverImage === 'string' && coverImage.length > 0 && coverImage.length <= 80000) {
-      rawProfile.coverImage = coverImage;
-    }
-
-    const roleProtectedProfile = stripAdminProtectedUserFields(rawProfile, {
-      isNewUserDoc: options?.isNewUserDoc,
-    });
-    const sanitizedProfile = stripUndefinedFields(roleProtectedProfile);
-    await withFirestoreTimeout(
-      setDoc(doc(db, 'users', userData.id), sanitizedProfile, { merge: true }),
-      9000,
-      'User profile sync'
-    );
-  } catch (error) {
-    if (options?.background) {
-      handleBackgroundWriteError(error, OperationType.WRITE, path);
-      return;
-    }
-    handleFirestoreError(error, OperationType.WRITE, path);
+  options?: {
+    background?: boolean;
+    isNewUserDoc?: boolean;
+    allowWalletWrite?: boolean;
+    retries?: number;
   }
+): Promise<boolean> {
+  if (!userData?.id) return false;
+  if (options?.background && isFirestoreQuotaExceeded()) return false;
+  const path = `users/${userData.id}`;
+  const maxAttempts = Math.max(1, Math.min(4, options?.retries ?? (options?.isNewUserDoc ? 3 : 2)));
+  const nowIso = new Date().toISOString();
+  const nowMs = Date.now();
+
+  const {
+    password: _omitPassword,
+    coverImage,
+    coins,
+    diamonds,
+    heldDiamonds,
+    lastAgencyCreditTxId: _omitAgencyTx,
+    lastGiftCreditTxId: _omitGiftTx,
+    ...restUser
+  } = userData;
+
+  const normalizedEmail = String(userData.email || auth.currentUser?.email || '').trim().toLowerCase();
+  const rawProfile: Record<string, any> = {
+    ...restUser,
+    id: userData.id,
+    email: normalizedEmail,
+    emailLower: normalizedEmail,
+    usernameLower: String(userData.username || '').trim().toLowerCase(),
+    displayNameLower: String(userData.displayName || '').trim().toLowerCase(),
+    uniqueIdLower: String(userData.uniqueId || '').trim().toLowerCase(),
+    avatar: sanitizeAvatarString(userData.avatar),
+    updatedAt: nowIso,
+    updatedAtMs: nowMs,
+  };
+
+  if (options?.isNewUserDoc === true) {
+    if (!rawProfile.createdAt) rawProfile.createdAt = nowIso;
+    if (!rawProfile.createdAtMs) rawProfile.createdAtMs = nowMs;
+  }
+
+  // Never allow background profile syncs to overwrite authoritative Firestore wallet balances
+  // (coins / diamonds / heldDiamonds are mutated exclusively by atomic financial transactions
+  // or explicit wallet operations that pass allowWalletWrite: true or initial account creation).
+  if (options?.isNewUserDoc === true || options?.allowWalletWrite === true) {
+    if (coins !== undefined) rawProfile.coins = coins;
+    if (diamonds !== undefined) rawProfile.diamonds = diamonds;
+    if (heldDiamonds !== undefined) rawProfile.heldDiamonds = heldDiamonds;
+  }
+
+  // Prevent oversized base64 cover images (>80KB) or undefined values from breaking setDoc
+  if (typeof coverImage === 'string' && coverImage.length > 0 && coverImage.length <= 80000) {
+    rawProfile.coverImage = coverImage;
+  }
+
+  const roleProtectedProfile = stripAdminProtectedUserFields(rawProfile, {
+    isNewUserDoc: options?.isNewUserDoc,
+  });
+  const sanitizedProfile = stripUndefinedFields(roleProtectedProfile);
+
+  let lastError: unknown = null;
+  for (let attempt = 1; attempt <= maxAttempts; attempt += 1) {
+    try {
+      if (auth.currentUser && auth.currentUser.uid === userData.id) {
+        await ensureFreshFirebaseAuthToken(auth.currentUser, {
+          forceRefresh: attempt > 1,
+          maxAttempts: 2,
+        }).catch(() => null);
+      }
+
+      const timeoutMs = options?.isNewUserDoc ? 14000 : 10000;
+      await withFirestoreTimeout(
+        setDoc(doc(db, 'users', userData.id), sanitizedProfile, { merge: true }),
+        timeoutMs,
+        'User profile sync'
+      );
+      cacheUserProfile(userData.id, {
+        ...(userProfileMemoryCache.get(userData.id)?.data || {}),
+        ...sanitizedProfile,
+      });
+      return true;
+    } catch (error) {
+      lastError = error;
+      const shouldRetry =
+        attempt < maxAttempts &&
+        (isTransientFirestoreNetworkError(error) || isAuthNetworkError(error));
+      if (shouldRetry) {
+        await new Promise((resolve) => setTimeout(resolve, attempt * 850));
+        continue;
+      }
+      // If an update hit PERMISSION_DENIED because an older doc didn't exist yet or had a protected
+      // field mismatch, retry once with a minimal safe profile strip (strictly non-admin fields).
+      if (attempt < maxAttempts && isPermissionDeniedError(error) && options?.isNewUserDoc) {
+        const ultraSafe = stripUndefinedFields(
+          stripAdminProtectedUserFields(rawProfile, { isNewUserDoc: false })
+        );
+        try {
+          await withFirestoreTimeout(
+            setDoc(doc(db, 'users', userData.id), ultraSafe, { merge: true }),
+            12000,
+            'User profile safe retry sync'
+          );
+          cacheUserProfile(userData.id, {
+            ...(userProfileMemoryCache.get(userData.id)?.data || {}),
+            ...ultraSafe,
+          });
+          return true;
+        } catch (fallbackErr) {
+          lastError = fallbackErr;
+        }
+      }
+      break;
+    }
+  }
+
+  if (options?.background) {
+    handleBackgroundWriteError(lastError, OperationType.WRITE, path);
+    return false;
+  }
+  handleFirestoreError(lastError, OperationType.WRITE, path);
+  return false;
 }
 
 // =========================================================================
@@ -1878,7 +1967,7 @@ export async function updatePartyRoomHeartbeat(roomId: string, activeViewers?: n
   if (!roomId || isFirestoreQuotaExceeded() || !auth.currentUser?.uid) return;
   // Yield to in-flight seat/coin/lock transactions on this room so heartbeat writes
   // never trigger optimistic-concurrency version conflicts ("stored version does not match").
-  if ((activePartyRoomTxCount.get(roomId) || 0) > 0) return;
+  if ((activeSerializedTxCount.get(`party_room_${roomId}`) || 0) > 0) return;
   try {
     const nowMs = Date.now();
     await updateDoc(doc(db, 'partyRooms', roomId), {
@@ -4242,7 +4331,7 @@ export async function executeSixtyFortyGiftTransaction(
   const senderWalletTxRef = doc(db, 'users', authUid, 'walletTransactions', senderWalletTxId);
 
   try {
-    await runTransaction(db, async (transaction) => {
+    await runSerializedTransactionWithRetry(`gift_tx_${authUid}`, async (transaction) => {
       // Idempotency guard: check sender's own walletTransactions entry (always readable by owner)
       // and the global giftTransactions ledger so duplicate retries never debit or credit twice.
       const existingSenderWalletTxSnap = await transaction.get(senderWalletTxRef);

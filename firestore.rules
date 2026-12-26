@@ -167,7 +167,7 @@ service cloud.firestore {
         'moderation', 'restrictions', 'warnings', 'latestWarning', 'activeWarning',
         'lastAdminAction', 'adminActions',
         'blueTick', 'hasBlueTick', 'verificationStatus',
-        'kycVerified', 'kycBadgeActive', 'kycApprovedAt', 'kycApprovedBy', 'kycRejectionReason',
+        'kycApprovedAt', 'kycApprovedBy', 'kycRejectionReason',
         'totalWithdrawnDiamonds', 'totalWithdrawnPkr',
         'deviceId', 'deviceFingerprint', 'deviceModel', 'deviceBrand', 'androidVersion', 'appVersion', 'platform', 'ipAddress', 'lastIp', 'lastSeenAt', 'lastSeenAtMs', 'lastLoginAt', 'lastKnownLocation',
         'verificationReason', 'verificationUpdatedAt', 'verificationUpdatedBy',
@@ -184,6 +184,8 @@ service cloud.firestore {
         && (!('isVerified' in data) || data.isVerified == false)
         && (!('greenTick' in data) || data.greenTick == false)
         && (!('isAccountVerified' in data) || data.isAccountVerified == false)
+        && (!('kycVerified' in data) || data.kycVerified == false)
+        && (!('kycBadgeActive' in data) || data.kycBadgeActive == false)
         && (!('kycStatus' in data) || data.kycStatus == 'not_verified')
         && (!('accountStatus' in data) || data.accountStatus in ['active', 'deactivated', 'pending_deletion']);
     }

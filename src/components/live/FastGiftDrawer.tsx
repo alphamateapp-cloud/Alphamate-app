@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDown, ArrowUp, Check, Crown, Flame, Gift as GiftIcon, Layers, ListOrdered, Users, X } from 'lucide-react';
+import { ArrowDown, ArrowUp, Check, Crown, Gift as GiftIcon, Layers, ListOrdered, Users, X } from 'lucide-react';
 import { Gift } from '../../types';
 import { GiftCacheBadge, GiftCacheBar, GiftIconImage } from './GiftBoxMedia';
 import { DEFAULT_AVATAR_URL, safeImageSrc } from '../../utils/imageHd';
@@ -125,7 +125,6 @@ interface FastGiftDrawerProps {
 }
 
 const LIVE_QUANTITIES = [1, 5, 10, 66, 99, 188, 520] as const;
-const COMBO_WINDOW_MS = 4500;
 
 /**
  * High-performance isolated Gift Drawer component.
@@ -156,9 +155,6 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
 }) => {
   const [cacheSnapshot, setCacheSnapshot] = useState(() => getGiftMediaCacheSnapshot());
   const [priceSortOrder, setPriceSortOrder] = useState<'default' | 'desc' | 'asc'>('desc');
-  const [comboCount, setComboCount] = useState<number>(0);
-  const [comboGiftId, setComboGiftId] = useState<string | null>(null);
-  const comboResetTimerRef = useRef<number | null>(null);
   const giftGridRef = useRef<HTMLDivElement | null>(null);
 
   const sortedGifts = useMemo(() => {
@@ -202,29 +198,13 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
     onToggleSelectAll,
   };
 
-  const resetComboSession = React.useCallback(() => {
-    if (comboResetTimerRef.current !== null) {
-      window.clearTimeout(comboResetTimerRef.current);
-      comboResetTimerRef.current = null;
-    }
-    setComboCount(0);
-    setComboGiftId(null);
+  const handleSelectGift = React.useCallback((g: Gift) => {
+    warmGiftForInstantPlayback(g);
+    callbacksRef.current.onSelectGift(g);
   }, []);
-
-  const handleSelectGift = React.useCallback(
-    (g: Gift) => {
-      if (g.id !== comboGiftId) {
-        resetComboSession();
-      }
-      warmGiftForInstantPlayback(g);
-      callbacksRef.current.onSelectGift(g);
-    },
-    [comboGiftId, resetComboSession]
-  );
 
   useEffect(() => {
     if (!isOpen) {
-      resetComboSession();
       return;
     }
     setCacheSnapshot(getGiftMediaCacheSnapshot());
@@ -238,15 +218,7 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
     return subscribeGiftMediaCache(() => {
       setCacheSnapshot(getGiftMediaCacheSnapshot());
     });
-  }, [isOpen, resetComboSession, selectedGift, sortedGifts, gifts]);
-
-  useEffect(() => {
-    return () => {
-      if (comboResetTimerRef.current !== null) {
-        window.clearTimeout(comboResetTimerRef.current);
-      }
-    };
-  }, []);
+  }, [isOpen, selectedGift, sortedGifts, gifts]);
 
   if (!isOpen) return null;
 
@@ -274,7 +246,6 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
   const totalCost = unitCost * effectiveMultiplier;
   const hasValidRecipient =
     Boolean(activeGift) && (!hasMultiSelectRecipients || selectedCount > 0 || Boolean(recipientLabel));
-  const canAfford = Boolean(activeGift) && hasValidRecipient && (totalCost > 0 ? coins >= totalCost : coins >= unitCost);
 
   const selectedSummaryText = hasMultiSelectRecipients
     ? selectedCount === 0
@@ -285,23 +256,6 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
       ? `All (${selectedCount})`
       : `${selectedCount} recipients`
     : recipientLabel || '';
-
-  const handleComboSendTap = () => {
-    if (!activeGift) return;
-    const nextCombo = comboGiftId === activeGift.id ? comboCount + 1 : 1;
-    setComboGiftId(activeGift.id);
-    setComboCount(nextCombo);
-    if (comboResetTimerRef.current !== null) {
-      window.clearTimeout(comboResetTimerRef.current);
-    }
-    comboResetTimerRef.current = window.setTimeout(() => {
-      setComboCount(0);
-      setComboGiftId(null);
-      comboResetTimerRef.current = null;
-    }, COMBO_WINDOW_MS);
-
-    callbacksRef.current.onSend({ keepDrawerOpen: true, comboCount: nextCombo });
-  };
 
   return (
     <div
@@ -650,32 +604,13 @@ const FastGiftDrawerInner: React.FC<FastGiftDrawerProps> = ({
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {/* Continuous Combo Button: Tap repeatedly to fire smooth combo sequences without closing drawer */}
-              <button
-                type="button"
-                onClick={handleComboSendTap}
-                disabled={!canAfford}
-                className={`px-3 py-2.5 rounded-xl font-black text-xs shadow-lg active:scale-90 transition-transform cursor-pointer flex items-center gap-1 shrink-0 disabled:opacity-45 disabled:cursor-not-allowed ${
-                  comboCount > 0 && comboGiftId === activeGift.id
-                    ? 'bg-gradient-to-r from-amber-400 via-orange-500 to-rose-500 text-black ring-2 ring-amber-200/80'
-                    : 'bg-gradient-to-r from-amber-500 to-orange-500 text-black'
-                }`}
-                title="Tap repeatedly to send a continuous Combo without closing Gift Box"
-              >
-                <Flame className="w-3.5 h-3.5 fill-current shrink-0" />
-                <span className="tabular-nums">
-                  {comboCount > 0 && comboGiftId === activeGift.id ? `Combo x${comboCount}` : 'Combo'}
-                </span>
-              </button>
-
               <button
                 type="button"
                 disabled={!hasValidRecipient}
                 onClick={() => {
-                  resetComboSession();
                   callbacksRef.current.onSend({ keepDrawerOpen: false, comboCount: 1 });
                 }}
-                className="px-4 py-2.5 rounded-xl bg-gradient-to-r from-[#7928CA] via-[#9333EA] to-[#EC4899] text-white font-bold text-xs shadow-lg active:scale-95 cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
+                className="px-5 py-2.5 rounded-xl bg-gradient-to-r from-[#7928CA] via-[#9333EA] to-[#EC4899] text-white font-bold text-xs shadow-lg active:scale-95 cursor-pointer shrink-0 disabled:opacity-45 disabled:cursor-not-allowed"
               >
                 {hasMultiSelectRecipients && selectedCount > 1
                   ? `Send (${selectedCount})`

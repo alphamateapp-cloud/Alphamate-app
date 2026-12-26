@@ -98,12 +98,37 @@ export const ADMIN_PROTECTED_USER_FIELDS = new Set<string>([
   'isVerified',
   'blueTick',
   'hasBlueTick',
+  'greenTick',
+  'isAccountVerified',
+  'accountVerified',
   'verificationStatus',
   'verificationReason',
   'verificationUpdatedAt',
   'verificationUpdatedBy',
   'verifiedBy',
   'verifiedAt',
+  'kycStatus',
+  'kycVerified',
+  'kycBadgeActive',
+  'kycRequestId',
+  'kycApprovedAt',
+  'kycApprovedBy',
+  'kycRejectionReason',
+  'totalWithdrawnDiamonds',
+  'totalWithdrawnPkr',
+  'deviceId',
+  'deviceFingerprint',
+  'deviceModel',
+  'deviceBrand',
+  'androidVersion',
+  'appVersion',
+  'platform',
+  'ipAddress',
+  'lastIp',
+  'lastSeenAt',
+  'lastSeenAtMs',
+  'lastLoginAt',
+  'lastKnownLocation',
   'agencyId',
   'hostAgencyId',
   'agencyName',
@@ -135,9 +160,13 @@ export function stripAdminProtectedUserFields(
   const cleaned: Record<string, any> = {};
   for (const [key, value] of Object.entries(payload)) {
     if (ADMIN_PROTECTED_USER_FIELDS.has(key)) {
-      // Allow initial creation to set default isVerified: false only
-      if (options?.isNewUserDoc && key === 'isVerified' && value === false) {
-        cleaned[key] = false;
+      // Allow initial account creation to set only safe non-elevated default flags permitted by firestore.rules
+      if (options?.isNewUserDoc) {
+        if ((key === 'isVerified' || key === 'greenTick' || key === 'isAccountVerified') && value === false) {
+          cleaned[key] = false;
+        } else if (key === 'kycStatus' && value === 'not_verified') {
+          cleaned[key] = 'not_verified';
+        }
       }
       continue;
     }
@@ -145,6 +174,10 @@ export function stripAdminProtectedUserFields(
     if (key === 'accountStatus') {
       const s = String(value || '').toLowerCase();
       if (s === 'blocked' || s === 'banned' || s === 'suspended') {
+        continue;
+      }
+      if (options?.isNewUserDoc && s === 'active') {
+        cleaned[key] = 'active';
         continue;
       }
       // For regular self-syncs of profile edits, omit accountStatus unless explicitly lifecycle

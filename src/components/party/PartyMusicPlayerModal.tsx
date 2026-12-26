@@ -60,6 +60,7 @@ interface PartyMusicPlayerModalProps {
   onRemoveFromQueue: (trackId: string, index: number) => void;
   onRequestTrack: (track: PartyMusicTrack) => void;
   onDismissRequest: (requestId: string) => void;
+  roomLabel?: string;
 }
 
 const ONLINE_MUSIC_CATEGORIES: ReadonlyArray<{ id: PartyMusicCategory; label: string }> = [
@@ -90,6 +91,7 @@ export const PartyMusicPlayerModal: React.FC<PartyMusicPlayerModalProps> = ({
   onAddToQueue,
   onRemoveFromQueue,
   onRequestTrack,
+  roomLabel = 'Party',
 }) => {
   const [activeTab, setActiveTab] = useState<'gallery' | 'online' | 'queue'>('gallery');
   const [localTracks, setLocalTracks] = useState<PartyMusicTrack[]>([]);
@@ -263,7 +265,7 @@ export const PartyMusicPlayerModal: React.FC<PartyMusicPlayerModalProps> = ({
   return (
     <div
       onClick={onClose}
-      className="fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
+      className="fixed inset-0 z-[85] bg-black/80 backdrop-blur-md flex items-end sm:items-center justify-center p-0 sm:p-4"
     >
       <div
         onClick={(e) => e.stopPropagation()}
@@ -276,7 +278,7 @@ export const PartyMusicPlayerModal: React.FC<PartyMusicPlayerModalProps> = ({
               <Disc3 className={`w-5 h-5 text-white ${isRoomMusicPlaying ? 'animate-spin' : ''}`} />
             </div>
             <div className="min-w-0">
-              <h3 className="text-sm font-black text-white truncate">Party Music Gallery</h3>
+              <h3 className="text-sm font-black text-white truncate">{roomLabel} Music Gallery</h3>
               <p className="text-[10.5px] text-zinc-400 truncate">
                 Import device songs or search music online
               </p>

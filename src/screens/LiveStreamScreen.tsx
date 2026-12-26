@@ -75,15 +75,29 @@ import {
   LayoutGrid,
   ChevronRight,
   ArrowRightLeft,
+  Music,
 } from 'lucide-react';
 import { EmojiPickerPopover } from '../components/common/EmojiPickerPopover';
 import { applyChatAutoCorrect, splitTextWithMentions } from '../utils/chatTextHelper';
 import { NATIVE_CHAT_INPUT_PROPS, preventSubmitWhileComposing } from '../utils/nativeKeyboardProps';
-import { User, LiveStream } from '../types';
+import { User, LiveStream, PartyMusicTrack, PartyMusicRequest } from '../types';
+import { PartyMusicVinylWidget } from '../components/party/PartyMusicVinylWidget';
+import { PartyMusicPlayerModal } from '../components/party/PartyMusicPlayerModal';
+import { partyMusicPlayer } from '../services/partyMusicPlayer';
+import {
+  sanitizePartyMusicTrackForFirestore,
+  uploadLocalPartyMusicTrack,
+} from '../services/partyMusicService';
 import { UserActionSheetModal } from '../components/live/UserActionSheetModal';
 import { RoomViewersModal } from '../components/live/RoomViewersModal';
 import { GiftAnimationOverlay, ActiveGiftEvent } from '../components/live/GiftAnimationOverlay';
 import { FastGiftDrawer, FastGiftRecipient, GiftPlaybackMode } from '../components/live/FastGiftDrawer';
+import {
+  FloatingGiftComboButton,
+  FloatingComboSession,
+  FLOATING_COMBO_MAX,
+  FLOATING_COMBO_WINDOW_MS,
+} from '../components/live/FloatingGiftComboButton';
 import { TopGiversLeaderboard, SessionGiver } from '../components/live/TopGiversLeaderboard';
 import { LuckyDrawModal } from '../components/live/LuckyDrawModal';
 import {
@@ -322,6 +336,12 @@ export const LiveStreamScreen: React.FC = () => {
   const latestRemoteMsgIdsRef = useRef<Set<string>>(new Set());
   const acceptedLiveMsgIdsRef = useRef<Set<string>>(new Set());
   const [showGiftDrawer, setShowGiftDrawer] = useState(false);
+  const [floatingLiveCombo, setFloatingLiveCombo] = useState<
+    (FloatingComboSession & {
+      quantity: number;
+      targets: Array<{ id: string; displayName: string; streamId: string }>;
+    }) | null
+  >(null);
   const [showLuckyDrawModal, setShowLuckyDrawModal] = useState(false);
   const [selectedGift, setSelectedGift] = useState<Gift | null>(() => publishedCatalogGifts[0] || null);
   const publishedCatalogGiftsRef = useRef<Gift[]>(publishedCatalogGifts);
@@ -821,6 +841,558 @@ export const LiveStreamScreen: React.FC = () => {
   const lastHandledRefreshTickRef = useRef<number>(liveRefreshTick);
   const lastTapRef = useRef<number>(0);
   const lastHeartSentAtRef = useRef<number>(0);
+
+  // =========================================================================
+  // LIVE STREAM SYNCHRONIZED MUSIC SYSTEM (Host DJ + Guests + Viewers)
+  // =========================================================================
+  const [showLiveMusicModal, setShowLiveMusicModal] = useState(false);
+  const [isLiveMusicPlaying, setIsLiveMusicPlaying] = useState(false);
+  const [activeLiveMusicTrack, setActiveLiveMusicTrack] = useState<PartyMusicTrack | null>(null);
+  const [liveMusicStartedAtMs, setLiveMusicStartedAtMs] = useState<number>(0);
+  const [liveMusicPositionSec, setLiveMusicPositionSec] = useState<number>(0);
+  const [liveMusicQueue, setLiveMusicQueue] = useState<PartyMusicTrack[]>([]);
+  const [liveMusicLoop, setLiveMusicLoop] = useState<boolean>(false);
+  const [liveMusicUpdatedBy, setLiveMusicUpdatedBy] = useState<string>('');
+  const [liveSongRequests, setLiveSongRequests] = useState<PartyMusicRequest[]>([]);
+  const [liveMusicAutoplayBlocked, setLiveMusicAutoplayBlocked] = useState<boolean>(false);
+  const lastLiveMusicSignalAtRef = useRef<number>(0);
+  const liveLocalMusicBlobUrlsRef = useRef<Map<string, string>>(new Map());
+  const liveMusicHistoryRef = useRef<PartyMusicTrack[]>([]);
+  const isLiveSpeakerOn = activeRole === 'host' ? true : !isRemoteAudioMuted;
+
+  const applyIncomingLiveMusicSnapshot = useCallback((raw: Record<string, any> | null | undefined) => {
+    if (!raw || typeof raw !== 'object') return;
+    const hasAnyMusicField =
+      'isMusicPlaying' in raw ||
+      'musicTrack' in raw ||
+      'musicStartedAtMs' in raw ||
+      'musicQueue' in raw ||
+      'musicLoop' in raw;
+    if (!hasAnyMusicField) return;
+    const incomingTrack: PartyMusicTrack | null =
+      raw.musicTrack && raw.musicTrack.id ? (raw.musicTrack as PartyMusicTrack) : null;
+    const incomingStartedAt = Number(raw.musicStartedAtMs || raw.sentAtMs || 0);
+    if (incomingStartedAt >= lastLiveMusicSignalAtRef.current - 1500 || !incomingStartedAt) {
+      if (incomingStartedAt > lastLiveMusicSignalAtRef.current) {
+        lastLiveMusicSignalAtRef.current = incomingStartedAt;
+      }
+      setActiveLiveMusicTrack((prev) => {
+        if (!incomingTrack) return null;
+        if (incomingTrack.source === 'local') {
+          const cachedBlobUrl =
+            liveLocalMusicBlobUrlsRef.current.get(incomingTrack.id) ||
+            (prev && prev.id === incomingTrack.id ? prev.streamUrl : '');
+          if (cachedBlobUrl) {
+            return { ...incomingTrack, streamUrl: cachedBlobUrl };
+          }
+        }
+        return incomingTrack;
+      });
+      setIsLiveMusicPlaying(Boolean(raw.isMusicPlaying && incomingTrack));
+      setLiveMusicStartedAtMs(incomingStartedAt);
+      setLiveMusicPositionSec(Math.max(0, Number(raw.musicPositionSec) || 0));
+      setLiveMusicQueue(Array.isArray(raw.musicQueue) ? raw.musicQueue.slice(0, 15) : []);
+      setLiveMusicLoop(Boolean(raw.musicLoop));
+      setLiveMusicUpdatedBy(String(raw.musicUpdatedBy || ''));
+    }
+  }, []);
+
+  // Hydrate initial Live Music state from activeStream on open/switch
+  useEffect(() => {
+    if (!activeStream?.id) {
+      setIsLiveMusicPlaying(false);
+      setActiveLiveMusicTrack(null);
+      setLiveMusicStartedAtMs(0);
+      setLiveMusicPositionSec(0);
+      setLiveMusicQueue([]);
+      setLiveMusicLoop(false);
+      setLiveMusicUpdatedBy('');
+      setLiveSongRequests([]);
+      lastLiveMusicSignalAtRef.current = 0;
+      partyMusicPlayer.stopAll();
+      return;
+    }
+    applyIncomingLiveMusicSnapshot(activeStream as unknown as Record<string, any>);
+  }, [
+    activeStream?.id,
+    activeStream?.isMusicPlaying,
+    activeStream?.musicTrack,
+    activeStream?.musicStartedAtMs,
+    activeStream?.musicPositionSec,
+    activeStream?.musicQueue,
+    activeStream?.musicLoop,
+    activeStream?.musicUpdatedBy,
+    applyIncomingLiveMusicSnapshot,
+  ]);
+
+  // Keep synchronized voice-safe background music engine aligned for Host, Guests, and Viewers
+  useEffect(() => {
+    if (!activeStream?.id || isBroadcastEnded) {
+      partyMusicPlayer.stopAll();
+      return;
+    }
+    partyMusicPlayer.syncToRoomState({
+      roomId: `live_${activeStream.id}`,
+      isPlaying: Boolean(isLiveMusicPlaying && activeLiveMusicTrack),
+      track: activeLiveMusicTrack,
+      startedAtMs: liveMusicStartedAtMs,
+      positionSec: liveMusicPositionSec,
+      loop: liveMusicLoop,
+      speakerOn: isLiveSpeakerOn,
+    });
+  }, [
+    activeStream?.id,
+    isBroadcastEnded,
+    isLiveMusicPlaying,
+    activeLiveMusicTrack,
+    liveMusicStartedAtMs,
+    liveMusicPositionSec,
+    liveMusicLoop,
+    isLiveSpeakerOn,
+  ]);
+
+  // Subscribe to music autoplay lock status and stop playback cleanly on unmount
+  useEffect(() => {
+    const unsub = partyMusicPlayer.subscribe((snap) => {
+      setLiveMusicAutoplayBlocked(Boolean(snap.isAutoplayBlocked));
+    });
+    return () => {
+      unsub();
+      partyMusicPlayer.stopAll();
+    };
+  }, []);
+
+  const broadcastLiveMusicState = useCallback(
+    (next: {
+      isPlaying: boolean;
+      track: PartyMusicTrack | null;
+      startedAtMs: number;
+      positionSec: number;
+      queue: PartyMusicTrack[];
+      loop: boolean;
+      updatedBy?: string;
+    }) => {
+      if (!activeStream?.id) return;
+      if (next.track?.source === 'local' && next.track.streamUrl?.startsWith('blob:')) {
+        liveLocalMusicBlobUrlsRef.current.set(next.track.id, next.track.streamUrl);
+      }
+      const cleanTrack = sanitizePartyMusicTrackForFirestore(next.track);
+      const localPlayableTrack: PartyMusicTrack | null =
+        cleanTrack && next.track?.source === 'local'
+          ? {
+              ...cleanTrack,
+              streamUrl:
+                next.track.streamUrl ||
+                liveLocalMusicBlobUrlsRef.current.get(cleanTrack.id) ||
+                '',
+            }
+          : cleanTrack;
+      const cleanQueue = next.queue
+        .slice(0, 15)
+        .map((t) => {
+          if (t.source === 'local' && t.streamUrl?.startsWith('blob:')) {
+            liveLocalMusicBlobUrlsRef.current.set(t.id, t.streamUrl);
+          }
+          return sanitizePartyMusicTrackForFirestore(t);
+        })
+        .filter((t): t is PartyMusicTrack => Boolean(t));
+      const djName = (next.updatedBy || currentUser.displayName || 'Host').slice(0, 64);
+
+      lastLiveMusicSignalAtRef.current = Date.now();
+      setActiveLiveMusicTrack(localPlayableTrack);
+      setIsLiveMusicPlaying(Boolean(next.isPlaying && localPlayableTrack));
+      setLiveMusicStartedAtMs(next.startedAtMs);
+      setLiveMusicPositionSec(next.positionSec);
+      setLiveMusicQueue(cleanQueue);
+      setLiveMusicLoop(next.loop);
+      setLiveMusicUpdatedBy(djName);
+
+      // 1. Instant <150ms WebSocket broadcast to all currently connected viewers & guests
+      realtimeSocket.sendRoomSignal('live', activeStream.id, {
+        type: 'live_music_sync',
+        isPlaying: Boolean(next.isPlaying && cleanTrack),
+        track: cleanTrack,
+        startedAtMs: next.startedAtMs,
+        positionSec: next.positionSec,
+        queue: cleanQueue,
+        loop: next.loop,
+        updatedBy: djName,
+        sentAtMs: Date.now(),
+      });
+
+      // 2. Durable Firestore sync so late-joining viewers hear the exact synced beat
+      updateLiveStreamFields(activeStream.id, {
+        isMusicPlaying: Boolean(next.isPlaying && cleanTrack),
+        musicTrack: cleanTrack,
+        musicStartedAtMs: next.startedAtMs,
+        musicPositionSec: next.positionSec,
+        musicQueue: cleanQueue,
+        musicLoop: next.loop,
+        musicUpdatedBy: djName,
+        nowPlaying: next.isPlaying && cleanTrack ? `${cleanTrack.title} — ${cleanTrack.artist}` : '',
+      }).catch(() => {});
+    },
+    [activeStream?.id, currentUser.displayName]
+  );
+
+  const handlePlayLiveTrack = useCallback(
+    async (track: PartyMusicTrack) => {
+      if (!canModerate || !activeStream?.id) {
+        showToast('Only Host & Moderators can play live music directly — tap Request! 🎵');
+        return;
+      }
+      if (activeLiveMusicTrack && activeLiveMusicTrack.id !== track.id) {
+        liveMusicHistoryRef.current = [...liveMusicHistoryRef.current.slice(-19), activeLiveMusicTrack];
+      }
+      partyMusicPlayer.unlock();
+      let playableTrack = track;
+      if (track.source === 'local' && (!track.streamUrl || track.streamUrl.startsWith('blob:'))) {
+        showToast(`⏳ Sharing "${track.title}" to live viewers…`);
+        playableTrack = await uploadLocalPartyMusicTrack(track);
+      }
+      broadcastLiveMusicState({
+        isPlaying: true,
+        track: playableTrack,
+        startedAtMs: Date.now(),
+        positionSec: 0,
+        queue: liveMusicQueue,
+        loop: liveMusicLoop,
+        updatedBy: playableTrack.requestedBy
+          ? `${currentUser.displayName} (for ${playableTrack.requestedBy})`
+          : currentUser.displayName,
+      });
+      showToast(`🎶 Playing live for everyone: ${playableTrack.title}`);
+    },
+    [
+      canModerate,
+      activeStream?.id,
+      activeLiveMusicTrack,
+      broadcastLiveMusicState,
+      liveMusicQueue,
+      liveMusicLoop,
+      currentUser.displayName,
+    ]
+  );
+
+  const handleToggleLiveMusic = useCallback(() => {
+    if (!canModerate || !activeStream?.id || !activeLiveMusicTrack) {
+      setShowLiveMusicModal(true);
+      return;
+    }
+    partyMusicPlayer.unlock();
+    const nextPlaying = !isLiveMusicPlaying;
+    const currentPos = nextPlaying
+      ? liveMusicPositionSec
+      : Math.max(0, partyMusicPlayer.getCurrentPositionSec());
+    broadcastLiveMusicState({
+      isPlaying: nextPlaying,
+      track: activeLiveMusicTrack,
+      startedAtMs: Date.now(),
+      positionSec: currentPos,
+      queue: liveMusicQueue,
+      loop: liveMusicLoop,
+      updatedBy: currentUser.displayName,
+    });
+  }, [
+    canModerate,
+    activeStream?.id,
+    activeLiveMusicTrack,
+    isLiveMusicPlaying,
+    liveMusicPositionSec,
+    liveMusicQueue,
+    liveMusicLoop,
+    currentUser.displayName,
+    broadcastLiveMusicState,
+  ]);
+
+  const handleStopLiveMusic = useCallback(() => {
+    if (!canModerate || !activeStream?.id) return;
+    broadcastLiveMusicState({
+      isPlaying: false,
+      track: null,
+      startedAtMs: Date.now(),
+      positionSec: 0,
+      queue: liveMusicQueue,
+      loop: liveMusicLoop,
+      updatedBy: currentUser.displayName,
+    });
+    showToast('Live music stopped ⏹️');
+  }, [canModerate, activeStream?.id, broadcastLiveMusicState, liveMusicQueue, liveMusicLoop, currentUser.displayName]);
+
+  const handleSkipPrevLiveMusic = useCallback(() => {
+    if (!canModerate || !activeStream?.id) return;
+    const prevTrack = liveMusicHistoryRef.current.pop();
+    if (!prevTrack) {
+      if (activeLiveMusicTrack) {
+        partyMusicPlayer.unlock();
+        broadcastLiveMusicState({
+          isPlaying: true,
+          track: activeLiveMusicTrack,
+          startedAtMs: Date.now(),
+          positionSec: 0,
+          queue: liveMusicQueue,
+          loop: liveMusicLoop,
+          updatedBy: currentUser.displayName,
+        });
+        showToast(`⏮️ Restarted: ${activeLiveMusicTrack.title}`);
+      } else {
+        showToast('No previous track in history.');
+      }
+      return;
+    }
+    const nextQueue = activeLiveMusicTrack
+      ? [activeLiveMusicTrack, ...liveMusicQueue].slice(0, 15)
+      : liveMusicQueue;
+    partyMusicPlayer.unlock();
+    broadcastLiveMusicState({
+      isPlaying: true,
+      track: prevTrack,
+      startedAtMs: Date.now(),
+      positionSec: 0,
+      queue: nextQueue,
+      loop: liveMusicLoop,
+      updatedBy: currentUser.displayName,
+    });
+    showToast(`⏮️ Previous: ${prevTrack.title}`);
+  }, [
+    canModerate,
+    activeStream?.id,
+    activeLiveMusicTrack,
+    liveMusicQueue,
+    liveMusicLoop,
+    currentUser.displayName,
+    broadcastLiveMusicState,
+  ]);
+
+  const handleSkipNextLiveMusic = useCallback(async () => {
+    if (!canModerate || !activeStream?.id) return;
+    if (liveMusicQueue.length === 0) {
+      showToast('No songs in Up Next queue.');
+      return;
+    }
+    if (activeLiveMusicTrack) {
+      liveMusicHistoryRef.current = [...liveMusicHistoryRef.current.slice(-19), activeLiveMusicTrack];
+    }
+    const [nextTrack, ...restQueue] = liveMusicQueue;
+    let playableNext: PartyMusicTrack =
+      nextTrack.source === 'local'
+        ? {
+            ...nextTrack,
+            streamUrl:
+              nextTrack.streamUrl || liveLocalMusicBlobUrlsRef.current.get(nextTrack.id) || '',
+          }
+        : nextTrack;
+    if (
+      playableNext.source === 'local' &&
+      (!playableNext.streamUrl || playableNext.streamUrl.startsWith('blob:'))
+    ) {
+      playableNext = await uploadLocalPartyMusicTrack(playableNext);
+    }
+    partyMusicPlayer.unlock();
+    broadcastLiveMusicState({
+      isPlaying: true,
+      track: playableNext,
+      startedAtMs: Date.now(),
+      positionSec: 0,
+      queue: restQueue,
+      loop: liveMusicLoop,
+      updatedBy: playableNext.requestedBy
+        ? `${currentUser.displayName} (for ${playableNext.requestedBy})`
+        : currentUser.displayName,
+    });
+    showToast(`⏭️ Up Next: ${playableNext.title}`);
+  }, [
+    canModerate,
+    activeStream?.id,
+    activeLiveMusicTrack,
+    liveMusicQueue,
+    liveMusicLoop,
+    currentUser.displayName,
+    broadcastLiveMusicState,
+  ]);
+
+  const handleToggleLiveMusicLoop = useCallback(() => {
+    if (!canModerate || !activeStream?.id) return;
+    const nextLoop = !liveMusicLoop;
+    broadcastLiveMusicState({
+      isPlaying: isLiveMusicPlaying,
+      track: activeLiveMusicTrack,
+      startedAtMs: liveMusicStartedAtMs || Date.now(),
+      positionSec: isLiveMusicPlaying
+        ? partyMusicPlayer.getCurrentPositionSec()
+        : liveMusicPositionSec,
+      queue: liveMusicQueue,
+      loop: nextLoop,
+      updatedBy: currentUser.displayName,
+    });
+    showToast(nextLoop ? '🔁 Track Repeat ON' : '🔁 Track Repeat OFF');
+  }, [
+    canModerate,
+    activeStream?.id,
+    liveMusicLoop,
+    isLiveMusicPlaying,
+    activeLiveMusicTrack,
+    liveMusicStartedAtMs,
+    liveMusicPositionSec,
+    liveMusicQueue,
+    currentUser.displayName,
+    broadcastLiveMusicState,
+  ]);
+
+  const handleAddToLiveMusicQueue = useCallback(
+    (track: PartyMusicTrack) => {
+      if (!canModerate || !activeStream?.id) return;
+      if (liveMusicQueue.length >= 15) {
+        showToast('Queue is full (max 15 songs).');
+        return;
+      }
+      broadcastLiveMusicState({
+        isPlaying: isLiveMusicPlaying,
+        track: activeLiveMusicTrack,
+        startedAtMs: liveMusicStartedAtMs || Date.now(),
+        positionSec: isLiveMusicPlaying
+          ? partyMusicPlayer.getCurrentPositionSec()
+          : liveMusicPositionSec,
+        queue: [...liveMusicQueue, track],
+        loop: liveMusicLoop,
+        updatedBy: currentUser.displayName,
+      });
+      showToast(`➕ Queued: ${track.title}`);
+    },
+    [
+      canModerate,
+      activeStream?.id,
+      liveMusicQueue,
+      isLiveMusicPlaying,
+      activeLiveMusicTrack,
+      liveMusicStartedAtMs,
+      liveMusicPositionSec,
+      liveMusicLoop,
+      currentUser.displayName,
+      broadcastLiveMusicState,
+    ]
+  );
+
+  const handleRemoveFromLiveMusicQueue = useCallback(
+    (_trackId: string, index: number) => {
+      if (!canModerate || !activeStream?.id) return;
+      broadcastLiveMusicState({
+        isPlaying: isLiveMusicPlaying,
+        track: activeLiveMusicTrack,
+        startedAtMs: liveMusicStartedAtMs || Date.now(),
+        positionSec: isLiveMusicPlaying
+          ? partyMusicPlayer.getCurrentPositionSec()
+          : liveMusicPositionSec,
+        queue: liveMusicQueue.filter((_, i) => i !== index),
+        loop: liveMusicLoop,
+        updatedBy: currentUser.displayName,
+      });
+    },
+    [
+      canModerate,
+      activeStream?.id,
+      liveMusicQueue,
+      isLiveMusicPlaying,
+      activeLiveMusicTrack,
+      liveMusicStartedAtMs,
+      liveMusicPositionSec,
+      liveMusicLoop,
+      currentUser.displayName,
+      broadcastLiveMusicState,
+    ]
+  );
+
+  const handleRequestLiveMusicTrack = useCallback(
+    (track: PartyMusicTrack) => {
+      if (!activeStream?.id) return;
+      const cleanTrack = sanitizePartyMusicTrackForFirestore(track, currentUser.displayName);
+      if (!cleanTrack) return;
+      const reqId = `lmreq_${myEffectiveUid}_${Date.now()}`;
+      realtimeSocket.sendRoomSignal('live', activeStream.id, {
+        type: 'live_music_request',
+        requestId: reqId,
+        track: cleanTrack,
+        requesterId: myEffectiveUid,
+        requesterName: currentUser.displayName,
+        requestedAtMs: Date.now(),
+      });
+      setLiveSongRequests((prev) => {
+        if (prev.some((r) => r.track.id === cleanTrack.id && r.requesterId === myEffectiveUid)) return prev;
+        return [
+          {
+            id: reqId,
+            track: cleanTrack,
+            requesterId: myEffectiveUid,
+            requesterName: currentUser.displayName,
+            requestedAtMs: Date.now(),
+          },
+          ...prev,
+        ].slice(0, 12);
+      });
+      sendLiveStreamMessage(activeStream.id, {
+        senderId: myEffectiveUid,
+        user: currentUser.displayName,
+        avatar: currentUser.avatar,
+        text: `🎵 Requested song: "${cleanTrack.title}" — ${cleanTrack.artist}`,
+        vipLevel: currentUser.vipTier ?? 0,
+        level: currentUser.level ?? 1,
+        sentAtMs: Date.now(),
+      }).catch(() => {});
+      showToast(`🎵 Requested "${cleanTrack.title}" for the Live!`);
+    },
+    [
+      activeStream?.id,
+      currentUser.avatar,
+      currentUser.displayName,
+      currentUser.level,
+      currentUser.vipTier,
+      myEffectiveUid,
+    ]
+  );
+
+  const handleDismissLiveMusicRequest = useCallback((requestId: string) => {
+    setLiveSongRequests((prev) => prev.filter((r) => r.id !== requestId));
+  }, []);
+
+  // Host automatically advances the Live Up Next queue when the current song finishes
+  useEffect(() => {
+    if (!activeStream?.id || !isHost) return;
+    return partyMusicPlayer.onTrackEnded(() => {
+      if (liveMusicLoop) return;
+      if (liveMusicQueue.length > 0) {
+        const [nextTrack, ...restQueue] = liveMusicQueue;
+        broadcastLiveMusicState({
+          isPlaying: true,
+          track: nextTrack,
+          startedAtMs: Date.now(),
+          positionSec: 0,
+          queue: restQueue,
+          loop: false,
+          updatedBy: nextTrack.requestedBy
+            ? `${currentUser.displayName} (for ${nextTrack.requestedBy})`
+            : currentUser.displayName,
+        });
+      } else {
+        broadcastLiveMusicState({
+          isPlaying: false,
+          track: activeLiveMusicTrack,
+          startedAtMs: Date.now(),
+          positionSec: 0,
+          queue: [],
+          loop: false,
+          updatedBy: currentUser.displayName,
+        });
+      }
+    });
+  }, [
+    activeStream?.id,
+    isHost,
+    liveMusicLoop,
+    liveMusicQueue,
+    activeLiveMusicTrack,
+    currentUser.displayName,
+    broadcastLiveMusicState,
+  ]);
 
   // =========================================================================
   // 1v1 CO-HOST, GUEST & 5-MINUTE PK BATTLE STATE & REFS
@@ -4101,6 +4673,47 @@ export const LiveStreamScreen: React.FC = () => {
       } else if (
         ev.type === 'room:signal' &&
         ev.roomId === streamId &&
+        ev.signal?.type === 'live_music_sync' &&
+        ev.senderId !== (auth.currentUser?.uid || currentUser.id)
+      ) {
+        const sig = ev.signal;
+        applyIncomingLiveMusicSnapshot({
+          isMusicPlaying: Boolean(sig.isPlaying),
+          musicTrack: sig.track || null,
+          musicStartedAtMs: Number(sig.startedAtMs || sig.sentAtMs || Date.now()),
+          musicPositionSec: Math.max(0, Number(sig.positionSec) || 0),
+          musicQueue: Array.isArray(sig.queue) ? sig.queue : [],
+          musicLoop: Boolean(sig.loop),
+          musicUpdatedBy: String(sig.updatedBy || ''),
+        });
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
+        ev.signal?.type === 'live_music_request' &&
+        ev.signal.track
+      ) {
+        const sig = ev.signal;
+        const reqId = String(sig.requestId || `lmreq_${Date.now()}`);
+        const reqTrack = sig.track as PartyMusicTrack;
+        setLiveSongRequests((prev) => {
+          if (prev.some((r) => r.id === reqId)) return prev;
+          return [
+            {
+              id: reqId,
+              track: reqTrack,
+              requesterId: String(sig.requesterId || ev.senderId || ''),
+              requesterName: String(sig.requesterName || 'Viewer'),
+              requestedAtMs: Number(sig.requestedAtMs || Date.now()),
+            },
+            ...prev,
+          ].slice(0, 12);
+        });
+        if (isHostRef.current) {
+          showToast(`🎵 ${String(sig.requesterName || 'Viewer')} requested "${reqTrack.title}"`);
+        }
+      } else if (
+        ev.type === 'room:signal' &&
+        ev.roomId === streamId &&
         ev.signal?.type &&
         [
           'cohost_invite',
@@ -4558,6 +5171,7 @@ export const LiveStreamScreen: React.FC = () => {
         if (typeof data.heartCountBaseline === 'number' && Number.isFinite(data.heartCountBaseline)) {
           setHeartCountBaseline(Math.max(0, Math.floor(data.heartCountBaseline)));
         }
+        applyIncomingLiveMusicSnapshot(data);
 
         const hasAgoraChannel = data.rtcEngine === 'agora' || Boolean(data.agoraChannelName) || String(data.sfuSessionId || '').startsWith('agora:');
         const hasBuiltinChannel = data.rtcEngine === 'builtin_webrtc' || String(data.sfuSessionId || '').startsWith('builtin_webrtc:');
@@ -5508,13 +6122,32 @@ export const LiveStreamScreen: React.FC = () => {
     clearActiveGiftBanner();
   }, [activeGiftBanner, activeStream?.id, clearActiveGiftBanner, enqueueLiveGiftAnimation]);
 
-  // Enhanced Virtual Gift Sending Handler with Multi-Recipient / Select All, Live Counters & Rapid Combos
-  const handleSendSelectedGift = (customMultiplier?: number, overrideGift?: Gift) => {
-    if (!activeStream?.id) return;
+  // Reset floating gift combo whenever switching/exiting live streams or reopening the gift drawer
+  useEffect(() => {
+    setFloatingLiveCombo(null);
+  }, [activeStream?.id]);
+
+  useEffect(() => {
+    if (showGiftDrawer) {
+      setFloatingLiveCombo(null);
+    }
+  }, [showGiftDrawer]);
+
+  // Enhanced Virtual Gift Sending Handler with Multi-Recipient / Select All, Live Counters & TikTok-Style Floating Combos (up to x100)
+  const handleSendSelectedGift = (
+    customMultiplier?: number,
+    overrideGift?: Gift,
+    comboContext?: {
+      lockedTargets?: Array<{ id: string; displayName: string; streamId: string }>;
+      forcedComboCount?: number;
+      fromFloatingCombo?: boolean;
+    }
+  ): boolean => {
+    if (!activeStream?.id) return false;
     const giftToSend = overrideGift || selectedGift;
     if (!giftToSend) {
       showToast('No gifts are available right now.');
-      return;
+      return false;
     }
     const qty = customMultiplier || giftQuantityMultiplier;
     const unitCost = giftToSend.costInCoins ?? giftToSend.coins;
@@ -5524,7 +6157,9 @@ export const LiveStreamScreen: React.FC = () => {
     const directRecipient = giftRecipientUser || activeStream.host;
 
     const multiTargets: Array<{ id: string; displayName: string; streamId: string }> =
-      isMultiGuestStageActive && liveStageRecipients.length > 0 && selectedGiftRecipientIds.length > 0
+      comboContext?.lockedTargets && comboContext.lockedTargets.length > 0
+        ? comboContext.lockedTargets
+        : isMultiGuestStageActive && liveStageRecipients.length > 0 && selectedGiftRecipientIds.length > 0
         ? liveStageRecipients
             .filter((r) => selectedGiftRecipientIds.includes(r.id))
             .map((r) => ({ id: r.id, displayName: r.displayName, streamId: activeStream.id }))
@@ -5538,7 +6173,7 @@ export const LiveStreamScreen: React.FC = () => {
 
     if (multiTargets.length === 0) {
       showToast('Please select at least one recipient.');
-      return;
+      return false;
     }
 
     const perTargetCoins = unitCost * qty;
@@ -5550,7 +6185,7 @@ export const LiveStreamScreen: React.FC = () => {
           multiTargets.length > 1 ? `${multiTargets.length} recipients × ` : ''
         }${qty}x ${giftToSend.name}. Recharge in Wallet 💰`
       );
-      return;
+      return false;
     }
 
     // Deduct coins & record 60% Diamonds / 40% App Share via AppContext for EACH selected recipient
@@ -5572,7 +6207,7 @@ export const LiveStreamScreen: React.FC = () => {
         });
       }
     }
-    if (succeededTargets.length === 0) return;
+    if (succeededTargets.length === 0) return false;
 
     const totalActualCoins = perTargetCoins * succeededTargets.length;
     const primaryTarget = succeededTargets[0];
@@ -5590,15 +6225,21 @@ export const LiveStreamScreen: React.FC = () => {
     // Clear global banner immediately since LiveStreamScreen drives the scoped gift overlay directly
     clearActiveGiftBanner();
 
-    // Atomically calculate rapid combo streaks (resets if > 4.2s elapsed or gift changed)
+    // Atomically calculate rapid combo streaks (capped at x100 for floating round COMBO button)
     const now = Date.now();
     const prevCombo = comboTrackingRef.current;
     const isSameComboChain =
       prevCombo !== null &&
       prevCombo.giftId === giftToSend.id &&
-      now - prevCombo.lastTapAt < GIFT_COMBO_WINDOW_MS;
+      now - prevCombo.lastTapAt < Math.max(GIFT_COMBO_WINDOW_MS, FLOATING_COMBO_WINDOW_MS + 600);
 
-    const nextCombo = isSameComboChain ? prevCombo.count + 1 : 1;
+    const computedCombo =
+      typeof comboContext?.forcedComboCount === 'number'
+        ? Math.min(FLOATING_COMBO_MAX, Math.max(1, comboContext.forcedComboCount))
+        : isSameComboChain
+        ? Math.min(FLOATING_COMBO_MAX, prevCombo.count + 1)
+        : 1;
+    const nextCombo = computedCombo;
     const nextTotalCoins = (isSameComboChain ? prevCombo.totalCoins : 0) + totalActualCoins;
     const startedAt = isSameComboChain ? prevCombo.startedAt : now;
 
@@ -5724,11 +6365,37 @@ export const LiveStreamScreen: React.FC = () => {
       return updated.sort((a, b) => b.totalCoins - a.totalCoins);
     });
 
-    showToast(
-      `Sent ${qty > 1 ? `${qty}x ` : ''}${giftToSend.name} to ${recipientName}! ${giftToSend.icon} ${
-        nextCombo > 1 ? `(Combo x${nextCombo} 🔥)` : ''
-      }`
-    );
+    // Activate / refresh TikTok-style floating round COMBO button (drawer closes, user taps COMBO up to x100)
+    const comboSessionKey = `${giftToSend.id}_${succeededTargets.map((t) => t.id).join(',')}_${qty}`;
+    setFloatingLiveCombo({
+      sessionKey: comboSessionKey,
+      gift: hydratedGiftToSend,
+      comboCount: nextCombo,
+      unitTapCost: totalActualCoins,
+      recipientLabel: recipientName,
+      lastTapAtMs: now,
+      durationMs: FLOATING_COMBO_WINDOW_MS,
+      quantity: qty,
+      targets: succeededTargets,
+    });
+
+    if (!comboContext?.fromFloatingCombo) {
+      showToast(
+        `Sent ${qty > 1 ? `${qty}x ` : ''}${giftToSend.name} to ${recipientName}! ${giftToSend.icon}`
+      );
+    }
+    return true;
+  };
+
+  const handleLiveFloatingComboTap = () => {
+    if (!floatingLiveCombo) return;
+    if (floatingLiveCombo.comboCount >= FLOATING_COMBO_MAX) return;
+    const nextCount = Math.min(FLOATING_COMBO_MAX, floatingLiveCombo.comboCount + 1);
+    handleSendSelectedGift(floatingLiveCombo.quantity, floatingLiveCombo.gift, {
+      lockedTargets: floatingLiveCombo.targets,
+      forcedComboCount: nextCount,
+      fromFloatingCombo: true,
+    });
   };
 
   // Share broadcast handler
@@ -5745,6 +6412,7 @@ export const LiveStreamScreen: React.FC = () => {
   const performCloseLiveStream = () => {
     const active = coHostStateRef.current;
     setHostExitModalMode(null);
+    partyMusicPlayer.stopAll();
     if (isHost && activeStream?.id) {
       if (active?.partnerStreamId) {
         void persistOwnLiveCoHostState(activeStream.id, null);
@@ -7530,6 +8198,24 @@ export const LiveStreamScreen: React.FC = () => {
                 <span className="text-[8px] font-bold leading-none tracking-tight">Share</span>
               </button>
 
+              {/* 2b. Live Music Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  partyMusicPlayer.unlock();
+                  setShowLiveMusicModal(true);
+                }}
+                className={`w-11 py-1.5 rounded-xl border backdrop-blur-md flex flex-col items-center justify-center gap-0.5 shadow-lg active:scale-95 transition-all cursor-pointer ${
+                  isLiveMusicPlaying
+                    ? 'bg-gradient-to-b from-[#7928CA]/95 to-[#EC4899]/95 border-pink-300/60 text-white'
+                    : 'bg-[#160D2B]/88 border-white/15 text-zinc-100 hover:text-white'
+                }`}
+                title={isLiveMusicPlaying && activeLiveMusicTrack ? `Now Playing: ${activeLiveMusicTrack.title}` : 'Live Music'}
+              >
+                <Music className={`w-3.5 h-3.5 shrink-0 ${isLiveMusicPlaying ? 'text-amber-200 animate-pulse' : 'text-pink-300'}`} />
+                <span className="text-[8px] font-bold leading-none tracking-tight">Music</span>
+              </button>
+
               {/* 3. Leave Guest Seat Button */}
               <button
                 type="button"
@@ -7662,6 +8348,8 @@ export const LiveStreamScreen: React.FC = () => {
                 onClick={() => {
                   const nextMute = !isRemoteAudioMuted;
                   setIsRemoteAudioMuted(nextMute);
+                  partyMusicPlayer.setSpeakerOn(!nextMute);
+                  if (!nextMute) partyMusicPlayer.unlock();
                   showToast(nextMute ? 'Room Audio Muted 🔇' : 'Room Audio Playing 🔊');
                 }}
                 className={`w-8.5 h-8.5 rounded-full border backdrop-blur-md flex items-center justify-center shrink-0 active:scale-95 transition-all cursor-pointer ${
@@ -7674,10 +8362,46 @@ export const LiveStreamScreen: React.FC = () => {
                 {isRemoteAudioMuted ? <VolumeX className="w-4 h-4" /> : <Volume2 className="w-4 h-4" />}
               </button>
             </div>
+            {isLiveMusicPlaying && activeLiveMusicTrack && (
+              <div className="absolute right-13 bottom-12 z-[46] pointer-events-auto">
+                <PartyMusicVinylWidget
+                  isPlaying={isLiveMusicPlaying}
+                  trackTitle={activeLiveMusicTrack.title}
+                  canModerate={canModerate}
+                  onOpenMusicModal={() => {
+                    partyMusicPlayer.unlock();
+                    setShowLiveMusicModal(true);
+                  }}
+                />
+              </div>
+            )}
           </div>
         ) : activeRole === 'viewer' ? (
-          /* VIEWER BOTTOM BAR: Share, Volume, Comment Input, Gift Box */
-          <div className="flex items-center gap-1.5">
+          /* VIEWER BOTTOM BAR: Share, Volume, Music, Comment Input, Lucky Draw, Gift Box */
+          <div className="relative w-full">
+            {isLiveMusicPlaying && activeLiveMusicTrack && (
+              <div className="absolute right-0 bottom-11 z-[46] flex flex-col items-end gap-1.5 pointer-events-auto">
+                {liveMusicAutoplayBlocked && isLiveSpeakerOn && (
+                  <button
+                    type="button"
+                    onClick={() => partyMusicPlayer.unlock()}
+                    className="px-2.5 py-1 rounded-full bg-gradient-to-r from-[#7928CA] to-[#EC4899] border border-pink-300/60 text-[10px] font-bold text-white shadow-lg active:scale-95 transition-transform cursor-pointer whitespace-nowrap"
+                  >
+                    Tap to hear Music 🎵
+                  </button>
+                )}
+                <PartyMusicVinylWidget
+                  isPlaying={isLiveMusicPlaying}
+                  trackTitle={activeLiveMusicTrack.title}
+                  canModerate={canModerate}
+                  onOpenMusicModal={() => {
+                    partyMusicPlayer.unlock();
+                    setShowLiveMusicModal(true);
+                  }}
+                />
+              </div>
+            )}
+            <div className="flex items-center gap-1.5">
             {/* 1. Share Broadcast */}
             <button
               onClick={handleShareBroadcast}
@@ -7692,6 +8416,8 @@ export const LiveStreamScreen: React.FC = () => {
               onClick={() => {
                 const nextMute = !isRemoteAudioMuted;
                 setIsRemoteAudioMuted(nextMute);
+                partyMusicPlayer.setSpeakerOn(!nextMute);
+                if (!nextMute) partyMusicPlayer.unlock();
                 showToast(nextMute ? 'Host Audio Muted 🔇' : 'Host Audio Playing 🔊');
               }}
               className={`w-8.5 h-8.5 rounded-full backdrop-blur-md border flex items-center justify-center active:scale-95 transition-all cursor-pointer shrink-0 ${
@@ -7702,6 +8428,23 @@ export const LiveStreamScreen: React.FC = () => {
               title={isRemoteAudioMuted ? 'Unmute Host Audio' : 'Mute Host Audio'}
             >
               {isRemoteAudioMuted ? <VolumeX className="w-4 h-4 text-rose-400" /> : <Volume2 className="w-4 h-4 text-[#C084FC]" />}
+            </button>
+
+            {/* Live Music Hub / Volume / Song Requests */}
+            <button
+              type="button"
+              onClick={() => {
+                partyMusicPlayer.unlock();
+                setShowLiveMusicModal(true);
+              }}
+              className={`w-8.5 h-8.5 rounded-full backdrop-blur-md border flex items-center justify-center active:scale-95 transition-all cursor-pointer shrink-0 ${
+                isLiveMusicPlaying
+                  ? 'bg-gradient-to-tr from-[#7928CA] to-[#EC4899] border-pink-300/60 text-white shadow-md'
+                  : 'bg-black/60 border-white/15 text-pink-300 hover:text-white'
+              }`}
+              title={isLiveMusicPlaying && activeLiveMusicTrack ? `Now Playing: ${activeLiveMusicTrack.title}` : 'Live Music & Song Requests'}
+            >
+              <Music className={`w-4 h-4 ${isLiveMusicPlaying ? 'animate-pulse text-amber-200' : ''}`} />
             </button>
 
             {/* 2. Send Comment with Emoji & Auto-Correct */}
@@ -7772,6 +8515,7 @@ export const LiveStreamScreen: React.FC = () => {
                 <GiftIcon className="w-4 h-4 text-amber-300 animate-pulse" />
               </div>
             </button>
+            </div>
           </div>
         ) : (
           /* HOST CONTROLS: Right-Side Vertical Rail (Co-Host, Guests, Share [+Gift]) + Single Compact Party-Style Bottom Row */
@@ -7821,6 +8565,29 @@ export const LiveStreamScreen: React.FC = () => {
                 </span>
               </button>
 
+              {/* 2b. Live Music DJ Button */}
+              <button
+                type="button"
+                onClick={() => {
+                  partyMusicPlayer.unlock();
+                  setShowLiveMusicModal(true);
+                }}
+                className={`relative w-11 py-1.5 rounded-xl border backdrop-blur-md flex flex-col items-center justify-center gap-0.5 shadow-lg active:scale-95 transition-all cursor-pointer ${
+                  isLiveMusicPlaying
+                    ? 'bg-gradient-to-b from-[#7928CA]/95 to-[#EC4899]/95 border-pink-300/65 text-white'
+                    : 'bg-[#160D2B]/88 border-pink-400/35 text-pink-200 hover:text-white'
+                }`}
+                title={isLiveMusicPlaying && activeLiveMusicTrack ? `Playing: ${activeLiveMusicTrack.title}` : 'Live Background Music'}
+              >
+                <Music className={`w-3.5 h-3.5 shrink-0 ${isLiveMusicPlaying ? 'text-amber-200 animate-pulse' : 'text-pink-300'}`} />
+                <span className="text-[8px] font-black leading-none tracking-tight">Music</span>
+                {liveSongRequests.length > 0 && (
+                  <span className="absolute -top-1 -right-1 min-w-[15px] h-[15px] px-1 rounded-full bg-amber-500 border border-[#120824] text-[8px] font-black text-black flex items-center justify-center shadow">
+                    {liveSongRequests.length}
+                  </span>
+                )}
+              </button>
+
               {/* 3. Share Broadcast Button */}
               <button
                 type="button"
@@ -7846,7 +8613,21 @@ export const LiveStreamScreen: React.FC = () => {
               )}
             </div>
 
-            {/* 4-Square Host Tools Popover (Beauty & Filters + Stream Config) */}
+            {isLiveMusicPlaying && activeLiveMusicTrack && (
+              <div className="absolute right-13 bottom-12 z-[46] pointer-events-auto">
+                <PartyMusicVinylWidget
+                  isPlaying={isLiveMusicPlaying}
+                  trackTitle={activeLiveMusicTrack.title}
+                  canModerate={canModerate}
+                  onOpenMusicModal={() => {
+                    partyMusicPlayer.unlock();
+                    setShowLiveMusicModal(true);
+                  }}
+                />
+              </div>
+            )}
+
+            {/* 4-Square Host Tools Popover (Beauty & Filters + Live Music + Stream Config) */}
             {showHostToolsMenu && (
               <>
                 <div
@@ -7873,6 +8654,28 @@ export const LiveStreamScreen: React.FC = () => {
                     </div>
                     {isBeautyOrZoomActive && (
                       <span className="w-2 h-2 rounded-full bg-amber-400 shrink-0" />
+                    )}
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setShowHostToolsMenu(false);
+                      partyMusicPlayer.unlock();
+                      setShowLiveMusicModal(true);
+                    }}
+                    className={`w-full px-2.5 py-2 rounded-xl flex items-center justify-between gap-2 text-left transition-colors cursor-pointer ${
+                      isLiveMusicPlaying
+                        ? 'bg-gradient-to-r from-[#7928CA]/35 to-[#EC4899]/35 border border-pink-400/40 text-pink-100'
+                        : 'hover:bg-white/10 text-zinc-100'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2 min-w-0">
+                      <Music className="w-4 h-4 text-pink-300 shrink-0" />
+                      <span className="text-xs font-bold truncate">Live Music DJ</span>
+                    </div>
+                    {isLiveMusicPlaying && (
+                      <span className="text-[9px] font-black text-amber-300 shrink-0">ON</span>
                     )}
                   </button>
 
@@ -8019,10 +8822,11 @@ export const LiveStreamScreen: React.FC = () => {
         playbackMode={giftPlaybackMode}
         onSelectGift={setSelectedGift}
         onSelectQuantity={setGiftQuantityMultiplier}
-        onSend={(opts) => {
-          handleSendSelectedGift();
-          if (!opts?.keepDrawerOpen) {
+        onSend={() => {
+          const sentOk = handleSendSelectedGift();
+          if (sentOk) {
             setShowGiftDrawer(false);
+            setGiftRecipientUser(null);
           }
         }}
         onClose={() => {
@@ -8030,6 +8834,42 @@ export const LiveStreamScreen: React.FC = () => {
           setGiftRecipientUser(null);
         }}
         onRecharge={() => setCurrentScreen('wallet')}
+      />
+
+      {/* TikTok-Style Floating Round COMBO Button (pops up after closing Gift Box; continuous combo up to x100) */}
+      {!showGiftDrawer && (
+        <FloatingGiftComboButton
+          session={floatingLiveCombo}
+          coins={coins}
+          onComboTap={handleLiveFloatingComboTap}
+          onExpire={() => setFloatingLiveCombo(null)}
+          bottomOffsetClassName="bottom-[calc(var(--app-safe-bottom,0px)+84px)]"
+        />
+      )}
+
+      {/* Synchronized Live Stream Music Gallery, Online Search, Queue & Volume Modal */}
+      <PartyMusicPlayerModal
+        roomLabel="Live"
+        isOpen={showLiveMusicModal}
+        onClose={() => setShowLiveMusicModal(false)}
+        canControlRoomMusic={canModerate}
+        isRoomMusicPlaying={isLiveMusicPlaying}
+        currentTrack={activeLiveMusicTrack}
+        musicQueue={liveMusicQueue}
+        musicLoop={liveMusicLoop}
+        musicUpdatedBy={liveMusicUpdatedBy}
+        songRequests={liveSongRequests}
+        isSpeakerOn={isLiveSpeakerOn}
+        onPlayTrackForRoom={(track) => void handlePlayLiveTrack(track)}
+        onToggleRoomPlayPause={handleToggleLiveMusic}
+        onStopRoomMusic={handleStopLiveMusic}
+        onSkipPrev={handleSkipPrevLiveMusic}
+        onSkipNext={() => void handleSkipNextLiveMusic()}
+        onToggleLoop={handleToggleLiveMusicLoop}
+        onAddToQueue={handleAddToLiveMusicQueue}
+        onRemoveFromQueue={handleRemoveFromLiveMusicQueue}
+        onRequestTrack={handleRequestLiveMusicTrack}
+        onDismissRequest={handleDismissLiveMusicRequest}
       />
 
       {/* Switch to Opponent Host's Broad Modal (Opened when Viewer taps Opponent Host's name in PK / 1v1) */}

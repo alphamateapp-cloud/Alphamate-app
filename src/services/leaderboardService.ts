@@ -6,7 +6,6 @@ import {
   onSnapshot,
   orderBy,
   query,
-  runTransaction,
 } from 'firebase/firestore';
 import {
   LeaderboardEntry,
@@ -22,6 +21,7 @@ import {
   handleSnapshotListenerError,
   isFirestoreQuotaExceeded,
   OperationType,
+  runSerializedTransactionWithRetry,
 } from './firebase';
 import { sanitizeAvatarString } from '../utils/imageCompressor';
 
@@ -729,7 +729,7 @@ export async function recordLeaderboardGiftReceived(params: {
   const path = `leaderboardMonths/${monthKey}/entries/${recipientId}`;
 
   try {
-    await runTransaction(db, async (tx) => {
+    await runSerializedTransactionWithRetry(`lb_${monthKey}_${recipientId}`, async (tx) => {
       const snap = await tx.get(entryRef);
       if (snap.exists()) {
         const d = snap.data() as Record<string, any>;
@@ -847,7 +847,7 @@ export async function recordLeaderboardGiftSent(params: {
   const path = `leaderboardMonths/${monthKey}/entries/${senderId}`;
 
   try {
-    await runTransaction(db, async (tx) => {
+    await runSerializedTransactionWithRetry(`lb_${monthKey}_${senderId}`, async (tx) => {
       const snap = await tx.get(entryRef);
       if (snap.exists()) {
         const d = snap.data() as Record<string, any>;
@@ -936,7 +936,7 @@ export async function syncUserTimeSpentToLeaderboard(
   const path = `leaderboardMonths/${monthKey}/entries/${uid}`;
 
   try {
-    await runTransaction(db, async (tx) => {
+    await runSerializedTransactionWithRetry(`lb_${monthKey}_${uid}`, async (tx) => {
       const snap = await tx.get(entryRef);
       if (snap.exists()) {
         const d = snap.data() as Record<string, any>;

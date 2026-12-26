@@ -1151,6 +1151,22 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     return () => unsubToken();
   }, []);
 
+  const EXPLICIT_LOGOUT_KEY = 'alphamate_explicit_logout';
+  const PENDING_PROFILE_SYNC_KEY = 'alphamate_pending_profile_sync_uid';
+  const sessionRecoveryAttemptedRef = React.useRef<boolean>(false);
+
+  const markPendingProfileSync = (uid: string | null) => {
+    try {
+      if (uid) {
+        localStorage.setItem(PENDING_PROFILE_SYNC_KEY, uid);
+      } else {
+        localStorage.removeItem(PENDING_PROFILE_SYNC_KEY);
+      }
+    } catch {
+      // ignore
+    }
+  };
+
   const saveUserSession = (user: User, authenticated = true) => {
     const safeCoins = typeof user.coins === 'number' ? user.coins : CURRENT_USER.coins;
     const safeDiamonds = typeof user.diamonds === 'number' ? user.diamonds : CURRENT_USER.diamonds;
@@ -1166,6 +1182,7 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       if (authenticated) {
         localStorage.setItem('alphamate_current_user', JSON.stringify(user));
         localStorage.setItem('alphamate_is_authenticated', 'true');
+        localStorage.setItem(EXPLICIT_LOGOUT_KEY, '0');
         void cacheCurrentUserSnippet(user);
       } else {
         localStorage.removeItem('alphamate_current_user');
@@ -1338,11 +1355,21 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
                 profileCompleted: isGoogleAccount,
               });
 
-          if (!remoteProfile || (isGoogleAccount && remoteProfile.profileCompleted === false)) {
-            await syncUserProfileToFirestore(mergedUser, {
+          const needsPendingHeal = (() => {
+            try {
+              return localStorage.getItem(PENDING_PROFILE_SYNC_KEY) === fbUser.uid;
+            } catch {
+              return false;
+            }
+          })();
+
+          if (!remoteProfile || needsPendingHeal || (isGoogleAccount && remoteProfile.profileCompleted === false)) {
+            const synced = await syncUserProfileToFirestore(mergedUser, {
               background: true,
               isNewUserDoc: !remoteProfile,
-            }).catch(() => {});
+              retries: 3,
+            }).catch(() => false);
+            markPendingProfileSync(synced ? null : fbUser.uid);
           }
           if (remoteProfile?.notificationPreferences) {
             const hydratedPrefs = pushService.setLocalPreferences({
@@ -1490,6 +1517,51 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
           if (active) setFirebaseAuthLoading(false);
         }
       } else {
+        // Guard against Android WebView IndexedDB losing the Firebase Auth session on cold kill:
+        // If the user did NOT explicitly log out and we have a saved device account refresh-token
+        // blob in localStorage, automatically restore their Firebase Auth session instead of
+        // unexpectedly logging them out.
+        if (!isAddingAccountRef.current && !sessionRecoveryAttemptedRef.current) {
+          let explicitLogout = false;
+          let wasAuthed = false;
+          let lastCachedUid = '';
+          try {
+            explicitLogout = localStorage.getItem(EXPLICIT_LOGOUT_KEY) === '1';
+            wasAuthed = localStorage.getItem('alphamate_is_authenticated') === 'true';
+            const rawCached = localStorage.getItem('alphamate_current_user');
+            if (rawCached) {
+              const parsedCached = JSON.parse(rawCached);
+              if (parsedCached?.id) lastCachedUid = String(parsedCached.id);
+            }
+          } catch {
+            // ignore
+          }
+
+          if (!explicitLogout && (wasAuthed || lastCachedUid)) {
+            const savedList = loadSavedDeviceAccounts();
+            const candidateSlot =
+              (lastCachedUid
+                ? savedList.find((s) => s.uid === lastCachedUid && s.firebaseUserBlob)
+                : null) || savedList.find((s) => Boolean(s.firebaseUserBlob));
+
+            if (candidateSlot?.firebaseUserBlob) {
+              sessionRecoveryAttemptedRef.current = true;
+              try {
+                const recoveredFbUser = await hydrateFirebaseUserOnDefaultAuth(
+                  candidateSlot.firebaseUserBlob
+                );
+                if (!active) return;
+                if (recoveredFbUser) {
+                  // onAuthStateChanged will immediately re-fire with recoveredFbUser.
+                  return;
+                }
+              } catch (recoverErr) {
+                console.warn('Automatic Firebase session recovery warning:', recoverErr);
+              }
+            }
+          }
+        }
+
         setFirebaseUser(null);
         setFirebaseAuthTokenReady(true);
         setIsEmailVerified(false);
@@ -1507,9 +1579,57 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       }
     });
 
+    // Auto-heal any new-user or profile registration Firestore write that failed while offline
+    const healPendingProfileWrite = () => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      const activeAuthUser = auth.currentUser;
+      if (!activeAuthUser?.uid) return;
+      let pendingUid: string | null = null;
+      try {
+        pendingUid = localStorage.getItem(PENDING_PROFILE_SYNC_KEY);
+      } catch {
+        return;
+      }
+      if (!pendingUid || pendingUid !== activeAuthUser.uid) return;
+      const latestUser = currentUserRef.current;
+      if (!latestUser || latestUser.id !== activeAuthUser.uid) return;
+      void (async () => {
+        const remote = await getUserProfileFromFirestore(activeAuthUser.uid, {
+          forceRefresh: true,
+        }).catch(() => null);
+        const synced = await syncUserProfileToFirestore(latestUser, {
+          background: true,
+          isNewUserDoc: !remote,
+          retries: 3,
+        }).catch(() => false);
+        if (synced) {
+          markPendingProfileSync(null);
+        }
+      })();
+    };
+
+    const handleVisibilityHeal = () => {
+      if (document.visibilityState === 'visible') {
+        healPendingProfileWrite();
+      }
+    };
+
+    if (typeof window !== 'undefined') {
+      window.addEventListener('online', healPendingProfileWrite);
+    }
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', handleVisibilityHeal);
+    }
+
     return () => {
       active = false;
       unsubscribeAuth();
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('online', healPendingProfileWrite);
+      }
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', handleVisibilityHeal);
+      }
     };
   }, [syncAccountToDeviceSlot]);
 
@@ -5534,10 +5654,13 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             authProvider: 'google',
           });
 
-      syncUserProfileToFirestore(userObj, {
+      const synced = await syncUserProfileToFirestore(userObj, {
         background: true,
         isNewUserDoc: !existingProfile,
-      }).catch(() => {});
+        retries: 3,
+      }).catch(() => false);
+      markPendingProfileSync(synced ? null : userObj.id);
+      sessionRecoveryAttemptedRef.current = false;
       setIsAddingAccount(false);
       setAddingAccountReturnUid(null);
       setFirebaseUser(fbUser);
@@ -5868,9 +5991,16 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
             authProvider: 'email',
           });
 
-      await syncUserProfileToFirestore(userObj, { isNewUserDoc: !existingProfile }).catch((err) => {
+      const syncedPreSignup = await syncUserProfileToFirestore(userObj, {
+        background: true,
+        isNewUserDoc: !existingProfile,
+        retries: 3,
+      }).catch((err) => {
         console.warn('Initial Firestore profile write warning:', err);
+        return false;
       });
+      markPendingProfileSync(syncedPreSignup ? null : userObj.id);
+      sessionRecoveryAttemptedRef.current = false;
 
       setIsAddingAccount(false);
       setAddingAccountReturnUid(null);
@@ -5995,12 +6125,25 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
       profileCompleted: true,
     };
 
+    let registrationSynced = false;
     try {
-      await syncUserProfileToFirestore(updatedUser);
+      const existingRemote = await getUserProfileFromFirestore(refreshedFb.uid, {
+        forceRefresh: true,
+      }).catch(() => null);
+      registrationSynced = await syncUserProfileToFirestore(updatedUser, {
+        isNewUserDoc: !existingRemote,
+        retries: 3,
+      });
     } catch (err) {
-      console.warn('Foreground profile registration write warning (saved locally):', err);
-      await syncUserProfileToFirestore(updatedUser, { background: true }).catch(() => {});
+      console.warn('Foreground profile registration write warning:', err);
+      registrationSynced = await syncUserProfileToFirestore(updatedUser, {
+        background: true,
+        isNewUserDoc: true,
+        retries: 2,
+      }).catch(() => false);
     }
+    markPendingProfileSync(registrationSynced ? null : updatedUser.id);
+    sessionRecoveryAttemptedRef.current = false;
 
     setFirebaseUser(refreshedFb);
     setIsEmailVerified(true);
@@ -6276,8 +6419,10 @@ export const AppProvider: React.FC<{ children: React.ReactNode }> = ({ children 
     setLegalConsent({ terms: false, privacy: false });
     setCurrentUser(CURRENT_USER);
     try {
+      localStorage.setItem(EXPLICIT_LOGOUT_KEY, '1');
       localStorage.setItem('alphamate_is_authenticated', 'false');
       localStorage.removeItem('alphamate_current_user');
+      markPendingProfileSync(null);
     } catch {
       // ignore
     }
