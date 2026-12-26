@@ -350,6 +350,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
   const [partyVoiceError, setPartyVoiceError] = useState<string | null>(null);
   const [partyVoiceReconnecting, setPartyVoiceReconnecting] = useState<string | null>(null);
   const [partyVoiceRetryToken, setPartyVoiceRetryToken] = useState(0);
+  const [isRefreshingPartyRoom, setIsRefreshingPartyRoom] = useState(false);
   const [remotePartyStreams, setRemotePartyStreams] = useState<Array<{ peerId: string; stream: MediaStream }>>([]);
   const [activeVoiceParticipants, setActiveVoiceParticipants] = useState<PartyParticipantPresence[]>([]);
   const [wsPartyViewers, setWsPartyViewers] = useState<RealtimeViewerProfile[]>([]);
@@ -3772,7 +3773,7 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
     partyAudioElsRef.current.forEach((audioEl) => {
       if (!audioEl || !audioEl.srcObject) return;
       audioEl.muted = !isSpeakerOnRef.current;
-      audioEl.volume = 1;
+      audioEl.volume = isSpeakerOnRef.current ? 1 : 0;
       targets.push(audioEl);
     });
     if (targets.length === 0) {
@@ -4938,6 +4939,13 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
           countryFlag: currentUser.countryFlag,
           isHost: isUserHost,
         })
+        .then(() => {
+          partyRtcRouter.setSpeaker(isSpeakerOnRef.current).catch(() => {});
+          if (canSpeak) {
+            partyRtcRouter.resumeAudioPlayback();
+            unlockAllRemoteAudioPlayback().catch(() => {});
+          }
+        })
         .catch((err: any) => {
           const isMicHardwareError =
             err?.code === 'MIC_PERMISSION_REQUIRED' ||
@@ -5202,6 +5210,44 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
       );
     });
   }, [partyRefreshTick, activePartyRoom?.id, effectiveUserId, unlockAllRemoteAudioPlayback, reconcileGhostPartySeats]);
+
+  const handleManualPartyRefresh = useCallback(async () => {
+    const roomId = activePartyRoom?.id;
+    if (!roomId || isRefreshingPartyRoom) return;
+    setIsRefreshingPartyRoom(true);
+    setPartyVoiceError(null);
+    try {
+      await partyRtcRouter.stopPartyVoice(roomId).catch(() => {});
+      setPartyVoiceRetryToken((prev) => prev + 1);
+      partyRtcRouter.setSpeaker(isSpeakerOnRef.current).catch(() => {});
+      partyMusicPlayer.setSpeakerOn(isSpeakerOnRef.current);
+      if (isSpeakerOnRef.current) {
+        partyMusicPlayer.unlock();
+        void unlockAllRemoteAudioPlayback().catch(() => {});
+      }
+      if (wsViewersSeededRef.current && realtimeSocket.isConnected()) {
+        const liveWsIds = new Set(wsPartyViewersRef.current.map((v) => v.id));
+        if (effectiveUserId) liveWsIds.add(effectiveUserId);
+        setActiveVoiceParticipants((prev) => prev.filter((p) => liveWsIds.has(p.userId)));
+      }
+      const pruned = await reconcileGhostPartySeats(true).catch(() => 0);
+      showToast(
+        pruned > 0
+          ? `Party Refreshed — cleared ${pruned} offline seat${pruned > 1 ? 's' : ''}`
+          : 'Party Room & Voice Refreshed 🔄'
+      );
+    } finally {
+      setTimeout(() => {
+        setIsRefreshingPartyRoom(false);
+      }, 750);
+    }
+  }, [
+    activePartyRoom?.id,
+    isRefreshingPartyRoom,
+    effectiveUserId,
+    unlockAllRemoteAudioPlayback,
+    reconcileGhostPartySeats,
+  ]);
 
   // Build deduplicated active audience list strictly from real-time online viewers + active voice peers
   const realViewersList: User[] = useMemo(() => {
@@ -6214,6 +6260,16 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                   </button>
                   <button
                     type="button"
+                    onClick={() => void handleManualPartyRefresh()}
+                    disabled={isRefreshingPartyRoom}
+                    className="w-8 h-8 rounded-full bg-black/40 backdrop-blur-md border border-white/15 hover:bg-white/15 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-all disabled:opacity-70"
+                    title="Refresh Party Room & Voice"
+                    aria-label="Refresh Party Room"
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${isRefreshingPartyRoom ? 'animate-spin text-emerald-300' : ''}`} />
+                  </button>
+                  <button
+                    type="button"
                     onClick={() => setShowShareModal(true)}
                     className="w-8 h-8 rounded-full bg-black/40 backdrop-blur-md border border-white/15 hover:bg-white/15 flex items-center justify-center text-white cursor-pointer active:scale-90 transition-all"
                     title="Share Party Room"
@@ -7144,8 +7200,17 @@ export const PartyRoomsScreen: React.FC<{ forceDiscoveryView?: boolean }> = ({
                       isSpeakerOnRef.current = nextSpeakerOn;
                       setIsSpeakerOn(nextSpeakerOn);
                       partyRtcRouter.setSpeaker(nextSpeakerOn).catch(() => {});
+                      partyMusicPlayer.setSpeakerOn(nextSpeakerOn);
+                      partyAudioElsRef.current.forEach((audioEl) => {
+                        if (!audioEl) return;
+                        audioEl.muted = !nextSpeakerOn;
+                        audioEl.volume = nextSpeakerOn ? 1 : 0;
+                      });
                       if (nextSpeakerOn) {
+                        partyMusicPlayer.unlock();
                         unlockAllRemoteAudioPlayback().catch(() => {});
+                      } else {
+                        audioManager.stopAll();
                       }
                       showToast(nextSpeakerOn ? 'Room Audio On 🔊' : 'Room Audio Muted 🔇');
                     }}

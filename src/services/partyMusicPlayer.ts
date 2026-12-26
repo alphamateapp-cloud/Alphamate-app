@@ -364,24 +364,30 @@ class PartyMusicPlayer {
 
   private applyTargetGain(smooth: boolean): void {
     const target = this.computeTargetGain();
+    const isSilenced = !this.speakerOn || this.localMuted || target <= 0.0001;
+
+    if (this.audioEl) {
+      this.audioEl.muted = isSilenced;
+    }
+
     if (this.webAudioConnected && this.gainNode && this.audioCtx && this.audioCtx.state !== 'closed') {
       const now = this.audioCtx.currentTime;
       try {
         this.gainNode.gain.cancelScheduledValues(now);
-        if (smooth) {
+        if (smooth && !isSilenced) {
           this.gainNode.gain.setTargetAtTime(target, now, 0.14);
         } else {
-          this.gainNode.gain.setValueAtTime(target, now);
+          this.gainNode.gain.setValueAtTime(isSilenced ? 0 : target, now);
         }
       } catch {
-        this.gainNode.gain.value = target;
+        this.gainNode.gain.value = isSilenced ? 0 : target;
       }
-      if (this.audioEl) this.audioEl.volume = 1;
+      if (this.audioEl) this.audioEl.volume = isSilenced ? 0 : 1;
       return;
     }
 
     if (this.audioEl) {
-      this.audioEl.volume = target;
+      this.audioEl.volume = isSilenced ? 0 : target;
     }
   }
 

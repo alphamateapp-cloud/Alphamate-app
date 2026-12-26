@@ -551,14 +551,16 @@ public class AgoraPartyPlugin extends Plugin {
         AudioManager audioManager = getAudioManager();
         boolean externalConnected = hasExternalAudioOutput(audioManager);
         try {
-            if (!desiredSpeakerphone) {
-                targetEngine.setEnableSpeakerphone(false);
-            } else if (externalConnected) {
+            // Keep loudspeaker / external headset routing active; Speaker OFF must
+            // completely silence remote room playback instead of dropping to the earpiece.
+            if (externalConnected) {
                 targetEngine.setDefaultAudioRoutetoSpeakerphone(true);
             } else {
                 targetEngine.setDefaultAudioRoutetoSpeakerphone(true);
                 targetEngine.setEnableSpeakerphone(true);
             }
+            targetEngine.muteAllRemoteAudioStreams(!desiredSpeakerphone);
+            targetEngine.adjustPlaybackSignalVolume(desiredSpeakerphone ? 100 : 0);
         } catch (Throwable ignored) {
         }
     }
@@ -1187,6 +1189,7 @@ public class AgoraPartyPlugin extends Plugin {
         try {
             if (enabled) {
                 requestPartyAudioFocus();
+                currentEngine.enableLocalAudio(true);
             }
             int result = currentEngine.setClientRole(
                 enabled ? Constants.CLIENT_ROLE_BROADCASTER : Constants.CLIENT_ROLE_AUDIENCE
@@ -1212,8 +1215,8 @@ public class AgoraPartyPlugin extends Plugin {
                 currentEngine.muteLocalAudioStream(true);
             } else {
                 currentEngine.muteLocalAudioStream(userMuted || mutedForAudioFocus);
-                applyOptimalAudioRoute(currentEngine);
             }
+            applyOptimalAudioRoute(currentEngine);
             if (currentChannel != null) {
                 updateForegroundService(true);
             }
@@ -1324,18 +1327,18 @@ public class AgoraPartyPlugin extends Plugin {
     @PluginMethod
     public void setSpeaker(PluginCall call) {
         final boolean enabled = call.getBoolean("enabled", true);
+        desiredSpeakerphone = enabled;
         AGORA_ENGINE_EXECUTOR.execute(() -> {
             try {
                 RtcEngine currentEngine;
                 synchronized (engineLock) {
                     currentEngine = engine;
                 }
-                if (currentEngine == null) {
-                    call.reject("Agora is not initialized", "AGORA_NOT_INITIALIZED");
-                    return;
+                if (currentEngine != null) {
+                    currentEngine.muteAllRemoteAudioStreams(!enabled);
+                    currentEngine.adjustPlaybackSignalVolume(enabled ? 100 : 0);
+                    applyOptimalAudioRoute(currentEngine);
                 }
-                desiredSpeakerphone = enabled;
-                applyOptimalAudioRoute(currentEngine);
                 JSObject out = new JSObject();
                 out.put("enabled", enabled);
                 call.resolve(out);

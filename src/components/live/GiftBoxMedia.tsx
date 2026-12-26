@@ -3,6 +3,7 @@ import { Gift } from '../../types';
 import {
   downloadMediaUrlToCache,
   getCachedGiftMediaUrlSync,
+  subscribeGiftMediaCache,
 } from '../../services/giftMediaCache';
 import { isFirestoreGiftAssetUrl, toFirestoreGiftAssetUrl } from '../../services/firestoreGiftMedia';
 import { normalizeDeployedAssetRuntimeUrl } from '../../services/giftAnimationEngine';
@@ -55,26 +56,63 @@ export const GiftIconImage: React.FC<GiftIconImageProps> = React.memo(({
       setResolvedSrc('');
       return;
     }
-    const cached = getCachedGiftMediaUrlSync(thumbUrl);
-    if (cached) {
-      setResolvedSrc(cached);
-      return;
-    }
-    if (!isFirestoreThumb) {
-      setResolvedSrc(thumbUrl);
-      return;
-    }
 
     let cancelled = false;
-    setResolvedSrc('');
-    void downloadMediaUrlToCache(thumbUrl, `${gift.id}_thumb`).then((blobUrl) => {
-      if (!cancelled && blobUrl) {
-        setResolvedSrc(blobUrl);
+    let retryTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const syncFromCache = (): boolean => {
+      const cached = getCachedGiftMediaUrlSync(thumbUrl);
+      if (cached) {
+        if (!cancelled) {
+          setResolvedSrc(cached);
+          setFailedUrl('');
+        }
+        return true;
       }
+      return false;
+    };
+
+    const unsubCache = subscribeGiftMediaCache(() => {
+      syncFromCache();
     });
+
+    if (syncFromCache()) {
+      return () => {
+        cancelled = true;
+        unsubCache();
+      };
+    }
+
+    if (!isFirestoreThumb) {
+      setResolvedSrc(thumbUrl);
+      return () => {
+        cancelled = true;
+        unsubCache();
+      };
+    }
+
+    setResolvedSrc('');
+    const fetchThumb = (attempt: number) => {
+      void downloadMediaUrlToCache(thumbUrl, `${gift.id}_thumb`).then((blobUrl) => {
+        if (cancelled) return;
+        if (blobUrl) {
+          setResolvedSrc(blobUrl);
+          setFailedUrl('');
+        } else if (attempt === 0) {
+          retryTimer = setTimeout(() => {
+            if (!cancelled && !syncFromCache()) {
+              fetchThumb(1);
+            }
+          }, 1800);
+        }
+      });
+    };
+    fetchThumb(0);
 
     return () => {
       cancelled = true;
+      if (retryTimer) clearTimeout(retryTimer);
+      unsubCache();
     };
   }, [thumbUrl, isFirestoreThumb, gift.id]);
 

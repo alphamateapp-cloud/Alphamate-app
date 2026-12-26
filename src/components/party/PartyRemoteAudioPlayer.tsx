@@ -32,7 +32,7 @@ export const PartyRemoteAudioPlayer: React.FC<PartyRemoteAudioPlayerProps> = Rea
 
       const attemptPlay = () => {
         el.muted = !isSpeakerOnRef.current;
-        el.volume = 1;
+        el.volume = isSpeakerOnRef.current ? 1 : 0;
         // Receiver tracks are controlled by the publisher's microphone state. Do not
         // override MediaStreamTrack.enabled here; only control this output element.
         const playPromise = el.play();
@@ -92,7 +92,7 @@ export const PartyRemoteAudioPlayer: React.FC<PartyRemoteAudioPlayerProps> = Rea
       const el = audioRef.current;
       if (!el) return;
       el.muted = !isSpeakerOn;
-      el.volume = 1;
+      el.volume = isSpeakerOn ? 1 : 0;
       if (isSpeakerOn && el.srcObject && el.paused) {
         el.play()
           .then(() => onAutoplayStateChange(false))

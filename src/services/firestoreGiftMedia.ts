@@ -284,6 +284,9 @@ function extractChunkOrder(docId: string, data: Record<string, any>, fallbackInd
 
 function extractChunkPayload(data: Record<string, any>): string | Uint8Array | null {
   const candidates = [
+    data.dataBase64,
+    data.base64Data,
+    data.dataUrl,
     data.data,
     data.chunk,
     data.chunkData,
@@ -445,6 +448,7 @@ export async function loadFirestoreGiftMediaAsset(
 
     // 2. Check inline single-document payload (data URI, base64, or Firestore Bytes)
     const inlinePayload = extractChunkPayload({
+      dataBase64: meta.dataBase64,
       data: meta.dataUrl || meta.base64Data || meta.data || meta.base64 || meta.content || meta.payload,
       bytes: meta.bytes || meta.binary,
     });

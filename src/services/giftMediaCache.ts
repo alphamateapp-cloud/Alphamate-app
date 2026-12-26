@@ -707,6 +707,7 @@ export async function downloadMediaUrlToCache(
 
   const task = (async (): Promise<string | null> => {
     try {
+      failedUrls.delete(remoteUrl);
       // Check IndexedDB first before hitting Firestore / network
       const existingDb = await readRecordFromDb(remoteUrl);
       if (existingDb?.blob) {

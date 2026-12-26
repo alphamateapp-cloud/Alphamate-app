@@ -1401,8 +1401,9 @@ class AgoraPartyEngine {
 
     let payload = await this.fetchPartyToken(roomId, canSpeak, false);
     if (canSpeak && !payload.canPublish && this.roomId === roomId && !this.manualStop) {
-      for (let retry = 1; retry <= 2; retry += 1) {
-        await new Promise((resolve) => setTimeout(resolve, 250 * retry));
+      const retryDelaysMs = [250, 400, 600, 800, 1000];
+      for (const delayMs of retryDelaysMs) {
+        await new Promise((resolve) => setTimeout(resolve, delayMs));
         if (this.roomId !== roomId || this.manualStop) return;
         payload = await this.fetchPartyToken(roomId, true, false);
         if (payload.canPublish) break;

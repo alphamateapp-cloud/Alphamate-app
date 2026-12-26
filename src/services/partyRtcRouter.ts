@@ -437,21 +437,29 @@ class PartyRtcRouter {
 
   public setSpeaker(enabled: boolean) {
     this.sfuSpeakerEnabled = Boolean(enabled);
+    // Mute/unmute all rendered WebRTC / SFU remote audio elements regardless of active engine
+    if (typeof document !== 'undefined') {
+      document.querySelectorAll<HTMLAudioElement>('audio[data-party-sfu="true"]').forEach((el) => {
+        try {
+          el.muted = !this.sfuSpeakerEnabled;
+          el.volume = this.sfuSpeakerEnabled ? 1 : 0;
+          if (this.sfuSpeakerEnabled && el.srcObject && el.paused) {
+            void el.play().catch(() => {});
+          }
+        } catch {
+          // ignore
+        }
+      });
+    }
+    // Always sync Agora native/web speaker mute state too so zero leakage occurs across engine switches
+    const agoraRes = agoraPartyEngine.setSpeaker(this.sfuSpeakerEnabled).catch(() => ({
+      enabled: this.sfuSpeakerEnabled,
+    }));
     const active = this.currentRoomId ? this.activeEngineByRoom.get(this.currentRoomId) : undefined;
     if (active === 'cloudflare_sfu' || active === 'builtin_webrtc') {
-      // Mute/unmute rendered WebRTC remote audio elements on speaker toggle
-      if (typeof document !== 'undefined') {
-        document.querySelectorAll<HTMLAudioElement>('audio[data-party-sfu="true"]').forEach((el) => {
-          try {
-            el.muted = !this.sfuSpeakerEnabled;
-          } catch {
-            // ignore
-          }
-        });
-      }
       return Promise.resolve({ enabled: this.sfuSpeakerEnabled });
     }
-    return agoraPartyEngine.setSpeaker(enabled);
+    return agoraRes;
   }
 
   public toggleMicrophone(enabled: boolean) {

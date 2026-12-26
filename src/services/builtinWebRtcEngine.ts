@@ -1221,38 +1221,85 @@ class BuiltinWebRtcEngine {
       };
     }
 
-    // Sync local mic track onto this PeerConnection if speaking
+    // Sync local mic track onto this PeerConnection if speaking, upgrading any existing
+    // recvonly audio transceiver to sendrecv so newly seated users transmit voice immediately.
     let trackChanged = false;
     const localAudioTrack = session.canSpeak ? session.processedMicStream?.getAudioTracks()[0] || null : null;
-    const audioSender = link.pc.getSenders().find((s) => s.track?.kind === 'audio' || (s as any)._amAudioSender);
+    const transceivers = typeof link.pc.getTransceivers === 'function' ? link.pc.getTransceivers() : [];
+    const audioTransceiver = transceivers.find(
+      (t) =>
+        t.receiver?.track?.kind === 'audio' ||
+        t.sender?.track?.kind === 'audio' ||
+        (t.sender as any)?._amAudioSender
+    );
+    const audioSender =
+      audioTransceiver?.sender ||
+      link.pc.getSenders().find((s) => s.track?.kind === 'audio' || (s as any)._amAudioSender);
 
     if (localAudioTrack && localAudioTrack.readyState === 'live') {
-      if (audioSender) {
+      if (audioTransceiver) {
+        if (audioTransceiver.direction !== 'sendrecv' && audioTransceiver.direction !== 'sendonly') {
+          try {
+            audioTransceiver.direction = 'sendrecv';
+            trackChanged = true;
+          } catch {
+            // ignore
+          }
+        }
+        if (audioTransceiver.sender.track !== localAudioTrack) {
+          await audioTransceiver.sender.replaceTrack(localAudioTrack).catch(() => {});
+          trackChanged = true;
+        }
+        (audioTransceiver.sender as any)._amAudioSender = true;
+      } else if (audioSender) {
         if (audioSender.track !== localAudioTrack) {
           await audioSender.replaceTrack(localAudioTrack).catch(() => {});
+          trackChanged = true;
         }
       } else {
         const added = link.pc.addTrack(localAudioTrack, session.processedMicStream!);
         (added as any)._amAudioSender = true;
         trackChanged = true;
       }
-    } else if (audioSender && audioSender.track) {
-      await audioSender.replaceTrack(null).catch(() => {});
+    } else {
+      if (audioTransceiver && (audioTransceiver.direction === 'sendrecv' || audioTransceiver.direction === 'sendonly')) {
+        try {
+          audioTransceiver.direction = 'recvonly';
+          trackChanged = true;
+        } catch {
+          // ignore
+        }
+      }
+      if (audioSender && audioSender.track) {
+        await audioSender.replaceTrack(null).catch(() => {});
+        trackChanged = true;
+      }
     }
 
     link.isPolite = !iShouldOffer;
 
     if (iShouldOffer && (forceOffer || trackChanged || !link.pc.localDescription)) {
       await this.sendPartyOffer(session, link, false);
+    } else if (!iShouldOffer && (forceOffer || trackChanged)) {
+      // Polite peer cannot initiate the offer itself — request an immediate renegotiation
+      // from the offerer even when remoteDescription is already set (e.g. viewer -> speaker).
+      realtimeSocket.sendWebRtcSignal(session.channelId, remoteUid, 'renegotiate');
+      if (link.renegotiateTimer) clearTimeout(link.renegotiateTimer);
+      link.renegotiateTimer = setTimeout(() => {
+        link!.renegotiateTimer = null;
+        if (!session.isClosed && link!.pc.signalingState === 'stable') {
+          realtimeSocket.sendWebRtcSignal(session.channelId, remoteUid, 'renegotiate');
+        }
+      }, 1600);
     } else if (!iShouldOffer && !link.pc.remoteDescription) {
-      // Wait briefly for offerer; if nothing arrives in 2s, nudge them cleanly
+      // Wait briefly for offerer; if nothing arrives in 1.8s, nudge them cleanly
       if (link.renegotiateTimer) clearTimeout(link.renegotiateTimer);
       link.renegotiateTimer = setTimeout(() => {
         link!.renegotiateTimer = null;
         if (!session.isClosed && !link!.pc.remoteDescription) {
           realtimeSocket.sendWebRtcSignal(session.channelId, remoteUid, 'renegotiate');
         }
-      }, 2000);
+      }, 1800);
     }
   }
 
@@ -1391,12 +1438,33 @@ class BuiltinWebRtcEngine {
             }
             await link.pc.setRemoteDescription(new RTCSessionDescription(ev.sdp));
             await this.flushPendingIce(link);
-            // Attach local mic track if we are speaking and haven't attached yet
+            // Attach or upgrade local mic track onto the negotiated audio transceiver before answering
             const localTrack = session.canSpeak ? session.processedMicStream?.getAudioTracks()[0] || null : null;
-            const hasAudioSender = link.pc.getSenders().some((s) => s.track?.kind === 'audio');
-            if (localTrack && localTrack.readyState === 'live' && !hasAudioSender) {
-              const added = link.pc.addTrack(localTrack, session.processedMicStream!);
-              (added as any)._amAudioSender = true;
+            if (localTrack && localTrack.readyState === 'live') {
+              const transceivers = typeof link.pc.getTransceivers === 'function' ? link.pc.getTransceivers() : [];
+              const audioTransceiver = transceivers.find(
+                (t) =>
+                  t.receiver?.track?.kind === 'audio' ||
+                  t.sender?.track?.kind === 'audio' ||
+                  (t.sender as any)?._amAudioSender
+              );
+              if (audioTransceiver) {
+                try {
+                  audioTransceiver.direction = 'sendrecv';
+                } catch {
+                  // ignore
+                }
+                if (audioTransceiver.sender.track !== localTrack) {
+                  await audioTransceiver.sender.replaceTrack(localTrack).catch(() => {});
+                }
+                (audioTransceiver.sender as any)._amAudioSender = true;
+              } else {
+                const hasAudioSender = link.pc.getSenders().some((s) => s.track?.kind === 'audio');
+                if (!hasAudioSender) {
+                  const added = link.pc.addTrack(localTrack, session.processedMicStream!);
+                  (added as any)._amAudioSender = true;
+                }
+              }
             }
             const answer = await link.pc.createAnswer();
             if (session.isClosed || link.pc.connectionState === 'closed' || (link.pc.signalingState as string) === 'closed') return;
@@ -1448,16 +1516,23 @@ class BuiltinWebRtcEngine {
       this.releasePartyMic(session);
     }
 
-    if (prevCanSpeak !== canSpeak) {
-      realtimeSocket.updateWebRtcRole(session.channelId, canSpeak ? 'publisher' : 'subscriber');
+    realtimeSocket.ensureConnected();
+    const targetRole: 'publisher' | 'subscriber' = canSpeak ? 'publisher' : 'subscriber';
+    if (session.peerRoles.size === 0) {
+      // Re-join WebRTC signaling channel if peer list was empty (e.g. WS auth race on initial join)
+      realtimeSocket.joinWebRtcChannel(session.channelId, 'party', targetRole);
+    } else {
+      realtimeSocket.updateWebRtcRole(session.channelId, targetRole);
     }
 
     const iceServers = await this.getIceServers();
     if (session.isClosed) return;
 
+    const shouldForceRenegotiate = prevCanSpeak !== canSpeak || canSpeak;
     for (const [remoteUid, remoteRole] of session.peerRoles.entries()) {
-      await this.reconcilePartyPeer(session, remoteUid, remoteRole, iceServers, canSpeak);
+      await this.reconcilePartyPeer(session, remoteUid, remoteRole, iceServers, shouldForceRenegotiate);
     }
+    this.notifyAudioTrackListeners();
   }
 
   public togglePartyMicrophone(roomId: string, enabled: boolean): { muted: boolean } {
